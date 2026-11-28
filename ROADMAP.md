@@ -903,13 +903,13 @@ define i32 @main(...)  !dbg !7 {
 
 ### 9.17 成熟跨平台高性能语言还差什么
 
-三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。当前第一步已经落地：runtime 增加显式 `MikoFile` 生命周期 API，gate 和 release 都执行 `runtime-resource-test.ps1`；macOS x64 的 LLVM 安装增加 22.1.8 版本门禁，防止 Homebrew 升级后静默使用不兼容版本。
+三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。
 
 ### 9.18 没解决的
 
 - **没选 LICENSE**。仓库没有 LICENSE 文件，README 也没有许可声明。这是只有作者能决定的事，没替他编一个。
 - **`.miko` 文件的换行已统一为 LF**。此前 24 个受版本控制的源码文件含 CRLF，已统一规范化，并在 gate 中加入 `tools/check-line-endings.ps1`，防止跨平台提交重新引入 CRLF。
-- **LLVM 版本上限是 22**（Linux 钉 18）。23 删了 `IRBuilder::CreateGlobalStringPtr`、并且对 miko 生成的 IR 一律验证失败。现在 macos-x64 靠 brew 恰好还是 22.1.8_2——**这条是运气，不是保证**：brew 一升到 23，macos-x64 会和之前的 macos-arm64 一样卡在版本上。macos-arm64 用的是钉死的官方归档，不受影响。这是这份流水线最脆的一处。
+- **LLVM 版本上限是 22**（Linux 钉 18）。23 删了 `IRBuilder::CreateGlobalStringPtr`、并且对 miko 生成的 IR 一律验证失败。macOS x64 仍通过 Homebrew 安装 LLVM 22，但现在会严格检查 `22.1.8`，升级后在安装阶段明确失败；后续仍应把 x64 依赖迁移到固定归档或内部缓存。
 - **macOS 的 `-nostdinc++` 意味着 miko 的 C++ 代码只能用 SDK 那代 libc++ 头**。如果哪天表达式用到更新的东西，会先失败在编译，而不是在链接——失败点更清楚，但这个约束真实存在。
 - **`verify-windows` 只跑 19 个 difftest 用例**，不是全量 31 个：`tests/diff` 里带 `.expected` 的那些才交叉链接。另外 12 个是拒绝用例，靠 `gate.yml` 的三端一致覆盖。
 - **`arg_count()` 风格的 CLI 有个不一致**：`arg_at(0)` 当模式用，但 `arg_count() >= 3` 分支用 `arg_at(1)`/`arg_at(2)`。按文档形式调用没问题，但这条路径没有测试覆盖。

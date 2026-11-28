@@ -771,15 +771,57 @@ int miko_run_command(const char* command) {
 struct MikoFile {
     FILE* stream;
     int open;
+#ifdef _WIN32
+    CRITICAL_SECTION lock;
+#else
+    pthread_mutex_t lock;
+#endif
 };
+
+static void miko_file_lock(MikoFile* file) {
+#ifdef _WIN32
+    EnterCriticalSection(&file->lock);
+#else
+    pthread_mutex_lock(&file->lock);
+#endif
+}
+
+static void miko_file_unlock(MikoFile* file) {
+#ifdef _WIN32
+    LeaveCriticalSection(&file->lock);
+#else
+    pthread_mutex_unlock(&file->lock);
+#endif
+}
+
+static void miko_file_destroy_lock(MikoFile* file) {
+#ifdef _WIN32
+    DeleteCriticalSection(&file->lock);
+#else
+    pthread_mutex_destroy(&file->lock);
+#endif
+}
+
+static int miko_file_is_open_unlocked(const MikoFile* file) {
+    return file != NULL && file->open && file->stream != NULL;
+}
 
 MikoFile* miko_file_open(const char* path, const char* mode) {
     MikoFile* file = (MikoFile*)calloc(1, sizeof(MikoFile));
     if (file == NULL) {
         return NULL;
     }
+#ifdef _WIN32
+    InitializeCriticalSection(&file->lock);
+#else
+    if (pthread_mutex_init(&file->lock, NULL) != 0) {
+        free(file);
+        return NULL;
+    }
+#endif
     file->stream = fopen(path, mode);
     if (file->stream == NULL) {
+        miko_file_destroy_lock(file);
         free(file);
         return NULL;
     }
@@ -788,30 +830,71 @@ MikoFile* miko_file_open(const char* path, const char* mode) {
 }
 
 int miko_file_is_open(const MikoFile* file) {
-    return file != NULL && file->open && file->stream != NULL;
+    if (file == NULL) {
+        return 0;
+    }
+    miko_file_lock((MikoFile*)file);
+    int open = miko_file_is_open_unlocked(file);
+    miko_file_unlock((MikoFile*)file);
+    return open;
 }
 
 size_t miko_file_read(MikoFile* file, void* buffer, size_t bytes) {
-    if (!miko_file_is_open(file)) {
+    if (file == NULL) {
         return 0;
     }
-    return fread(buffer, 1, bytes, file->stream);
+    miko_file_lock(file);
+    size_t result = miko_file_is_open_unlocked(file) ? fread(buffer, 1, bytes, file->stream) : 0;
+    miko_file_unlock(file);
+    return result;
 }
 
 size_t miko_file_write(MikoFile* file, const void* buffer, size_t bytes) {
-    if (!miko_file_is_open(file)) {
+    if (file == NULL) {
         return 0;
     }
-    return fwrite(buffer, 1, bytes, file->stream);
+    miko_file_lock(file);
+    size_t result = miko_file_is_open_unlocked(file) ? fwrite(buffer, 1, bytes, file->stream) : 0;
+    miko_file_unlock(file);
+    return result;
+}
+
+int miko_file_write_all(MikoFile* file, const void* buffer, size_t bytes) {
+    if (file == NULL) {
+        return 0;
+    }
+    miko_file_lock(file);
+    if (!miko_file_is_open_unlocked(file)) {
+        miko_file_unlock(file);
+        return 0;
+    }
+    const unsigned char* data = (const unsigned char*)buffer;
+    size_t written = 0;
+    while (written < bytes) {
+        size_t count = fwrite(data + written, 1, bytes - written, file->stream);
+        if (count == 0) {
+            miko_file_unlock(file);
+            return 0;
+        }
+        written += count;
+    }
+    miko_file_unlock(file);
+    return 1;
 }
 
 int miko_file_close(MikoFile* file) {
-    if (!miko_file_is_open(file)) {
+    if (file == NULL) {
+        return 0;
+    }
+    miko_file_lock(file);
+    if (!miko_file_is_open_unlocked(file)) {
+        miko_file_unlock(file);
         return 0;
     }
     int result = fclose(file->stream) == 0 ? 1 : 0;
     file->stream = NULL;
     file->open = 0;
+    miko_file_unlock(file);
     return result;
 }
 
@@ -820,6 +903,7 @@ void miko_file_destroy(MikoFile* file) {
         return;
     }
     miko_file_close(file);
+    miko_file_destroy_lock(file);
     free(file);
 }
 

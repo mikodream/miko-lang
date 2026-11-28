@@ -9,12 +9,15 @@ extern "C" {
 
 typedef struct MikoFile MikoFile;
 
-/* A file remains a valid handle after close so close is idempotent. Call
- * miko_file_destroy when the handle itself is no longer needed. */
+/* A file remains a valid handle after close so close is idempotent. Operations on
+ * one handle are serialized, and miko_file_write_all holds that serialization for
+ * the complete buffer. Call miko_file_destroy only after other users have stopped
+ * using the handle. */
 MikoFile* miko_file_open(const char* path, const char* mode);
 int miko_file_is_open(const MikoFile* file);
 size_t miko_file_read(MikoFile* file, void* buffer, size_t bytes);
 size_t miko_file_write(MikoFile* file, const void* buffer, size_t bytes);
+int miko_file_write_all(MikoFile* file, const void* buffer, size_t bytes);
 int miko_file_close(MikoFile* file);
 void miko_file_destroy(MikoFile* file);
 

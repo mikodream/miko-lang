@@ -3,10 +3,12 @@ param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 
 $ErrorActionPreference = 'Stop'
 $runtime = Join-Path $RepoRoot 'runtime/miko_runtime.c'
-$test = Join-Path $RepoRoot 'tests/runtime_resource.c'
+$tests = @(
+    (Join-Path $RepoRoot 'tests/runtime_resource.c'),
+    (Join-Path $RepoRoot 'tests/runtime_resource_threads.c')
+)
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
-$exe = Join-Path $outDir "runtime-resource$exeSuffix"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 $cc = $env:MIKO_CC
@@ -20,7 +22,12 @@ if (-not $cc) {
 }
 if (-not $cc) { throw 'runtime-resource: no C compiler found' }
 
-& $cc '-std=c11' '-O2' '-I' (Join-Path $RepoRoot 'runtime') $test $runtime '-o' $exe
-if ($LASTEXITCODE -ne 0) { throw "runtime-resource: compile failed with exit code $LASTEXITCODE" }
-& $exe
-if ($LASTEXITCODE -ne 0) { throw "runtime-resource: test failed with exit code $LASTEXITCODE" }
+for ($i = 0; $i -lt $tests.Count; $i++) {
+    $exe = Join-Path $outDir "runtime-resource-$i$exeSuffix"
+    $arguments = @('-std=c11', '-O2', '-I', (Join-Path $RepoRoot 'runtime'), $tests[$i], $runtime, '-o', $exe)
+    if ($env:OS -ne 'Windows_NT') { $arguments = @('-pthread') + $arguments }
+    & $cc @arguments
+    if ($LASTEXITCODE -ne 0) { throw "runtime-resource: compile failed for test $i with exit code $LASTEXITCODE" }
+    & $exe
+    if ($LASTEXITCODE -ne 0) { throw "runtime-resource: test $i failed with exit code $LASTEXITCODE" }
+}
