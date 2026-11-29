@@ -179,13 +179,18 @@ pub fn repeat(text: string, count: i64): string {
 
 // --- UTF-8 byte classification ------------------------------------------------
 //
+// This whole section rests on one property: string comparison is unsigned
+// byte-lexicographic, so "\x80" < "\xE4" is true and "\xE4" < "\x80" is false. That is
+// now a stated rule in docs/TYPE_RULES.md under "承重假设：string 比较是无符号字节序
+// (T28)", and tests/diff/57_uint8_ordering asserts it with discriminators that flip if
+// the ordering ever becomes signed. Read that rule before changing anything here: if it
+// changed, every range test here would classify bytes backwards, and all three engines
+// would agree with each other while being wrong together.
+//
 // There is no builtin that turns a char into an integer, and char cannot be compared
 // with string (measured: "comparison '>=' cannot be applied to 'char' and 'string'").
 // So classification goes through to_string_char, which yields a one-byte string, and
-// leans on the fact that string comparison is unsigned byte-lexicographic:
-// "\x80" < "\xE4" is true and "\xE4" < "\x80" is false. Filed as T28 - that ordering
-// is the premise this whole file rests on, and it is not yet written down anywhere a
-// language user would look.
+// leans on that ordering.
 
 fn byte_at(text: string, index: i64): string {
     return to_string_char(char_at(text, index));

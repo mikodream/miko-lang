@@ -1,0 +1,52 @@
+// reverse reverses characters; reverse_bytes reverses bytes. They must disagree.
+//
+// Keeping the old byte-wise behaviour under its own name was a deliberate choice, and
+// this case is what stops the two from quietly becoming each other. If a later change
+// makes reverse byte-wise again, or reverse_bytes character-wise, the two results become
+// equal and the first assertion here goes red with a name that says what happened.
+//
+// For pure ASCII they agree, and that agreement is the control. Without it, a case that
+// only asserted "these differ" could be satisfied by reverse being broken in some new
+// way - any wrong answer would differ from reverse_bytes too. ASCII agreement says both
+// functions still do the same thing where the distinction does not exist.
+//
+// reverse_bytes("中文") is asserted by length and by round trip rather than by a byte
+// dump: six bytes, and reversing twice returns the original. A literal byte sequence
+// would pin the current encoding of the test source as if it were part of the
+// specification, which is how a test turns into a snapshot.
+//
+// vec-free, so all three engines run it.
+import core.string as string;
+
+fn main() {
+    // The distinction exists: same input, different results.
+    let chars = string.reverse("a中b");
+    let bytes = string.reverse_bytes("a中b");
+    let differ = chars != bytes;
+
+    // Byte reversal swaps the ends and inverts nothing: "a中b" is 61 E4 B8 AD 62, so the
+    // byte reversal starts with 62 ('b') and ends with 61 ('a').
+    let bytes_len = len(bytes);
+    let bytes_starts_with_b = string.starts_with(bytes, "b");
+    let bytes_ends_with_a = string.ends_with(bytes, "a");
+    let bytes_round_trip = string.reverse_bytes(bytes) == "a中b";
+
+    // Character reversal keeps the text readable and puts the ends the same way round.
+    let chars_round_trip = string.reverse(string.reverse("a中b")) == "a中b";
+    let chars_is_readable = chars == "b中a";
+
+    // Control: where there is no distinction, there is no difference.
+    let ascii_agree = string.reverse("abc") == string.reverse_bytes("abc");
+    let ascii_agree_empty = string.reverse("") == string.reverse_bytes("");
+
+    let line = to_string_bool(differ) + "|"
+        + to_string_i64(bytes_len) + "|"
+        + to_string_bool(bytes_starts_with_b) + "|"
+        + to_string_bool(bytes_ends_with_a) + "|"
+        + to_string_bool(bytes_round_trip) + "|"
+        + to_string_bool(chars_round_trip) + "|"
+        + to_string_bool(chars_is_readable) + "|"
+        + to_string_bool(ascii_agree) + "|"
+        + to_string_bool(ascii_agree_empty);
+    print(line);
+}

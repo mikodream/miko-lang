@@ -1,0 +1,74 @@
+// is_valid_utf8 checks structure only. This case pins exactly how far it checks, so that
+// implementing a stricter check turns it red on purpose.
+//
+// The name carries v0_structural_only, and that is the point of the name rather than a
+// description of the file: a case called 55_utf8_validate that actually validates
+// structure would mislabel its own future failure. When someone adds overlong, surrogate
+// and range checks, three assertions below go from true to false, and the red should read
+// as "our statement of fact has expired - good" and not as "a regression appeared". A
+// name that states the boundary makes that difference legible from the failure line
+// alone.
+//
+// What v0 does check: lead byte class, enough bytes remaining, and the right number of
+// continuation bytes. What v0 does not check, asserted here as current behaviour:
+//
+//   "\xE0\x80\x80"     overlong encoding of U+0000   -> true today
+//   "\xED\xA0\x80"     surrogate D800               -> true today
+//   "\xF4\x90\x80\x80" above U+10FFFF               -> true today
+//
+// C0 and C1 are not lead bytes, so is_valid_utf8("\xC0\x80") is false - and it is false
+// for the lead byte, not because overlong forms are detected. Asserting both facts next
+// to each other keeps that distinction visible: one of these two "false" answers is right
+// for a reason a reader might assume applies to the other as well.
+//
+// utf8_char_count returns -1 for invalid input rather than 0. Asserted directly: 0 is a
+// value a valid empty string produces, so returning it for failure would be invisible at
+// the call site.
+import core.string as string;
+
+fn main() {
+    // Valid input, and the count that goes with it.
+    let plain = string.is_valid_utf8("abc");
+    let cjk = string.is_valid_utf8("中文");
+    let emoji = string.is_valid_utf8("\xF0\x9F\x99\x82");
+    let empty = string.is_valid_utf8("");
+
+    let count_ascii = string.utf8_char_count("abc");
+    let count_cjk = string.utf8_char_count("中文");
+    let count_mixed = string.utf8_char_count("a中b");
+    let count_empty = string.utf8_char_count("");
+
+    // Structural rejects: not a lead byte, truncated, stray continuation.
+    let overlong_lead = string.is_valid_utf8("\xC0\x80");
+    let truncated = string.is_valid_utf8("\xC2");
+    let stray_continuation = string.is_valid_utf8("\x80");
+    let bad_continuation = string.is_valid_utf8("\xE4\x41\x41");
+
+    // The v0 boundary, asserted as it is. These three are the "statement of fact" cells.
+    let overlong_3 = string.is_valid_utf8("\xE0\x80\x80");
+    let surrogate = string.is_valid_utf8("\xED\xA0\x80");
+    let above_max = string.is_valid_utf8("\xF4\x90\x80\x80");
+
+    // -1, not 0.
+    let invalid_count = string.utf8_char_count("\xC2");
+    let invalid_count_stray = string.utf8_char_count("\x80");
+
+    let line = to_string_bool(plain) + "|"
+        + to_string_bool(cjk) + "|"
+        + to_string_bool(emoji) + "|"
+        + to_string_bool(empty) + "|"
+        + to_string_i64(count_ascii) + "|"
+        + to_string_i64(count_cjk) + "|"
+        + to_string_i64(count_mixed) + "|"
+        + to_string_i64(count_empty) + "|"
+        + to_string_bool(overlong_lead) + "|"
+        + to_string_bool(truncated) + "|"
+        + to_string_bool(stray_continuation) + "|"
+        + to_string_bool(bad_continuation) + "|"
+        + to_string_bool(overlong_3) + "|"
+        + to_string_bool(surrogate) + "|"
+        + to_string_bool(above_max) + "|"
+        + to_string_i64(invalid_count) + "|"
+        + to_string_i64(invalid_count_stray);
+    print(line);
+}

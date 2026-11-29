@@ -1,0 +1,63 @@
+// T28: string comparison is unsigned byte-lexicographic. Nothing else in the language
+// says so, and stdlib/core/string.miko's UTF-8 classification depends on it entirely.
+//
+// Why this case exists separately from any reverse test. reverse finds each character's
+// start byte by asking "is this byte a continuation byte", which it answers with range
+// comparisons on one-byte strings. If string comparison were signed, 0x80 would compare
+// as -128 and the ranges would be wrong - and every engine would still agree with every
+// other engine, because they all call the same comparison. Three engines agreeing has
+// never been evidence of correctness; it is evidence that one assumption was applied
+// three times. A property that a whole file rests on needs its own assertion, so that
+// when it changes there is a red cell naming the property rather than a red cell in
+// some function that quietly stopped working.
+//
+// The discriminators below are chosen so that signed and unsigned comparison disagree.
+// Bytes at or above 0x80 are where the two orderings part company:
+//
+//   "\x80" < "\x7F"   unsigned: false (0x80 = 128)   signed: true  (0x80 = -128)
+//   "\x7F" < "\x80"   unsigned: true  (127 < 128)    signed: false (127 > -128)
+//
+// The rest pin the word "byte-lexicographic": compare byte by byte, first difference
+// decides, and a prefix is smaller than what extends it. Those would hold under either
+// signedness, so they are the control - they say the comparison is lexicographic while
+// the two above say it is unsigned.
+//
+// Expected values are the rule as written in docs/TYPE_RULES.md, not what the
+// implementation returned on the day this was written.
+import core.string as string;
+
+fn main() {
+    // Unsigned, not signed. These two are the whole point.
+    let high_vs_low = "\x80" < "\x7F";
+    let low_vs_high = "\x7F" < "\x80";
+    let cjk_vs_continuation = "\x80" < "\xE4";
+    let continuation_vs_cjk = "\xE4" < "\x80";
+
+    // Lexicographic: first differing byte decides, prefix sorts first.
+    let prefix = "ab" < "abc";
+    let first_diff = "ab" < "b";
+    let empty = "" < "a";
+    let equal = "abc" < "abc";
+    let upper_before_lower = "Z" < "a";
+
+    // The range test that reverse actually performs, spelled out: 0xB8 is a continuation
+    // byte (0x80..0xBF) and 0xE4 is not, which is only answerable because comparisons are
+    // unsigned.
+    let is_cont_lo = "\xB8" >= "\x80";
+    let is_cont_hi = "\xB8" <= "\xBF";
+    let not_cont = "\xE4" <= "\xBF";
+
+    let line = to_string_bool(high_vs_low) + "|"
+        + to_string_bool(low_vs_high) + "|"
+        + to_string_bool(cjk_vs_continuation) + "|"
+        + to_string_bool(continuation_vs_cjk) + "|"
+        + to_string_bool(prefix) + "|"
+        + to_string_bool(first_diff) + "|"
+        + to_string_bool(empty) + "|"
+        + to_string_bool(equal) + "|"
+        + to_string_bool(upper_before_lower) + "|"
+        + to_string_bool(is_cont_lo) + "|"
+        + to_string_bool(is_cont_hi) + "|"
+        + to_string_bool(not_cont);
+    print(line);
+}
