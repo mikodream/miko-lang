@@ -43,7 +43,16 @@ $ErrorActionPreference = 'Stop'
 function Invoke-Git([string[]]$Arguments) {
     $output = & git -C $RepoRoot @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) { return $null }
-    return ($output | Out-String).Trim()
+    # TrimEnd, not Trim. `git status --porcelain` encodes staged and unstaged state in two leading
+    # columns, so an unstaged-only change starts with a space:
+    #
+    #     " M compiler/main_ll.miko"
+    #
+    # Trim() removes that space. A consumer that then skips a fixed number of columns to reach the
+    # path lands one character late and reports "ompiler/main_ll.miko" - a path that does not exist,
+    # so the file gets described as deleted. An off-by-one into a nonexistent path does not fail
+    # loudly; it fails as a plausible wrong answer, which is worse.
+    return ($output | Out-String).TrimEnd()
 }
 
 $head = Invoke-Git @('rev-parse', 'HEAD')
@@ -101,7 +110,9 @@ foreach ($dir in @('runtime', 'compiler', 'stdlib', 'tools', 'src', 'examples', 
     $lines = @($status -split "`r?`n" | Where-Object { $_.Trim() })
     Write-Host ("  {0,-10}  DIRTY at {1}  ({2} path(s))" -f $dir, $headShort, $lines.Count)
     foreach ($line in $lines) {
-        # porcelain format: XY<space>path
+        # porcelain format: XY<space>path. $line is not trimmed here, because Trim() on the whole
+        # status text already removed the first line's leading status column once and produced a
+        # path one character short - see Invoke-Git.
         $code = $line.Substring(0, 2).Trim()
         $file = $line.Substring(3).Trim().Trim('"')
         $filePath = Join-Path $RepoRoot $file
@@ -110,8 +121,14 @@ foreach ($dir in @('runtime', 'compiler', 'stdlib', 'tools', 'src', 'examples', 
             $size = (Get-Item -LiteralPath $filePath).Length
             Write-Host ("    {0,-3} {1}" -f $code, $file)
             Write-Host ("        sha256 {0}  size {1}" -f $fileHash, $size)
+        } elseif ($code -match 'D') {
+            # Genuinely removed from the working tree: there is no content to hash, and saying so is
+            # the honest answer.
+            Write-Host ("    {0,-3} {1}   (deleted in the working tree - nothing to hash)" -f $code, $file)
         } else {
-            Write-Host ("    {0,-3} {1}   (absent - deleted)" -f $code, $file)
+            # The status says the path is modified but the file cannot be read. That is not a
+            # deletion; it is a broken reading, and calling it a deletion would bury it.
+            Write-Host ("    {0,-3} {1}   (UNREADABLE - git reports this path but it cannot be hashed; the snapshot is incomplete)" -f $code, $file)
         }
     }
 }

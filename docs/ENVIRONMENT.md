@@ -198,6 +198,47 @@ What a shared tree looks like legitimately, and is not a defect: modified files 
 seat's commit, and untracked planning documents. That is the normal state, and it is precisely why
 the rule above has to exist.
 
+### 9.1 The known limit of staging by name
+
+Staging by name prevents sweeping someone else's work **in**. It does not prevent leaving your own
+work **out**, and that case is harder, because:
+
+> **The missing thing is not in the staging list, so the list cannot show its absence.**
+
+`git diff --cached --name-only` is a list of what you are about to commit. Extra entries are
+visible; absent ones are not. A dirty tree hides the omission completely — the working tree contains
+both halves, so every reading taken there is correct, and only a fresh checkout would be missing a
+piece.
+
+This has happened: `src/main.cpp` was committed calling `miko-link --print-cc`, and the implementation
+of that flag in `dist/miko-link.bat|.sh` stayed uncommitted for three days. HEAD was a half-feature.
+`miko doctor` printed `link: ... -> no compiler found` on a machine with a working compiler, and
+nothing went red, because the working tree was fine.
+
+### 9.2 The general rule: assert the contract from the other end
+
+> **Whenever A depends on B providing an entry point — a flag, a symbol, a key, a field — there must
+> be a test that calls B *from A*, not separate tests of A and of B.**
+
+Static checks, staging lists, and code review all inspect **things that exist**. A broken contract is
+a **missing** thing, so none of them can see it. Only a call from one end to the other can.
+
+Three instances in this project, which look like three defects and are one:
+
+| Instance | A side (written) | B side (missing or unread) |
+|---|---|---|
+| `--print-cc` | `src/main.cpp:1330` invokes it | link script did not implement it |
+| `ir=unvalidated` | `prune_failopen.expected` declares it | nothing parsed it |
+| `capability=` | matrix declares capabilities | no consumer read the declaration |
+
+Each was closed by a test that asks from the dependent side:
+`miko_link_script_answers_print_cc` runs the script the way the caller does;
+`miko_doctor_names_link_compiler` reads the line the caller produces;
+`miko_stdlib_diff_reports_failopen` drives the harness with a case that declares the key.
+
+The rule is not "test more". It is **test the seam**: the pair of tests that both pass while the seam
+is broken is the normal state of a half-written contract.
+
 ---
 
 ## 10. Switches that disable the only detector
