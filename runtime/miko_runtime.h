@@ -26,6 +26,13 @@ MikoThread* miko_thread_create(MikoThreadFn fn, void* user);
 int miko_thread_join(MikoThread* thread);
 void miko_thread_destroy(MikoThread* thread);
 
+int miko_gc_thread_register(void);
+void miko_gc_thread_unregister(void);
+void miko_gc_safepoint(void);
+void miko_gc_collect_now(void);
+long long miko_gc_run_count(void);
+char* miko_str_alloc(size_t length);
+
 /* A file remains a valid handle after close so close is idempotent. Operations on
  * one handle are serialized, and miko_file_write_all holds that serialization for
  * the complete buffer. Call miko_file_destroy only after other users have stopped

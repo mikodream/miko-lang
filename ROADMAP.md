@@ -903,7 +903,7 @@ define i32 @main(...)  !dbg !7 {
 
 ### 9.17 成熟跨平台高性能语言还差什么
 
-三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。错误分类、`Result<T, E>`、`Option<T>`、`defer` 作用域清理、堆栈、跨线程错误和 C ABI 映射契约已整理到 [`docs/ERROR_MODEL.md`](docs/ERROR_MODEL.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。类型系统新增 [`docs/TYPE_RULES.md`](docs/TYPE_RULES.md) 和 `type-matrix.ps1`，15 个静态拒绝规则由 C++ 与自举前端共同验证。runtime 的 `file_open`、`file_read`、`file_write`、`file_close`、`file_is_open`、`file_destroy` 已接入三套执行引擎，并由新增 difftest 用例验证。关闭与销毁分离，关闭后的句柄状态可以查询。runtime 同时新增跨平台 `MikoMutex` API，并由四线程计数器测试验证互斥语义；线程句柄 `MikoThread` 提供 create、join、destroy，八线程 join 后内存可见性测试通过。
+三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。错误分类、`Result<T, E>`、`Option<T>`、`defer` 作用域清理、堆栈、跨线程错误和 C ABI 映射契约已整理到 [`docs/ERROR_MODEL.md`](docs/ERROR_MODEL.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。类型系统新增 [`docs/TYPE_RULES.md`](docs/TYPE_RULES.md) 和 `type-matrix.ps1`，15 个静态拒绝规则由 C++ 与自举前端共同验证。runtime 的 `file_open`、`file_read`、`file_write`、`file_close`、`file_is_open`、`file_destroy` 已接入三套执行引擎，并由新增 difftest 用例验证。关闭与销毁分离，关闭后的句柄状态可以查询。runtime 同时新增跨平台 `MikoMutex` API，并由四线程计数器测试验证互斥语义；线程句柄 `MikoThread` 提供 create、join、destroy，八线程 join 后内存可见性测试通过。GC 增加线程注册、注销、safepoint 和多线程栈扫描基础协议，GC 压力测试通过。
 
 ### 9.18 没解决的
 

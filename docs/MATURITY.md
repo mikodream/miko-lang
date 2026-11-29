@@ -114,7 +114,7 @@ Windows 发布坚持使用 llvm-mingw，不依赖 MSVC 作为发布链接器。C
 ## 当前进度
 
 - 类型与错误模型：已建立 [`docs/TYPE_RULES.md`](TYPE_RULES.md) 规则矩阵，并由 `tools/type-matrix.ps1` 在 gate/release 中同时检查 C++ 与自举前端的 15 个拒绝规则。统一错误结构和正例矩阵仍待实现。
-- Runtime：已加入 `MikoFile` 显式文件句柄 API，支持打开、读写、查询状态、关闭和销毁。关闭后的句柄保持可查询状态，重复关闭返回 0，便于错误路径清理。句柄操作现在由跨平台锁串行化，`miko_file_write_all` 保证整段写入期间不被同一句柄的其他线程插入；多线程写入回归测试已加入。Runtime 还新增跨平台 `MikoMutex` 创建、加锁、解锁和销毁 API，四线程计数器测试通过。线程句柄 `MikoThread` 也已加入：`miko_thread_create` 启动 worker，`miko_thread_join` 等待完成并返回成功与否，`miko_thread_destroy` 释放句柄；单次 join 语义在 Windows 和 POSIX 上一致，八线程并行写入各自槽位的回归测试已验证 join 之后内存可见。`file_open`、`file_read`、`file_write`、`file_close`、`file_is_open`、`file_destroy` 已接入解释器、C++ LLVM 后端和自举 LLVM 后端。`file_close` 只关闭底层流并保留句柄状态，`file_destroy` 负责释放句柄，语言层资源生命周期可以被显式验证和清理。
+- Runtime：已加入 `MikoFile` 显式文件句柄 API，支持打开、读写、查询状态、关闭和销毁。关闭后的句柄保持可查询状态，重复关闭返回 0，便于错误路径清理。句柄操作现在由跨平台锁串行化，`miko_file_write_all` 保证整段写入期间不被同一句柄的其他线程插入；多线程写入回归测试已加入。Runtime 还新增跨平台 `MikoMutex` 创建、加锁、解锁和销毁 API，四线程计数器测试通过。线程句柄 `MikoThread` 也已加入：`miko_thread_create` 启动 worker，`miko_thread_join` 等待完成并返回成功与否，`miko_thread_destroy` 释放句柄；单次 join 语义在 Windows 和 POSIX 上一致，八线程并行写入各自槽位的回归测试已验证 join 之后内存可见。GC 现在提供线程注册、注销和 safepoint 协议。收集前请求已注册线程在 safepoint 停止，collector 扫描每个已注册线程的栈范围后恢复执行；多线程分配和显式收集压力测试已加入。`file_open`、`file_read`、`file_write`、`file_close`、`file_is_open`、`file_destroy` 已接入解释器、C++ LLVM 后端和自举 LLVM 后端。`file_close` 只关闭底层流并保留句柄状态，`file_destroy` 负责释放句柄，语言层资源生命周期可以被显式验证和清理。
 - LLVM 工具链：macOS x64 已增加 LLVM 22.1.8 版本门禁，避免 Homebrew 升级后静默使用不兼容版本。完整的六平台版本矩阵仍待统一。
 
 ## 当前执行顺序

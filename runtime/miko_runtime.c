@@ -39,6 +39,7 @@ static void miko_mkdir(const char* path) {
 #include <sys/types.h>
 #include <time.h>
 #include <pthread.h>
+#include <sched.h>
 static void miko_mkdir(const char* path) {
     mkdir(path, 0777);
 }
@@ -260,6 +261,37 @@ static size_t miko_gc_next_collect = 0;
 static int miko_gc_stress = -1;           /* MIKO_GC_STRESS: collect every alloc */
 static long long miko_gc_runs = 0;
 static long long miko_gc_freed_blocks = 0;
+
+typedef struct {
+    int active;
+    int parked;
+    char* stack_low;
+    char* stack_high;
+#ifdef _WIN32
+    DWORD thread_id;
+#else
+    pthread_t thread_id;
+#endif
+} MikoGcThread;
+
+enum { MIKO_GC_MAX_THREADS = 128 };
+static MikoGcThread miko_gc_threads[MIKO_GC_MAX_THREADS];
+static MikoMutex* miko_gc_coord_lock = NULL;
+static volatile int miko_gc_stop_requested = 0;
+
+static void miko_gc_coord_init(void) {
+    if (miko_gc_coord_lock == NULL) {
+        miko_gc_coord_lock = miko_mutex_create();
+    }
+}
+
+static int miko_gc_is_current(const MikoGcThread* thread) {
+#ifdef _WIN32
+    return thread->thread_id == GetCurrentThreadId();
+#else
+    return pthread_equal(thread->thread_id, pthread_self()) != 0;
+#endif
+}
 
 /* ---- address set: which pointers are live block starts --------------------
  *
@@ -525,10 +557,138 @@ static void miko_gc_install_report(void) {
 
 /* ---- collect ------------------------------------------------------------- */
 
+int miko_gc_thread_register(void) {
+    miko_gc_coord_init();
+    if (miko_gc_coord_lock == NULL) return 1;
+    miko_mutex_lock(miko_gc_coord_lock);
+    for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+        if (miko_gc_threads[i].active && miko_gc_is_current(&miko_gc_threads[i])) {
+            miko_mutex_unlock(miko_gc_coord_lock);
+            return 0;
+        }
+    }
+    char* saved_low = miko_gc_stack_low;
+    char* saved_high = miko_gc_stack_high;
+    if (!miko_gc_learn_stack_bounds()) {
+        miko_gc_stack_low = saved_low;
+        miko_gc_stack_high = saved_high;
+        miko_mutex_unlock(miko_gc_coord_lock);
+        return 1;
+    }
+    for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+        if (!miko_gc_threads[i].active) {
+            miko_gc_threads[i].active = 1;
+            miko_gc_threads[i].parked = 0;
+            miko_gc_threads[i].stack_low = miko_gc_stack_low;
+            miko_gc_threads[i].stack_high = miko_gc_stack_high;
+#ifdef _WIN32
+            miko_gc_threads[i].thread_id = GetCurrentThreadId();
+#else
+            miko_gc_threads[i].thread_id = pthread_self();
+#endif
+            miko_mutex_unlock(miko_gc_coord_lock);
+            return 0;
+        }
+    }
+    miko_mutex_unlock(miko_gc_coord_lock);
+    return 1;
+}
+
+void miko_gc_thread_unregister(void) {
+    if (miko_gc_coord_lock == NULL) return;
+    miko_mutex_lock(miko_gc_coord_lock);
+    for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+        if (miko_gc_threads[i].active && miko_gc_is_current(&miko_gc_threads[i])) {
+            miko_gc_threads[i].active = 0;
+            miko_gc_threads[i].parked = 0;
+            break;
+        }
+    }
+    miko_mutex_unlock(miko_gc_coord_lock);
+}
+
+void miko_gc_safepoint(void) {
+    if (miko_gc_coord_lock == NULL) return;
+    miko_mutex_lock(miko_gc_coord_lock);
+    int index = -1;
+    for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+        if (miko_gc_threads[i].active && miko_gc_is_current(&miko_gc_threads[i])) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0 || !miko_gc_stop_requested) {
+        miko_mutex_unlock(miko_gc_coord_lock);
+        return;
+    }
+    miko_gc_threads[index].parked = 1;
+    miko_mutex_unlock(miko_gc_coord_lock);
+    for (;;) {
+#ifdef _WIN32
+        Sleep(0);
+#else
+        sched_yield();
+#endif
+        miko_mutex_lock(miko_gc_coord_lock);
+        if (!miko_gc_stop_requested) {
+            miko_gc_threads[index].parked = 0;
+            miko_mutex_unlock(miko_gc_coord_lock);
+            return;
+        }
+        miko_mutex_unlock(miko_gc_coord_lock);
+    }
+}
+
+static void miko_gc_request_stop(void) {
+    miko_gc_coord_init();
+    if (miko_gc_coord_lock == NULL) return;
+    miko_mutex_lock(miko_gc_coord_lock);
+    miko_gc_stop_requested = 1;
+    for (;;) {
+        int waiting = 0;
+        int parked = 0;
+        for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+            if (miko_gc_threads[i].active && !miko_gc_is_current(&miko_gc_threads[i])) {
+                waiting++;
+                if (miko_gc_threads[i].parked) parked++;
+            }
+        }
+        if (parked == waiting) break;
+        miko_mutex_unlock(miko_gc_coord_lock);
+#ifdef _WIN32
+        Sleep(0);
+#else
+        sched_yield();
+#endif
+        miko_mutex_lock(miko_gc_coord_lock);
+    }
+}
+
+static void miko_gc_resume_threads(void) {
+    if (miko_gc_coord_lock == NULL) return;
+    miko_gc_stop_requested = 0;
+    miko_mutex_unlock(miko_gc_coord_lock);
+}
+
+static void miko_gc_mark_stack(char* low, char* high) {
+    if (low == NULL || high == NULL || low >= high) return;
+    size_t words = ((size_t)(high - low)) / sizeof(void*);
+    void** cursor = (void**)low;
+    for (size_t i = 0; i < words; i++) {
+        void* candidate = cursor[i];
+        if (candidate == NULL) continue;
+        if (miko_gc_set_has(candidate)) {
+            MikoGcBlock* block = (MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1;
+            block->marked = 1;
+        }
+    }
+}
+
 static void miko_gc_collect(void) {
     if (miko_gc_disabled) {
         return;
     }
+    miko_gc_request_stop();
     jmp_buf registers;
     /* Spill the register file so a pointer held only in a register is on the
      * stack when the scan below runs. setjmp/setjmp is the portable way to do
@@ -549,29 +709,15 @@ static void miko_gc_collect(void) {
         miko_gc_set_insert((char*)each + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE);
     }
     char* top = (char*)&registers;
-    char* low = miko_gc_stack_low;
-    char* high = miko_gc_stack_high;
-    if (top < low) {
-        low = top;
-    }
-    if (top > high) {
-        high = top;
-    }
-    size_t words = ((size_t)(high - low)) / sizeof(void*);
-    void** cursor = (void**)low;
-    for (size_t i = 0; i < words; i++) {
-        void* candidate = cursor[i];
-        if (candidate == NULL) {
-            continue;
+    for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+        if (!miko_gc_threads[i].active) continue;
+        char* low = miko_gc_threads[i].stack_low;
+        char* high = miko_gc_threads[i].stack_high;
+        if (miko_gc_is_current(&miko_gc_threads[i])) {
+            if (top < low) low = top;
+            if (top > high) high = top;
         }
-        /* The address set is the only filter: a word that is not the start of a
-         * live block does nothing. No range test here - the heap sits above the
-         * stack on most targets, so comparing against the stack bounds would
-         * discard exactly the pointers this is looking for. */
-        if (miko_gc_set_has(candidate)) {
-            MikoGcBlock* block = (MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1;
-            block->marked = 1;
-        }
+        miko_gc_mark_stack(low, high);
     }
 
     /* Sweep: anything left unmarked is unreachable. */
@@ -603,6 +749,7 @@ static void miko_gc_collect(void) {
         next = miko_gc_threshold;
     }
     miko_gc_next_collect = next;
+    miko_gc_resume_threads();
 }
 
 /* Registers a freshly allocated block and returns the string pointer. */
@@ -668,7 +815,7 @@ static char* miko_str_alloc_cap(size_t length, size_t capacity) {
 }
 
 /* Allocate with no spare room. */
-static char* miko_str_alloc(size_t length) {
+char* miko_str_alloc(size_t length) {
     return miko_str_alloc_cap(length, length);
 }
 
@@ -804,6 +951,7 @@ void miko_set_args(int argc, char** argv) {
     /* The first call a generated main makes, so the collector learns the stack
      * bounds before any user code allocates. */
     miko_gc_init();
+    miko_gc_thread_register();
     miko_gc_install_report();
 }
 

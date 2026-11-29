@@ -210,4 +210,18 @@ let text = file_read(handle)?;
 7. 增加线程结果和跨线程错误传递。
 8. 用正常返回、错误、return、break、continue、join 失败和清理失败矩阵覆盖三套引擎。
 
+## 当前 GC 线程协议
+
+runtime 已提供第一版线程协作协议：
+
+```c
+int miko_gc_thread_register(void);
+void miko_gc_thread_unregister(void);
+void miko_gc_safepoint(void);
+```
+
+已注册线程在 collector 请求停止后必须周期性调用 `miko_gc_safepoint`。collector 等待所有其他已注册线程进入 safepoint，扫描每个线程登记的栈范围，再恢复线程。未注册线程不属于 GC 托管线程，不能安全持有或访问托管对象。
+
+当前协议已经覆盖线程栈注册、注销、协作式停止和多线程栈扫描。寄存器保存、对象图递归扫描、线程自动注册、并发分配器和移动式 GC 仍属于后续阶段。
+
 在三套执行引擎对同一矩阵全部通过前，不把 `Result`、`Option` 或 `defer` 标记为稳定语言特性。
