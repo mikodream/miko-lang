@@ -311,6 +311,7 @@ typedef struct {
 
 static void* const MIKO_GC_TOMBSTONE = (void*)(size_t)1;
 static MikoGcSet miko_gc_set;
+static MikoGcSet miko_gc_object_set;
 
 static size_t miko_gc_hash(void* key) {
     size_t value = (size_t)key;
@@ -333,21 +334,21 @@ static void miko_gc_set_put_raw(MikoGcSet* set, void* key) {
     set->used = set->used + 1;
 }
 
-static int miko_gc_set_grow(void) {
-    size_t old_capacity = miko_gc_set.capacity;
-    void** old_keys = miko_gc_set.keys;
+static int miko_gc_set_grow_into(MikoGcSet* set) {
+    size_t old_capacity = set->capacity;
+    void** old_keys = set->keys;
     size_t new_capacity = old_capacity == 0 ? 1024 : old_capacity * 2;
     void** fresh = (void**)calloc(new_capacity, sizeof(void*));
     if (!fresh) {
         return 0;
     }
-    miko_gc_set.keys = fresh;
-    miko_gc_set.capacity = new_capacity;
-    miko_gc_set.used = 0;
-    miko_gc_set.filled = 0;
+    set->keys = fresh;
+    set->capacity = new_capacity;
+    set->used = 0;
+    set->filled = 0;
     for (size_t i = 0; i < old_capacity; i++) {
         if (old_keys[i] != NULL && old_keys[i] != MIKO_GC_TOMBSTONE) {
-            miko_gc_set_put_raw(&miko_gc_set, old_keys[i]);
+            miko_gc_set_put_raw(set, old_keys[i]);
         }
     }
     free(old_keys);
@@ -356,7 +357,7 @@ static int miko_gc_set_grow(void) {
      * `used` climb to `capacity`; at that point linear probing had no empty slot
      * to stop at and the collector spun forever. After a rehash every entry is
      * live, so filled equals used by definition. */
-    miko_gc_set.filled = miko_gc_set.used;
+    set->filled = set->used;
     return 1;
 }
 
@@ -371,50 +372,51 @@ static int miko_gc_set_grow(void) {
  * are small next to the number of allocations, so the cost is a single pass and
  * the invariant becomes trivial: after this call the set names every live block
  * and nothing else. */
+static void miko_gc_set_clear_one(MikoGcSet* set) {
+    if (set->keys != NULL) free(set->keys);
+    set->keys = NULL;
+    set->capacity = 0;
+    set->used = 0;
+    set->filled = 0;
+}
+
 static void miko_gc_set_clear(void) {
-    if (miko_gc_set.keys != NULL) {
-        free(miko_gc_set.keys);
+    miko_gc_set_clear_one(&miko_gc_set);
+    miko_gc_set_clear_one(&miko_gc_object_set);
+}
+
+static void miko_gc_set_insert_into(MikoGcSet* set, void* key) {
+    if (set->capacity == 0 || (set->filled + 1) * 4 >= set->capacity * 3) {
+        if (!miko_gc_set_grow_into(set)) return;
     }
-    miko_gc_set.keys = NULL;
-    miko_gc_set.capacity = 0;
-    miko_gc_set.used = 0;
-    miko_gc_set.filled = 0;
+    size_t mask = set->capacity - 1;
+    size_t slot = miko_gc_hash(key) & mask;
+    while (set->keys[slot] != NULL && set->keys[slot] != MIKO_GC_TOMBSTONE) {
+        if (set->keys[slot] == key) return;
+        slot = (slot + 1) & mask;
+    }
+    if (set->keys[slot] == NULL) set->filled = set->filled + 1;
+    set->keys[slot] = key;
+    set->used = set->used + 1;
 }
 
 static void miko_gc_set_insert(void* key) {
-    if (miko_gc_set.capacity == 0 || (miko_gc_set.filled + 1) * 4 >= miko_gc_set.capacity * 3) {
-        if (!miko_gc_set_grow()) {
-            return;
-        }
-    }
-    size_t mask = miko_gc_set.capacity - 1;
-    size_t slot = miko_gc_hash(key) & mask;
-    while (miko_gc_set.keys[slot] != NULL && miko_gc_set.keys[slot] != MIKO_GC_TOMBSTONE) {
-        if (miko_gc_set.keys[slot] == key) {
-            return;
-        }
-        slot = (slot + 1) & mask;
-    }
-    if (miko_gc_set.keys[slot] == NULL) {
-        miko_gc_set.filled = miko_gc_set.filled + 1;
-    }
-    miko_gc_set.keys[slot] = key;
-    miko_gc_set.used = miko_gc_set.used + 1;
+    miko_gc_set_insert_into(&miko_gc_set, key);
 }
 
-static int miko_gc_set_has(const void* key) {
-    if (miko_gc_set.capacity == 0) {
-        return 0;
-    }
-    size_t mask = miko_gc_set.capacity - 1;
+static int miko_gc_set_has_in(const MikoGcSet* set, const void* key) {
+    if (set->capacity == 0) return 0;
+    size_t mask = set->capacity - 1;
     size_t slot = miko_gc_hash((void*)key) & mask;
-    while (miko_gc_set.keys[slot] != NULL) {
-        if (miko_gc_set.keys[slot] == key) {
-            return 1;
-        }
+    while (set->keys[slot] != NULL) {
+        if (set->keys[slot] == key) return 1;
         slot = (slot + 1) & mask;
     }
     return 0;
+}
+
+static int miko_gc_set_has(const void* key) {
+    return miko_gc_set_has_in(&miko_gc_set, key);
 }
 
 
@@ -686,14 +688,23 @@ static MikoGcBlock* miko_gc_find_object(void* object) {
     return NULL;
 }
 
-void miko_gc_mark(void* object) {
-    if (object == NULL) return;
-    MikoGcBlock* block = miko_gc_find_object(object);
+static void miko_gc_mark_block(MikoGcBlock* block) {
     if (block == NULL || block->marked) return;
     block->marked = 1;
-    if (block->scan != NULL) {
-        block->scan(miko_gc_payload(block), miko_gc_mark);
+    if (block->scan != NULL) block->scan(miko_gc_payload(block), miko_gc_mark);
+}
+
+void miko_gc_mark(void* object) {
+    if (object == NULL) return;
+    if (miko_gc_set_has_in(&miko_gc_object_set, object)) {
+        miko_gc_mark_block((MikoGcBlock*)((char*)object - sizeof(MikoGcBlock)));
+        return;
     }
+    if (miko_gc_set_has(object)) {
+        miko_gc_mark_block((MikoGcBlock*)((char*)object - MIKO_HEADER_SIZE) - 1);
+        return;
+    }
+    miko_gc_mark_block(miko_gc_find_object(object));
 }
 
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
@@ -743,7 +754,11 @@ static void miko_gc_collect(void) {
     miko_gc_learn_stack_bounds();
     miko_gc_set_clear();
     for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
-        miko_gc_set_insert((char*)each + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE);
+        if (each->scan != NULL) {
+            miko_gc_set_insert_into(&miko_gc_object_set, (char*)each + sizeof(MikoGcBlock));
+        } else {
+            miko_gc_set_insert((char*)each + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE);
+        }
     }
     char* top = (char*)&registers;
     for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
