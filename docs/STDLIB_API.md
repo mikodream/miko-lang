@@ -43,12 +43,24 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 矩阵里一个 ✓ 表示"我们主张它在那个引擎上可用"。**主张与证据是两件事**，下面说的是证据。
 
-先讲清一件事，因为它决定这张表怎么读：**同一个函数，在不同引擎上的证据强度不一样。**
+> **一个 ✓ 的可信度等于支撑它的证据的强度，而不是支撑它的证据的数量。**
+> "能编译"与"跑对了"不是同一件事，把它们并列计数会让 57 个 ✓ 里的 48 个看起来和另外 9 个一样。
 
-| 证据 | 谁提供 | 强度 |
+证据只有三种，各有各的实际断言范围：
+
+| 证据来源 | 该来源实际断言了什么 | 能支撑哪些引擎的 ✓ |
 |---|---|---|
-| **值断言**（跑起来、比对 stdout） | `tests/diff`（三引擎都跑）、`tests/stdlib`（只有 interp 列比对）、`examples-gate`（**只有 interp**，`--run`） | 强：证明"输出的值对" |
-| **只证明能编译**（产出 IR、退出 0） | `tests/stdlib` 的 cpp/self 列、`examples-gate` 的 cpp 路径（`--compile --emit-ir`，不链接不运行） | 弱：证明"这段代码过得了前端与后端" |
+| `tests/diff` | 跑起来、比对 stdout（逐字节相等） | `interp`、`cpp-llvm`、`self-llvm`（按用例 `backends=` 声明） |
+| `tests/stdlib` | 只有 interp 列比对 stdout；**原生列只验证"编译出 IR 且退出 0"** | 只有 `interp` 的值；原生列不构成本节的支撑 |
+| `examples-gate`（T21） | `--run` 时比对 stdout（`.expected` 精确、`.pattern` 断言形状）；**cpp 路径只做 `--compile --emit-ir`，不链接不运行** | **只**支撑 `interp` |
+
+按引擎分列的当前状况：
+
+| 引擎 | 值断言覆盖 | 证据来源 | 该来源实际断言了什么 |
+|---|---|---|---|
+| `interp` | **50 / 57** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
+| `cpp-llvm` | 少得多 | 仅 `tests/diff` 中声明 cpp 的用例 | 输出相等；`examples-gate` 与 `tests/stdlib` 只证明能编译，**不计入** |
+| `self-llvm` | 最少 | 同上 | 同上；`vec` 一系整体不可用 |
 
 按"被**真实调用**过"统计 57 个导出函数（只算调用，不算注释里提到的名字；来源 = `tests/diff` + `tests/stdlib` + `examples`，2026-11-30 读数）：
 
@@ -61,10 +73,9 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 **这 7 个函数的 ✓ 没有任何执行支撑。**
 
-`examples-gate`（T21）落地后，`examples/std_math.miko`、`std_string.miko`、`std_collections.miko` **已经被执行并比对 stdout**（它们现在都有 `.expected`）——之前它们不在任何列表里，这是本节的数字从 `9/57` 变成 `50/57` 的原因。**但要注意它的边界**：
+**为什么 `examples-gate` 只算 interp**：它的 `Invoke-Example` 是 `--run`（interp 值断言），`Test-Compiles` 是 `--compile --emit-ir`（cpp 只编译）。**两条路测的不是同一件事，而它们共用同一个"通过"字样** —— 这正是本节要把证据来源和"它实际断言了什么"分开写的原因。
 
-> `examples-gate` 对 interp 是**运行并比对**，对 cpp 只做 `--compile --emit-ir`（不链接、不运行）。
-> 所以 examples 支撑的是 **interp 列**的 ✓；**cpp 与 self 列的 ✓ 仍然只由 `tests/diff` 的值断言支撑**。
+`examples-gate` 落地后，`examples/std_math.miko`、`std_string.miko`、`std_collections.miko` 已经被执行并比对 stdout（它们现在都有 `.expected`）——之前它们不在任何列表里，这是本节数字从 `9/57` 变成 `50/57` 的原因。
 
 换句话说：`core.math` 的 16 个函数现在在 interp 上有值断言，**在 cpp / self 上仍然只有"能编译"或没有**。这不是小事 —— 矩阵把它们标成三引擎 ✓，而只有一列经得起"值对不对"的追问。
 
@@ -189,3 +200,8 @@ output equality across all three engines is difftest's job, not this harness's.
 1. 把某能力在某个引擎上从 ✗ 改成 ✓，必须同时把对应用例的 `backends=` 改宽——否则 `UNEXPECTED-PASS` 会判红。
 2. 把 ✓ 改成 ✗，必须给出编号与理由，并说明为什么这是决定而不是回归。
 3. 不要把这里的能力边界搬进 `known-defects.psd1`。台账条目必须可清除，能力边界永不清除，混放会让台账失去意义。
+4. **新增或修改一个 ✓，必须能指出支撑它的证据属于哪一种**（`tests/diff` 值断言 / 能力边界声明 / `examples-gate` 且仅限 `interp`）。
+   **"这个函数有测试"不是一种证据** —— 要说得出那条测试断言了什么、在哪个引擎上。
+5. **引用其他席位在飞的工作产物时，必须加"（X 落地后复核）"这类限定**，并在 X 落地后回来核。
+   否则我们会积累一批"引用了中间态"的结论，而中间态从来没被任何人验收过。
+   （本文件自己踩过：`examples-gate` 的边界在 T21 编辑期间就被改写了一次。）
