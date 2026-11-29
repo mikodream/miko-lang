@@ -734,6 +734,8 @@ error: undefined variable 'missing'
 
 十五个消息里十个与 C++ 前端逐字相同；五个措辞不同，是**有意保留**的，因为这五个自举版本说得更多：`'n' is a variable of type 'i64', not a function` 对 `unknown function 'n'`，`unknown type 'NoEnum' for variable 'e'` 对 `unknown enum 'NoEnum'`。为了统一而把信息删掉不值得——difftest 比对的是 stdout，不是诊断文本。
 
+这条"措辞差异有意保留"的原则有个反例，值得单独说，因为它划出了边界：**当差异不是"说得更多"，而是"说错了"时，必须改**。自举后端不支持 `vec` 时原本报 `unknown type 'vec'`，但 `vec` 是语言里存在、README 5.8 有文档的类型，只是这个后端不实现它。说"未知类型"会让读者去查自己的拼写，而问题在后端能力上。现在报的是 `vec<T> is not available in the self-hosted backend (P0-STD-003, a documented capability boundary)`。判据是：诊断的作用是告诉读者**该改哪里**——如果按字面理解会把人引向错误的方向，那它不是"更详细"，是错的。
+
 `tools/static15.ps1` 跑这十五个，已接进 `gate.yml` 和 `release.yml`，下次这块退化会直接失败，而不是悄悄退回 LLVM 措辞。
 
 发布包实测（`v0.2.0-51`，windows-x64）：
@@ -823,7 +825,7 @@ name: "hello.miko"
 
 | 项 | 值 |
 | --- | --- |
-| difftest | `42 通过 + 3 登记缺陷 + 0 失败`（45 用例） |
+| difftest | `43 通过 + 2 登记缺陷 + 0 失败`（45 用例） |
 | bootstrap 定点 | 相邻代收敛（`gen2 == gen3`），哈希随源码变；当前值见 `tools/fixedpoint-ledger.json` |
 | dwarf check | 通过（编译单元、子程序、行映射） |
 | static15 | `15 / 15` 带 `file:line:col` 和插入符 |
@@ -832,6 +834,8 @@ name: "hello.miko"
 这一表里两处数字改过，原因值得记下来，因为它们是同一类错误。
 
 `45 / 45` 曾是错的：三个真实缺陷被算成了通过——自举后端没有 `vec<T>` lowering、自举前端接受私有模块成员并为它写出 IR。把它们登记进 `tools/known-defects.psd1`（每条带负责席位和清除任务）之后，诚实的数字是 `42 + 3 + 0`。三个数字分开报，比一个 `45/45` 有用得多：`45/45` 说不出"有东西坏了但我知道是哪三个"。
+
+这个数字后来又从 `42 + 3` 走到 `43 + 2`，而**一个缺陷都没修**。原因在于第三条从来不是缺陷：自举后端不实现 `vec` 是决定（路线 c），永远不会被修好，那么一条永远清不掉的台账条目就只是永久豁免——正是这套机制本要消灭的东西。它被迁到用例的能力边界声明里（`examples/vec_index_error.expected` 的 `[backends=interp,cpp]`），自举那列显示 `n/a`；同时 harness 对"声明外引擎意外满足用例"报 `UNEXPECTED-PASS` 并判红，所以边界移动了必须有人回来看，声明不会悄悄活过它的理由。
 
 `FAFD73FC5B317FF3` 不再是任何地方断言的基线，原因有两层。哈希**跟着源码走**，所以任何写在文档或 workflow 里的常量，都会在下一次改源码时变成假失败——它在报"你改了代码"，而不是"代码有问题"。更根本的是，把 `gen1 == gen2` 当成收敛断言本身就错：梯子的第一级是起点，不是对编译器的断言。起点陈旧时 `gen1` 忠实复现旧编译器，两代必然不同，旧断言于是把"起点旧"报成"编译器不收敛"。现在的断言在**相邻代**之间（`gen2 == gen3`，三代给两对），`gen1` 的差异单独报为 bootstrap transient。台账按「源码指纹 + 平台」记录，跨平台只比较 `sourceFingerprint` / `converged` / `convergedHash` 三项，**不比较可执行文件哈希**——同一份源码链接两次字节就不同。
 

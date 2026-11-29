@@ -572,6 +572,9 @@ $rows = @()
 $failCount = 0
 $knownCount = 0
 $envCount = 0
+# Set by any case that declares [backends=...] as a subset; drives the legend line so
+# that an `n/a` cell explains itself instead of looking like a missing result.
+$script:declaredSubsets = $false
 $failureNotes = New-Object System.Collections.Generic.List[string]
 $staleNotes = New-Object System.Collections.Generic.List[string]
 $backends = @('interp', 'cpp', 'self')
@@ -602,10 +605,68 @@ foreach ($case in $cases) {
     elseif ($hasErrorMarker) { $isReject = $false; $mustFail = $true }
     else { $isReject = ($name -like '*_error'); $mustFail = $false }
 
+    # Metadata lines at the top of a .expected file declare what the case claims.
+    # The format matches tests/stdlib/*.expected so the two harnesses read the same
+    # vocabulary:
+    #
+    #   [backends=interp,cpp]   which engines this case makes a claim about.
+    #                           Omitted means all three.
+    #
+    # `backends=` states a documented capability boundary, and it is deliberately not
+    # the same mechanism as the known-defect ledger:
+    #
+    #   a defect    something we intend to fix. It lives in tools/known-defects.psd1,
+    #               names an owner and a task, and MUST be deletable.
+    #   a boundary  something we have decided not to build. The self-hosted backend has
+    #               no vec<T> lowering by decision, so it is not on a path to being
+    #               fixed and must never appear in a defect ledger - an entry that can
+    #               never be cleared is a permanent exemption wearing a defect's clothes.
+    #
+    # Omitting a backend is not a free pass, though: if the omitted engine nonetheless
+    # satisfies the case, that means the boundary moved and nobody said so. That is
+    # UNEXPECTED-PASS and it fails the run, so a declaration cannot quietly outlive its
+    # reason the way a stale ledger entry would.
     $expected = ''
-    if (Test-Path $expPath) { $expected = Normalize (Get-Content $expPath -Raw) }
+    $declaredBackends = $backends
+    if (Test-Path $expPath) {
+        $body = New-Object System.Collections.Generic.List[string]
+        foreach ($line in (Get-Content $expPath)) {
+            if ($line -match '^\s*\[([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(.*)\]\s*$') {
+                $metaKey = $Matches[1]
+                $metaValue = $Matches[2].Trim()
+                switch ($metaKey) {
+                    'backends' {
+                        $declaredBackends = @($metaValue.Split(',') |
+                                ForEach-Object { $_.Trim() } |
+                                Where-Object { $_ })
+                    }
+                    default {
+                        # A misspelt key would otherwise be silently absorbed and the
+                        # declaration would not take effect. No difftest expectation
+                        # contains a bracketed line, so anything shaped like one is a
+                        # mistake worth stopping for.
+                        Write-Host ("difftest: FAILED {0} has an unknown expectation key '{1}' in {2}" -f $name, $metaKey, $expPath) -ForegroundColor Red
+                        exit 1
+                    }
+                }
+                continue
+            }
+            $body.Add($line)
+        }
+        $expected = Normalize (($body -join "`n"))
+    }
+    if (-not $declaredBackends -or $declaredBackends.Count -eq 0) { $declaredBackends = $backends }
+    foreach ($declared in $declaredBackends) {
+        if ($declared -notin $backends) {
+            Write-Host ("difftest: FAILED {0} declares backends={1}; known engines are {2}" -f `
+                    $name, ($declaredBackends -join ','), ($backends -join ',')) -ForegroundColor Red
+            exit 1
+        }
+    }
+    if ($declaredBackends.Count -ne $backends.Count) { $script:declaredSubsets = $true }
 
     $verdicts = [ordered]@{}
+    $unexpectedPass = @()
     foreach ($backend in $backends) {
         $state = $backendEnv[$backend]
         if ($state.Dead) {
@@ -632,6 +693,13 @@ foreach ($case in $cases) {
                 $state.Run = 0
             }
 
+            # An engine this case makes no claim about. Its failure is the capability
+            # boundary being stated, not evidence of a defect; its *success* means the
+            # boundary no longer exists and the declaration is out of date.
+            if ($declaredBackends -notcontains $backend -and $verdict.State -eq 'PASS') {
+                $unexpectedPass += $backend
+            }
+
             if ($verdict.State -ne 'PASS' -and $script:ShowDetail) {
                 Write-Host ("    [{0}] {1} {2}: {3}" -f $backend, $verdict.State, $verdict.Kind, $verdict.Detail) -ForegroundColor DarkGray
             }
@@ -654,6 +722,9 @@ foreach ($case in $cases) {
     $kindDrift = @()
     foreach ($backend in $backends) {
         if ($verdicts[$backend].State -ne 'FAIL') { continue }
+        # Failures on an engine the case does not claim are the stated capability
+        # boundary, not new information. They are neither failures nor known defects.
+        if ($declaredBackends -notcontains $backend) { continue }
         if ($entry -and $entry.Backend -eq $backend) {
             if ($entry.Kind -eq $verdicts[$backend].Kind) {
                 $knownFailures += $backend
@@ -674,16 +745,20 @@ foreach ($case in $cases) {
         }
     }
 
-    $envUnreadyBackends = @($backends | Where-Object { $verdicts[$_].State -eq 'ENV_UNREADY' })
+    $envUnreadyBackends = @($declaredBackends | Where-Object { $verdicts[$_].State -eq 'ENV_UNREADY' })
 
     $status = 'pass'
-    if ($unknownFailures.Count -gt 0 -or $kindDrift.Count -gt 0) {
+    if ($unknownFailures.Count -gt 0 -or $kindDrift.Count -gt 0 -or $unexpectedPass.Count -gt 0) {
         $status = 'FAIL'
         $failCount++
         foreach ($backend in $unknownFailures) {
             $failureNotes.Add(("{0} [{1}] {2}: {3}" -f $name, $backend, $verdicts[$backend].Kind, $verdicts[$backend].Detail))
         }
         foreach ($drift in $kindDrift) { $failureNotes.Add(("{0} [{1}]" -f $name, $drift)) }
+        foreach ($backend in $unexpectedPass) {
+            $failureNotes.Add(("{0} [{1}] UNEXPECTED-PASS: the case declares backends={2}, so it makes no claim about {1}, but {1} satisfies it - the capability boundary has moved and the declaration is out of date" -f `
+                        $name, $backend, ($declaredBackends -join ',')))
+        }
     } elseif ($knownFailures.Count -gt 0) {
         $status = 'known'
         $knownCount++
@@ -694,6 +769,13 @@ foreach ($case in $cases) {
 
     $cells = @()
     foreach ($backend in $backends) {
+        if ($declaredBackends -notcontains $backend) {
+            # Not "skipped" and not "passed": the case states no claim about this
+            # engine. n/a is the honest cell, and UNEXPECTED-PASS above is what stops
+            # it from being a hiding place.
+            $cells += 'n/a'
+            continue
+        }
         # -Known:<bool>, not -Known <bool>: a [switch] is true whenever it appears,
         # so passing $false positionally still marks the cell as a known defect.
         $cells += Format-MikoStateCell -Outcome $verdicts[$backend] -Known:($knownFailures -contains $backend)
@@ -714,6 +796,10 @@ foreach ($note in $staleNotes) {
 }
 
 $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+
+if ($script:declaredSubsets) {
+    Write-Host 'difftest: n/a = the case declares [backends=...] and makes no claim about that engine; it is not a skip and not a pass. An engine that satisfies a case it is omitted from raises UNEXPECTED-PASS.' -ForegroundColor DarkGray
+}
 
 $passCount = @($rows | Where-Object { $_.Status -eq 'pass' }).Count
 Write-Host ("difftest: {0} pass, {1} known, {2} fail, {3} env-unready  ({4} cases)" -f `

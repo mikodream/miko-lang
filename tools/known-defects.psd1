@@ -30,11 +30,11 @@
         Note    = 'Same mechanism as module_private_error: compiler/main_ll.miko accepts the case, IR is written, and the emitted IR carries the same f64 defect. This is the import-visibility/alias judgement in the self-hosted front end.'
     }
 
-    'vec_index_error' = @{
-        Backend = 'self'
-        Kind    = 'REJECT'
-        Owner   = 'miko-runtime'
-        Task    = 'T3'
-        Note    = 'The self-hosted backend has no vec<T> lowering (P0-STD-003), so it rejects with "unknown type ''vec''" before runtime. interp and cpp compile and fail at run time, which is what the .error marker asks for. When T3 lands, STALE-LEDGER must fire and this entry must be deleted.'
-    }
+    # vec_index_error was here and has been moved out, not fixed. The self-hosted
+    # backend has no vec<T> lowering by decision (route c), so it was never on a path
+    # to being repaired, and an entry that can never be cleared is a permanent
+    # exemption - the exact thing this ledger exists to prevent. It is now stated as a
+    # capability boundary in examples/vec_index_error.expected ([backends=interp,cpp]),
+    # and if the self-hosted backend ever does satisfy that case the harness raises
+    # UNEXPECTED-PASS and fails, so the declaration cannot outlive its reason either.
 }

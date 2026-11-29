@@ -181,6 +181,11 @@ function Write-MikoLedgerSection {
     A write failure is reported to the caller as Ok=$false and never thrown: the ledger
     is a record, not a prerequisite, and a read-only checkout must still be able to
     verify a build.
+
+    A write is also skipped when the section already records the same *evidence*. See
+    the comment on $substantive below: rebuilding from unchanged sources produces
+    different bytes every time, and recording that difference made the ledger dirty on
+    every rebuild while telling a reader nothing.
     #>
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -200,6 +205,51 @@ function Write-MikoLedgerSection {
         }
     }
 
+    # Which fields are *evidence* and which are decoration.
+    #
+    # Rebuilding from identical sources produces a different executable every time -
+    # the PE header carries a timestamp - so `sha256` and `bytes`-adjacent fields move
+    # per rebuild while nothing about the build has changed. Measured 2026-11-30:
+    # three rebuilds of source fingerprint e30f7f67 gave stage0Sha256 2ca22dee,
+    # bc459c88 and 475e0196, with bytes (987136) and irBytes (2864842) identical all
+    # three times and convergedHash stable at f976a815.
+    #
+    # Recording that churn had a real cost: every rebuild dirtied the working tree, so
+    # commits carried ledger noise, and a diff of the ledger looked like a change in
+    # the build when it was only a change in when the build happened. The reproducible
+    # artifact is the IR, so the fields that identify it - and the source fingerprint
+    # the entry is keyed by - are the ones worth comparing.
+    #
+    # The volatile fields are still written when the evidence itself changes, so a
+    # reader can still see the hash of whichever build first produced this evidence.
+    # They are a record of an observation, not a claim about the artifact on disk now;
+    # freshness is decided by builtFromFingerprint, never by the hash.
+    $substantiveBySection = @{
+        stage0Identity = @('path', 'builtFrom', 'builtFromFingerprint', 'bytes', 'irBytes')
+        convergence    = @('clang', 'converged', 'convergedHash', 'convergedPair',
+            'generationHashes', 'generations', 'sourceFileCount')
+    }
+    $substantive = $substantiveBySection[$Section]
+
+    if ($ledger.Entries.ContainsKey($key)) {
+        $existing = $ledger.Entries[$key].$Section
+        if ($existing) {
+            $same = $true
+            $compared = 0
+            foreach ($fieldName in $substantive) {
+                if (-not $Fields.ContainsKey($fieldName) -and -not $existing.PSObject.Properties[$fieldName]) { continue }
+                $before = if ($existing.PSObject.Properties[$fieldName]) { [string]$existing.$fieldName } else { '<absent>' }
+                $after = if ($Fields.ContainsKey($fieldName)) { [string]$Fields[$fieldName] } else { '<absent>' }
+                $compared++
+                if ($before -ne $after) { $same = $false; break }
+            }
+            if ($same -and $compared -gt 0) {
+                Write-Host ("ledger: {0} unchanged for {1} (same evidence; rebuild timestamps and hashes vary by nature)" -f $Section, $key) -ForegroundColor DarkGray
+                return [pscustomobject]@{ Ok = $true; Key = $key; Changed = $false; Detail = 'unchanged' }
+            }
+        }
+    }
+
     # Local names must not shadow the parameters: PowerShell variable names are
     # case-insensitive, so `$section` would overwrite `$Section` and re-trigger its
     # ValidateSet at assignment time. Same class as `$generations` clobbering
@@ -212,11 +262,18 @@ function Write-MikoLedgerSection {
     try {
         $dir = Split-Path -Parent $Path
         if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-        $payload = [ordered]@{ version = 2; entries = $ledger.Entries }
+        # Entries are serialised in sorted key order. `Entries` is a plain hashtable, so
+        # its enumeration order is an implementation detail - writing it raw meant a
+        # two-entry ledger could reorder itself on every write, which reads in a diff as
+        # "the evidence changed" when only the key order did. The ledger is a file people
+        # are supposed to read and review; unstable ordering makes that needlessly hard.
+        $sortedEntries = [ordered]@{}
+        foreach ($entryKey in ($ledger.Entries.Keys | Sort-Object)) { $sortedEntries[$entryKey] = $ledger.Entries[$entryKey] }
+        $payload = [ordered]@{ version = 2; entries = $sortedEntries }
         ($payload | ConvertTo-Json -Depth 8) | Set-Content -Path $Path -Encoding utf8 -ErrorAction Stop
-        return [pscustomobject]@{ Ok = $true; Key = $key; Detail = '' }
+        return [pscustomobject]@{ Ok = $true; Key = $key; Changed = $true; Detail = '' }
     } catch {
-        return [pscustomobject]@{ Ok = $false; Key = $key; Detail = $_.Exception.Message }
+        return [pscustomobject]@{ Ok = $false; Key = $key; Changed = $false; Detail = $_.Exception.Message }
     }
 }
 

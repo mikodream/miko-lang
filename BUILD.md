@@ -691,18 +691,50 @@ clang out\sc.ll runtime/miko_runtime.c -o out\sc.exe; .\out\sc.exe
 | 后端 | vec |
 |---|---|
 | C++ `src/backend/NativeCompiler.cpp` | ✅ 支持：生成 `miko.vec_header` 结构体，下标读写带 `vec index out of bounds` 运行时检查 |
-| 自举 `compiler/codegen_ll.miko` | ❌ 不支持，`sema` 层就报 `unknown type 'vec'`（P0-STD-003） |
+| 自举 `compiler/codegen_ll.miko` | ❌ 不实现，`sema` 层报 `vec<T> is not available in the self-hosted backend`（P0-STD-003，**能力边界**） |
 
 `runtime/miko_runtime.c` 里确实没有任何 `vec` 支持函数——没有分配、没有扩容、没有按下标存取。C++ 后端把 vec 操作内联展开到 IR 里，自举后端则干脆不实现。
 
-自举后端这种情况下**明确报错并退出**，而不是生成能跑但算错的代码：
+自举后端在这种情况下**明确报错并退出**，而不是生成能跑但算错的代码：
 
 ```text
-codegen_ll: `len` applied to a value of type 'i64', which this backend cannot lower
-codegen_ll: vec<T> is not supported by the LLVM IR backend (no runtime support yet)
+error: vec<T> is not available in the self-hosted backend (P0-STD-003, a documented capability boundary)
 ```
 
-编译器自身不用 vec，所以自举链不受影响。这条能力缺口登记在 `tools/known-defects.psd1` 的 `vec_index_error` 条目（owner `miko-runtime`，T3）；T3 补上之后该条目会因 STALE-LEDGER 而失效，必须删除。
+措辞是有讲究的。它以前说 `unknown type 'vec'`，而 `vec` 是**语言里存在、README 5.8 有文档**的类型（只是这个后端不实现），说"未知类型"会让读者以为语法写错了。现在它说的是"这个后端没有它"，指向的是后端的能力边界，而不是用户的拼写。
+
+**这条不是缺陷，是决定。** 自举后端不补 `vec`（路线 c），所以它永远不会被修好，也就永远不该出现在缺陷台账里——一条永远清不掉的台账条目就是穿着缺陷外衣的永久豁免。它在用例里声明为能力边界（见下一节），而不是登记为缺陷。
+
+### 用例可以声明自己对哪些后端做断言：`backends=`
+
+`.expected` 文件顶部可以放一行元数据，格式与 `tests/stdlib/*.expected` 一致：
+
+```text
+[backends=interp,cpp]
+```
+
+不写就是三个引擎都断言。写了子集，就是**对被省略的引擎不做任何断言**——那里的格子在报告里显示 `n/a`，既不计失败也不计 known。
+
+这套机制存在的理由，是区分两件长得很像但完全不同的事：
+
+| | 缺陷（defect） | 边界（boundary） |
+|---|---|---|
+| 是什么 | 打算修的问题 | 决定不做的事 |
+| 记在哪 | `tools/known-defects.psd1`，带 owner 和清除任务 | 用例的 `[backends=...]` 声明 |
+| 可删除性 | **必须**可删除；修好后不删会被 `STALE-LEDGER` 判红 | 后端的决定变了就该删 |
+| 报告里 | `FAIL*`（带星号，表示已登记的失败） | `n/a` |
+
+`vec_index_error` 就是边界的例子：`interp` 和 `cpp` 编译通过、运行期越界失败（这正是 `.error` 标记要求的），自举后端在 `sema` 层就停下。所以它声明 `[backends=interp,cpp]`，自举那一列是 `n/a`。
+
+**但 `n/a` 不是免死金牌。** 如果将来自举后端意外能满足某个被省略的断言，harness 会报 `UNEXPECTED-PASS` 并计为失败：
+
+```text
+difftest: FAILED vec_index_error [interp] UNEXPECTED-PASS: the case declares backends=self,
+  so it makes no claim about interp, but interp satisfies it - the capability boundary has
+  moved and the declaration is out of date
+```
+
+这条断言是刻意加的：没有它，`backends=` 就会变成"把不想看的东西藏起来"的工具，声明会悄悄地比它的理由活得更久——那正是台账曾经犯的错。边界移动了，人必须回来看一眼。
 
 ### 三条判定原则
 
