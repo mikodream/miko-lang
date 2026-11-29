@@ -1,0 +1,25 @@
+// to_string_char must return a managed string, not a bare byte buffer.
+//
+// A miko string carries its byte length in a header placed immediately before
+// the first character (MikoStringHeader in runtime/miko_runtime.c). Everything
+// that reads length - len, ==, +, substring, char_at - goes through that header.
+// A buffer allocated with malloc(2) and NUL-terminated has no header, so those
+// reads take whatever happened to precede the pointer in memory.
+//
+// print() alone cannot catch this: printf("%s") never looks at the header, so a
+// headerless buffer prints correctly. That is why this case asserts on len and
+// on the operations that consult the header, not on the printed text alone.
+//
+// The line that only a real header can satisfy is len(to_string_char(0)): the
+// byte is NUL, so a C-string reading of the result says length 0, while the
+// explicit length says 1. Both engines have to say 1.
+fn main() {
+    print(to_string_char(65));
+    print(len(to_string_char(65)));
+    print(len(to_string_char(0)));
+    print(len(to_string_char(65) + to_string_char(66)));
+    print(to_string_char(65) == "A");
+    print(substring(to_string_char(90), 0, 1));
+    print(char_at(to_string_char(97), 0));
+    print(len(to_string_char(255)));
+}

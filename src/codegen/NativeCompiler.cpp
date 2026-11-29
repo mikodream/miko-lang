@@ -291,6 +291,13 @@ private:
         auto* toStringI64Type = llvm::FunctionType::get(ptrType, {int64Type}, false);
         toStringI64_ = llvm::Function::Create(toStringI64Type, llvm::Function::ExternalLinkage, "miko_to_string_i64", module_.get());
 
+        // The code unit is an i32, matching the runtime's `int` parameter and the
+        // self-hosted backend's `call ptr @miko_to_string_char(i32 ...)`. Char is an
+        // i32 everywhere else in this backend (llvmType maps TypeKind::Char to
+        // getInt32Ty), so no truncation belongs on the way in.
+        auto* toStringCharType = llvm::FunctionType::get(ptrType, {int32Type}, false);
+        toStringChar_ = llvm::Function::Create(toStringCharType, llvm::Function::ExternalLinkage, "miko_to_string_char", module_.get());
+
         auto* toStringF64Type = llvm::FunctionType::get(ptrType, {llvm::Type::getDoubleTy(context_)}, false);
         toStringF64_ = llvm::Function::Create(toStringF64Type, llvm::Function::ExternalLinkage, "miko_to_string_f64", module_.get());
 
@@ -1779,12 +1786,16 @@ private:
             if (expression.arguments().size() != 1) {
                 throw std::runtime_error("to_string_char expects exactly one argument");
             }
-            llvm::Value* code = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64)).value;
-            llvm::Value* buffer = builder_.CreateCall(malloc_, {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 2, true)}, "char.str");
-            builder_.CreateStore(builder_.CreateTrunc(code, llvm::Type::getInt8Ty(context_), "char.byte"), buffer);
-            llvm::Value* terminator = builder_.CreateInBoundsGEP(llvm::Type::getInt8Ty(context_), buffer, llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 1, true), "char.str.term");
-            builder_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), 0), terminator);
-            return {buffer, Type(TypeKind::String)};
+            // Routed through the runtime, which allocates a managed string: a
+            // header carrying the byte length, followed by the bytes. The previous
+            // inline `malloc(2)` produced a bare NUL-terminated buffer with no
+            // header, so every header reader took whatever preceded it in memory --
+            // len(to_string_char(65)) returned garbage, and `s + to_string_char(c)`
+            // asked the allocator for a string the size of that garbage. It printed
+            // correctly because printf("%s") never looks at the header, which is why
+            // only len, ==, +, substring and char_at exposed it.
+            llvm::Value* code = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I32)).value;
+            return {builder_.CreateCall(toStringChar_, {code}, "to_string_char.text"), Type(TypeKind::String)};
         }
 
         if (builtinName == "str_to_i64") {
@@ -2655,6 +2666,7 @@ private:
     llvm::Function* charAt_ = nullptr;
     llvm::Function* substring_ = nullptr;
     llvm::Function* toStringI64_ = nullptr;
+    llvm::Function* toStringChar_ = nullptr;
     llvm::Function* toStringF64_ = nullptr;
     llvm::Function* readFile_ = nullptr;
     llvm::Function* writeFile_ = nullptr;

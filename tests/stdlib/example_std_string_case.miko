@@ -1,0 +1,33 @@
+// core.string case conversion and reversal, kept vec-free on purpose.
+//
+// split/join/replace allocate vec<string>, and the LLVM IR backend declines vec
+// by design (codegen_ll.miko:2160). A case that used them could only ever be
+// compiled, never run, on the self-hosted engine. upper, lower, reverse and trim
+// touch no vec, so this case runs on all three engines and asserts on the values
+// rather than merely on compilation.
+//
+// upper, lower and reverse all build their result with to_string_char. That is
+// what makes this a regression test for the managed-string contract: with a bare
+// malloc(2) buffer, `out = out + to_string_char(c)` read the byte length out of
+// whatever preceded the pointer and then asked the allocator for a string that
+// size.
+//
+// One line of output, because a tests/stdlib case asserts a single `stdout=`
+// value. Fields: seven strings joined by '|', then four lengths.
+import core.string as string;
+
+fn part(text: string): string {
+    return text + "|";
+}
+
+fn main() {
+    let line = part(string.upper("MiKo")) + part(string.lower("MiKo"))
+        + part(string.reverse("miko")) + part(string.upper("abc"))
+        + part(string.lower("ABC")) + part(string.reverse("ab"))
+        + part(string.trim("  hi  "))
+        + to_string_i64(len(string.upper("MiKo"))) + "|"
+        + to_string_i64(len(string.reverse("miko"))) + "|"
+        + to_string_i64(len(string.upper(""))) + "|"
+        + to_string_i64(len(string.reverse("")));
+    print(line);
+}
