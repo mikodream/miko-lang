@@ -728,7 +728,11 @@ static void miko_gc_mark_stack(char* low, char* high) {
     for (size_t i = 0; i < words; i++) {
         void* candidate = cursor[i];
         if (candidate == NULL) continue;
-        miko_gc_mark(candidate);
+        if (miko_gc_set_has_in(&miko_gc_object_set, candidate)) {
+            miko_gc_mark_block((MikoGcBlock*)((char*)candidate - sizeof(MikoGcBlock)));
+        } else if (miko_gc_set_has_in(&miko_gc_set, candidate)) {
+            miko_gc_mark_block((MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1);
+        }
     }
 }
 
