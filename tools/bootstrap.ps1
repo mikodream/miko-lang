@@ -230,21 +230,99 @@ function Get-Normalized([string]$text) {
     return (($text -replace "`r`n", "`n").TrimEnd("`n"))
 }
 
-# Cases: a program whose output must match. .reject cases are compile-time negatives
-# and are not part of this check (they produce no binary to run); .error cases are,
-# because the binary must exist and must die with a diagnostic.
+# Cases: a program whose output must match. `.reject` cases are compile-time negatives and
+# are not part of this check (they produce no binary to run); `.error` cases are, because
+# the binary must exist and must die with a diagnostic.
+#
+# A case may open its .expected with metadata lines shaped `[key=value]`, the same
+# vocabulary tools/difftest.ps1 reads. Two things follow from that, and both used to be
+# missing here:
+#
+#   * the metadata lines are not program output, so they are stripped before comparing;
+#   * `backends=` names the engines a case makes a claim about, so a case that does not
+#     list the engine this loop exercises is skipped rather than run and failed. Without
+#     this, a case declaring [backends=interp] was compiled and run by the stage compiler,
+#     passed there, and was then reported as "expected failure, got exit 0" - a harness
+#     gap wearing the clothes of a defect.
+#
+# Every case that is not checked is now accounted for out loud. A skip that nobody reports
+# is the same defect as a check that reports green without running: the score stays 28/28
+# while coverage quietly shrinks, and the first person to notice is whoever discovers the
+# defect that case was supposed to catch. So the scan produces three lists - checked,
+# skipped-by-declaration, and excluded-as-a-compile-time-negative - and a case that fits
+# none of them stops the run instead of disappearing.
+#
+# The engine this loop exercises is the stage compiler's native output, i.e. `self`.
 $cases = @()
+$skippedCases = @()
+$rejectCases = @()
+$caseBackend = 'self'
+$caseBackendAliases = @{ 'self' = 'self'; 'self-llvm' = 'self'; 'cpp' = 'cpp'; 'cpp-llvm' = 'cpp'; 'interp' = 'interp' }
+try {
 if (-not $SkipCases) {
     foreach ($file in (Get-ChildItem (Join-Path $RepoRoot 'tests/diff') -Filter *.miko | Sort-Object Name)) {
         $expected = [System.IO.Path]::ChangeExtension($file.FullName, '.expected')
-        if (-not (Test-Path $expected)) { continue }
+        if (-not (Test-Path $expected)) {
+            # No expectation. That is by design only for a compile-time negative, which
+            # this loop cannot exercise at all. Anything else is a case whose expectation
+            # was never written - it must not be silently dropped, because "no expectation"
+            # and "not checked" look identical from the outside.
+            if (Test-Path ([System.IO.Path]::ChangeExtension($file.FullName, '.reject'))) {
+                $rejectCases += $file.BaseName
+                continue
+            }
+            throw "bootstrap: configuration error: $($file.BaseName).miko has no .expected and no .reject, so nothing declares what it should do. Add an expectation, or a .reject marker if it is a compile-time negative."
+        }
+
+        $declared = @()
+        $declaredText = ''
+        $bodyLines = New-Object System.Collections.Generic.List[string]
+        foreach ($line in (Get-Content $expected)) {
+            if ($line -match '^\s*\[([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(.*)\]\s*$') {
+                if ($Matches[1] -eq 'backends') {
+                    $declaredText = $Matches[2].Trim()
+                    foreach ($token in ($declaredText.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                        $key = $token.ToLowerInvariant()
+                        if ($caseBackendAliases.ContainsKey($key)) { $declared += $caseBackendAliases[$key] }
+                        else { throw "bootstrap: configuration error: $($file.BaseName) declares backends=$declaredText; '$token' is not an engine. Known engines: interp, cpp-llvm, self-llvm." }
+                    }
+                }
+                continue
+            }
+            $bodyLines.Add($line)
+        }
+        if ($declared.Count -gt 0 -and -not ($declared -contains $caseBackend)) {
+            $skippedCases += [pscustomobject]@{ Name = $file.BaseName; Declared = $declaredText }
+            continue
+        }
+
         $cases += [pscustomobject]@{
             Name     = $file.BaseName
             Source   = $file.FullName
             Expected = $expected
             IsError  = (Test-Path ([System.IO.Path]::ChangeExtension($file.FullName, '.error')))
+            Body     = ($bodyLines -join "`n")
         }
     }
+
+    # The accounting has to close: every .miko in the directory is either checked, skipped
+    # by declaration, or a declared compile-time negative. If the three lists do not add up,
+    # the scan lost something and the run's score no longer describes the directory.
+    $scanned = (Get-ChildItem (Join-Path $RepoRoot 'tests/diff') -Filter *.miko).Count
+    $accounted = $cases.Count + $skippedCases.Count + $rejectCases.Count
+    if ($accounted -ne $scanned) {
+        throw "bootstrap: configuration error: scan accounted for $accounted of $scanned cases in tests/diff; $($scanned - $accounted) went missing."
+    }
+}
+} catch {
+    # A bad declaration is a defect in the test corpus, not a verdict on the compiler, and it
+    # is caught here before any generation runs. Print it as one line rather than a
+    # PowerShell exception dump: a gate whose output is a stack trace teaches its readers to
+    # skim past it, which is how real verdicts get missed.
+    Write-Host ''
+    Write-Host $_.Exception.Message
+    Write-Host 'bootstrap: nothing was compiled; fix the case declaration and re-run.'
+    exit 1
 }
 
 # ---------------------------------------------------------------- the ladder
@@ -285,7 +363,7 @@ for ($g = 1; $g -le $Generations; $g++) {
             continue
         }
         $run = Invoke-Tool "$stem$exeSuffix" @()
-        $want = Get-Normalized (Get-Content $case.Expected -Raw)
+        $want = Get-Normalized $case.Body
         $got = Get-Normalized $run.Stdout
         if ($case.IsError) {
             if ($run.ExitCode -ne 0 -and $got -eq $want -and $run.Stderr -ne '') { $passed++ }
@@ -296,7 +374,21 @@ for ($g = 1; $g -le $Generations; $g++) {
         else { $bad += "$($case.Name): want [$want] got [$got]" }
     }
 
-    Write-Host ("bootstrap: gen{0}  {1} bytes  {2}/{3} cases  {4}" -f $g, $bytes, $passed, $cases.Count, $hash.Substring(0, 16))
+    # The score alone cannot tell "we checked everything" from "we checked what was left
+    # after quietly dropping some", so the three counts are reported together and every
+    # skip is named with the declaration that caused it. A reader can then see that a case
+    # was not checked, and why, without diffing the directory by hand.
+    $accounting = if ($SkipCases) {
+        'case check skipped by -SkipCases'
+    } else {
+        '{0} skipped by backends=, {1} compile-time negatives excluded' -f $skippedCases.Count, $rejectCases.Count
+    }
+    Write-Host ("bootstrap: gen{0}  {1} bytes  {2}/{3} cases ({4})  {5}" -f `
+            $g, $bytes, $passed, $cases.Count, $accounting, $hash.Substring(0, 16))
+    foreach ($skipped in $skippedCases) {
+        Write-Host ("bootstrap: gen{0} skipped {1} (declares backends={2}; this loop exercises {3})" -f `
+                $g, $skipped.Name, $skipped.Declared, $caseBackend)
+    }
     foreach ($b in $bad) { Write-Host "  $b" }
     if ($bad.Count -gt 0) { $failures.Add("gen${g}: $($bad.Count) case(s) wrong") }
 
