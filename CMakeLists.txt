@@ -1686,6 +1686,51 @@ set_tests_properties(miko_env_forwards_arguments PROPERTIES
     LABELS harness-selftest
 )
 
+# A contract between a committed C++ caller and a committed shell script. src/main.cpp:1330 calls
+# `miko-link --print-cc`; the implementation of that flag was committed three days later than the
+# caller, and in between HEAD was broken while every reading taken in the dirty working tree looked
+# fine - the working tree contains both halves.
+#
+#   committed script --print-cc  ->  clang: error: unknown argument: (exit 1)
+#   working tree, same command   ->  the compiler path                   (exit 0)
+#
+# The existing doctor test asserts the linker parser, which --print-cc does not go through. Verified
+# red against the pre-fix script.
+add_test(NAME miko_link_script_answers_print_cc
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/link-script-print-cc-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_link_script_answers_print_cc PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS harness-selftest
+)
+
+# miko doctor's `link:` line comes from running the link script with --print-cc. The caller in
+# src/main.cpp:1330 was committed while that flag stayed uncommitted for three days, and doctor
+# printed "no compiler found" while a compiler was present and working. Nothing went red: the parse
+# test that exists asserts the `linker:` line, which --print-cc does not go through, and doctor's own
+# exit status stayed 0 in the dirty working tree because both halves were present there.
+#
+# Two states, deliberately not merged. "no compiler found" has two causes and collapsing them makes
+# the failure unreportable: ENV_UNREADY (this machine has no compiler - an environment fact, exit 78)
+# versus LINK_PROBE_UNSUPPORTED (a compiler is present and the script does not answer the flag - a
+# defect here, exit 1). The discriminator is asked of the environment, not inferred from doctor's own
+# output: asking the broken thing to describe its own brokenness is how the two got confused.
+#
+# All three branches verified: named compiler -> 0; half-feature with clang -> 1; half-feature with
+# clang removed from PATH -> 78.
+add_test(NAME miko_doctor_names_link_compiler
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/doctor-link-line-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Doctor $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_doctor_names_link_compiler PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS harness-selftest
+)
+
 # ---------------------------------------------------------------- performance invariants
 #
 # bench.ps1 documents three tiers and says of T1, in its own header, "These gate CI". They
