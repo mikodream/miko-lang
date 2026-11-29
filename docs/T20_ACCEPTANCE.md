@@ -338,19 +338,32 @@ harness failures (compile claimed success without producing a binary): 0
 
 **建议 `-1`**：它是 `i64`，与既有返回类型一致，且**任何"字符数"都不可能为负**，所以 `if n < 0 { 处理非法 }` 是可靠判据。**不建议返回 `0`**（`""` 的字符数就是 0，会撞）。
 
-### 6.4 台账三条（`tools/known-defects.psd1`）
+### 6.4 台账：**一条**，`Backend` 是数组（本节改过一次，理由在下面）
 
-形态沿用 `REVERSE_UTF8_PLAN.md` §4.1 的**方案 A**：三条，因为台账的键是 **(用例名, 单个 Backend, Kind)**，`Backend` 是单值等值匹配，没有通配。
+| 用例名 | Backend | Kind | Owner | Task |
+|---|---|---|---|---|
+| `53_reverse_utf8_chars` | `@('interp','cpp','self')` | `DIFF` | `miko-stdlib` | `T20` |
 
-| 用例名 | Backend | Kind | Note 必须写明 |
-|---|---|---|---|
-| `53_reverse_utf8_chars` | `interp` | `DIFF` | **单一根因在 `stdlib/core/string.miko`，不在任何后端** |
-| `53_reverse_utf8_chars` | `cpp` | `DIFF` | 同上 |
-| `53_reverse_utf8_chars` | `self` | `DIFF` | 同上 |
+`Note` 必须写明两件**互相独立**的事：
 
-**为什么必须写这句**：三条 Backend 会让人读成"三个后端各有一个缺陷"。实际是**一份 Miko 源码被三个引擎忠实地执行了**——三引擎一致地错，恰恰证明三引擎都是对的。修好之后三条**同时** `STALE-LEDGER`，一次清干净。
+1. **单一根因在 `stdlib/core/string.miko`，不在任何后端**；
+2. **三引擎逐字一致**（`interp`/`cpp`/`self` 都是 `true|false|false|false`），且 **ASCII 对照组
+   `reverse("abc") == "cba"` 通过** —— 这就是"同一份源码被三个引擎忠实地执行了三遍"的证据。
+
+**为什么第 2 句不能省**：将来有人看到三个 backend 的红，第一反应会是"三个后端都有问题"。
+**台账要在那个反应发生之前拦住它。** 只写第 1 句是断言，写上第 2 句才是证据。
+
+> **本节原写"三条同名字条目（`interp`/`cpp`/`self` 各一条）"，那个写法不可实现。**
+> 台账的键是**用例名**（`tools/difftest.ps1:773` 的 `$ledger[$name]`），同一个用例名写三条
+> 在 PowerShell 哈希表里是**覆盖，不是追加**；匹配处原本是 `$entry.Backend -eq $backend`（单值相等）。
+> 改法是 `-eq` → `-contains`（PowerShell 里 `-contains` 对标量也成立，旧条目不用改），
+> 由 `miko-toolchain` 改仪器，本席位不改别人的仪器。
+>
+> **这个缺口值得记住**：台账原来只能表达"某个后端坏了"，**恰好表达不了"这不是后端的问题"** ——
+> 而后者正是本项目最常见的缺陷形状。一个检查看起来能表达的东西，比它实际能表达的多。
 
 **顺序要求**：先有用例（能各自独立变红），才进台账。没有用例的台账条目会立刻被判 `STALE-LEDGER`。
+落地顺序是 ① 仪器支持数组 → ② 用例进 `tests/diff` 且实测三引擎红 → ③ 台账一条 → ④ 落修法 → ⑤ `STALE-LEDGER` 提示删条目。
 
 ### 6.5 对 `48_std_string_case` 的影响：**不改，但也证明不了 T20**
 

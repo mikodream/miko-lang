@@ -1,0 +1,35 @@
+// reverse must reverse characters, and today it reverses bytes.
+//
+// Measured on the current tree, all three engines agree: reverse("中文") gives the six
+// bytes 87 96 E6 AD B8 E4, which is "中文" backwards byte by byte and not a valid UTF-8
+// sequence at all. The expected values below are literals taken from what the API is
+// supposed to mean, not from what the implementation returns.
+//
+// The ASCII assertion is the control, and it is the reason this case can say anything.
+// reverse("abc") == "cba" holds before the fix and after it. A case whose every cell is
+// red cannot distinguish "this defect exists" from "this case is written wrong", and the
+// control is what makes the three failures below informative rather than merely present.
+//
+// Why string equality and not a byte dump. A byte dump would pin the current broken
+// output as if it were a specification, and it would have to be rewritten when the defect
+// is fixed - which is how a test becomes a description of a bug. Equality against the
+// intended result states what we want and goes from false to true exactly once.
+//
+// vec-free on purpose: reverse builds its result with to_string_char and concatenation,
+// so this runs on all three engines. That is what makes it usable as defect evidence
+// rather than as a claim about one backend - and it is why the three failures that follow
+// are one defect in stdlib/core/string.miko, not three defects in three backends.
+import core.string as string;
+
+fn main() {
+    let control = string.reverse("abc") == "cba";
+    let cjk = string.reverse("中文") == "文中";
+    let mixed = string.reverse("a中b文c") == "c文b中a";
+    let emoji = string.reverse("🙂🙃") == "🙃🙂";
+
+    let line = to_string_bool(control) + "|"
+        + to_string_bool(cjk) + "|"
+        + to_string_bool(mixed) + "|"
+        + to_string_bool(emoji);
+    print(line);
+}
