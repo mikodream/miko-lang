@@ -151,3 +151,80 @@ what already existed and is what failed.
 - It does not claim the block-comment/string-literal stripping in my enumerator is complete for
   every C construct; the counts are a floor, not an exact census.
 - `miko_difftest` remains red in ctest after the host rebuild and is **not** covered here (T33).
+
+---
+
+# Addendum — Lead's independent re-measurement, and what it changes
+
+Three corrections to the first version of this document, all of them making the defect larger.
+
+## A1. `@N` is in the AST, not in the output layer
+
+`bootstrap_functions.ast` contains the markers as ordinary content:
+
+```
+Function add @1
+Param a: i32 @1
+Binary + @2
+ExprOp + @2
+```
+
+So the marker is part of the **serialised tree format**, not something added while printing C. This
+settles the fix direction: it must be either "change the format" or "make the consumer skip it".
+It cannot be "strip it from the output afterwards".
+
+## A2. Scale: 3062 occurrences across 16 files
+
+| File | `@N` count |
+|---|---|
+| `stage1_codegen_c.c` | 980 |
+| `stage1_parser.c` | 385 |
+| `stage1_lexer.c` | 230 |
+| `stage1_sema.c` | 153 |
+| `stage1_type.c` | 119 |
+| `bootstrap_compiler_main.c`, `stage1_main.c` | 28 each |
+| `bootstrap_enum_stage1.c` | 15 |
+| `bootstrap_structs.c` | 6 |
+| remaining small fixtures | 3–5 each |
+
+My first report described four lines of one file. This is the actual size.
+
+## A3. Output-level deletion is the wrong direction — the brackets are already displaced
+
+```
+array_assign.c:140  long long nums @2[] = {  10 , 20 , 30 , 40 ] @ };   ← opened with {, closed with ]
+args.c:142          miko_str_concat(argv[(0 ) @), 1]);                  ← @) where ] belongs
+array_assign.c:143  printf("%lld\n", (long long)(nums [ 0 ] ) ));       ← one ) too many
+```
+
+**The C generator's token loop treats `@N` as an operand and swallows the token that follows it.**
+Removing the markers afterwards leaves the operands consumed and the brackets wrong. Any fix that
+operates on the emitted text is therefore cosmetic and cannot make the file compile.
+
+This is the single most important line in this document: a `sed`-shaped fix looks like it addresses
+3062 occurrences and addresses none of the structural damage.
+
+## A4. Two independent defects, to be fixed and verified separately
+
+- **(i) position markers leak and are consumed as operands** — described above.
+- **(ii) miko type names are emitted as C types** — `i32` → needs `long long`, `string` → needs
+  `const char*`, `bool` → needs `stdbool.h`, `unknown` → undecided, and returning the string
+  `"unknown"` from the type mapper (`codegen_c.miko:109`) hides the failure instead of reporting it.
+
+**After (i) is fixed the C-lane tests will still fail, and that is the expected result of (ii), not
+evidence that (i) was fixed the wrong way.** Stating this in advance so the next reader does not
+revert a correct fix on the strength of a still-red test.
+
+## A5. The sentinel, specified
+
+Requirements from the Lead: registerable on its own, runnable as a fast lane, and its failures
+grouped separately in the summary rather than absorbed into the total.
+
+- Label `bootstrap-c` on all C-backend tests; label `fast` on the lanes cheap enough for a
+  pre-commit sentinel.
+- A floor on the `bootstrap-c` member count, so a test silently losing its label is caught the same
+  way a test silently disappearing already is.
+- Measured cost: **18 tests, 75.8 s**, against 2183.55 s for the full suite — 28.8× cheaper. The two
+  LLVM self-hosting tests consume 1580 s and have no part in detecting this defect class.
+- Printed as its own group, e.g. `bootstrap-c: 0/18 passed` next to, never inside, the overall
+  count. A lane that has never been run must be distinguishable from a lane that passes.

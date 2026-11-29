@@ -1915,3 +1915,49 @@ set(CPACK_PACKAGE_FILE_NAME
 # next to it to do anything at all.
 set(CPACK_MONOLITHIC_INSTALL ON)
 include(CPack)
+
+# --- the C bootstrap lane, labelled so it can be run as a lane ------------------------------
+#
+# Why a label and not a rule. The C backend and the serialised tree format were out of sync for
+# two days (docs/T32_C_BOOTSTRAP_DESYNC.md). The defect was visible in every _c_* test the whole
+# time, and nobody saw it because the lane was never run as a lane: individual tests were run, and
+# the two LLVM self-hosting tests were run often, but nothing executed this set together. A rule
+# saying "run the suite" is what already existed and is what failed.
+#
+# Measured cost of running it as a lane on this tree: 23 tests. The full -LE perf suite is 2183 s,
+# of which 1580 s is the two LLVM self-hosting tests, and those have no part in detecting this
+# defect class. `ctest -L bootstrap-c` is the cheap instrument.
+#
+# The names are listed explicitly rather than matched by pattern, because ctest labels are assigned
+# per test and there is no pattern form. The list is defended by a floor in
+# tools/harness-tests-registered.ps1: if a test is added to this lane and not named here, the count
+# changes and that assertion fails. A list that can silently lose a member is the same defect as a
+# test that can silently stop running.
+set(MIKO_BOOTSTRAP_C_LANE
+    miko_bootstrap_codegen_c_run
+    miko_bootstrap_functions_codegen_c_run
+    miko_bootstrap_functions_c_e2e
+    miko_bootstrap_control_codegen_c_run
+    miko_bootstrap_control_c_e2e
+    miko_bootstrap_structs_codegen_c_run
+    miko_bootstrap_structs_c_e2e
+    miko_bootstrap_arrays_codegen_c_run
+    miko_bootstrap_arrays_c_e2e
+    miko_bootstrap_array_assign_c_e2e
+    miko_bootstrap_strings_codegen_c_run
+    miko_bootstrap_strings_c_e2e
+    miko_bootstrap_string_functions_c_e2e
+    miko_bootstrap_args_c_e2e
+    miko_bootstrap_enum_stage1_c_e2e
+    miko_bootstrap_compiler_main_codegen_c_run
+    miko_bootstrap_compiler_main_args_codegen_c_run
+    miko_bootstrap_compiler_main_c_syntax
+    miko_bootstrap_lexer_c_syntax
+    miko_bootstrap_parser_c_syntax
+    miko_bootstrap_sema_c_syntax
+    miko_bootstrap_type_c_syntax
+    miko_bootstrap_codegen_c_c_syntax
+)
+foreach(_miko_c_test IN LISTS MIKO_BOOTSTRAP_C_LANE)
+    set_tests_properties(${_miko_c_test} PROPERTIES LABELS "bootstrap-c;fast")
+endforeach()

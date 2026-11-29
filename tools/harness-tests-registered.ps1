@@ -67,6 +67,8 @@ $labels = [ordered]@{
     'packaging'        = 4
     'harness-selftest' = 12
     'perf'             = 2
+    'bootstrap-c'      = 23
+    'fast'             = 23
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
@@ -74,8 +76,19 @@ $failures = New-Object System.Collections.Generic.List[string]
 foreach ($label in $labels.Keys) {
     $ctestArgs = @('-N', '-L', $label)
     if ($Config) { $ctestArgs = @('-C', $Config) + $ctestArgs }
-    $output = & ctest @ctestArgs 2>&1 | Out-String
-    $status = $LASTEXITCODE
+    # Must run *inside* the build directory. ctest discovers tests from the CTestTestfile in its
+    # working directory, so from the repository root it reports "Total Tests: 0" for every label,
+    # and this script reads that as "zero registered" and fails. -BuildDir was checked for existence
+    # and then never used, so the script only worked when the caller happened to have changed into
+    # the build directory first. A parameter that is validated and then not used is worse than no
+    # parameter: it tells the caller the location was specified when it was not.
+    Push-Location $BuildDir
+    try {
+        $output = & ctest @ctestArgs 2>&1 | Out-String
+        $status = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
     if ($status -ne 0) {
         $failures.Add("ctest -N -L $label exited $status, so the count is unknown")
         continue
