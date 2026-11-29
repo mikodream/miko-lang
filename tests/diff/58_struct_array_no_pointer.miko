@@ -40,6 +40,14 @@
 // on the -emit-ir side (T47a criterion 6: the IR must contain
 // `alloca [3 x %struct.Wide]`). A green here means "the numbers come back", which is
 // necessary and not sufficient - do not read it as "arrays of structs are fine".
+//
+// self-llvm is not declared here, and the reason is scoping rather than absolution. self
+// fails this program too, but as a REJECT with "array of length 3 initialised with 6
+// element(s)" - an element COUNT decided in the front end, before any IR exists. That is
+// 60_struct_array_literal_field_count's mechanism, and it has its own name so that the
+// red says which defect the reader is being woken for. Leaving self declared here would
+// make one case accuse a backend of two different things, and the ledger has one Kind
+// field per case. Read this omission as "counted elsewhere", never as "self is fine".
 struct Wide {
     a: i64,
     b: i64,

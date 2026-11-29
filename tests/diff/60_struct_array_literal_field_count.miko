@@ -1,0 +1,56 @@
+// This program is legitimate. The self-hosted front end rejects it, and the message it
+// rejects it with is itself wrong about what it counted:
+//
+//   error: array of length 2 initialised with 4 element(s)
+//
+// The array has length 2 and the literal has 2 elements. What is 4 is the number of
+// FIELDS: two elements times two fields each. So the front end flattened the struct
+// fields into elements before comparing against the declared length, and then reported
+// the flattened count as "element(s)".
+//
+// Why this is its own case and not a second line in 58_struct_array_no_pointer: the two
+// failures are different mechanisms that will be fixed at different places. 58 is about
+// how the backend lays out and reads back an array of structs - cpp writes and reads
+// through wrong offsets and returns garbage. This one is about an element COUNT in the
+// front end, decided before any code is generated, and it fires on the literal alone.
+// One name per mechanism, so that whoever is woken by the red knows which of the two they
+// are being woken for.
+//
+// cpp is deliberately not named here. It fails this same program, for 58's reason, and 58
+// is where that failure is written down. Naming cpp here would make two cases accuse one
+// backend of two things, and the ledger would then need one entry to carry two failure
+// kinds - which it cannot do. The omission is a scoping decision, not a claim that cpp is
+// fine: run this file through cpp and it produces garbage, exactly as 58 says.
+//
+// interp runs it correctly and is the answer being demanded. It is what makes this a
+// statement about what the language means rather than a description of one engine.
+//
+// The values are distinct so that a wrong count cannot be confused with a wrong read: this
+// case is not about the numbers coming back, it is about the program being accepted at all.
+struct Wide {
+    a: i64,
+    b: i64,
+}
+
+fn main() {
+    // Two elements, two fields each. The count that must be compared against the declared
+    // length is 2, and 4 is what a field-wise flattening produces.
+    let pair: [Wide; 2] = [
+        Wide { a: 11, b: 22 },
+        Wide { a: 33, b: 44 }
+    ];
+
+    // Three elements, two fields each: 3 against 6. Both lengths are present because a
+    // bug that happens to divide evenly for one of them would pass with only one.
+    let triple: [Wide; 3] = [
+        Wide { a: 55, b: 66 },
+        Wide { a: 77, b: 88 },
+        Wide { a: 99, b: 111 }
+    ];
+
+    print("pair=" + to_string_i64(pair[0].a) + "," + to_string_i64(pair[0].b)
+        + "," + to_string_i64(pair[1].a) + "," + to_string_i64(pair[1].b));
+    print("triple=" + to_string_i64(triple[0].a) + "," + to_string_i64(triple[0].b)
+        + "," + to_string_i64(triple[1].a) + "," + to_string_i64(triple[1].b)
+        + "," + to_string_i64(triple[2].a) + "," + to_string_i64(triple[2].b));
+}

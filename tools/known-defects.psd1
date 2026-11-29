@@ -86,21 +86,29 @@
     # byte-wise behaviour under a name that says so. The case stays - it asserts code point
     # semantics, which is exactly what was missing from the gate while this was broken.
 
-    # 58 and 59 were created on 2026-11-30 as the first cases to write down a shape that the gate
-    # had never asked about: an array whose element is a struct. Both are red today by design. They
-    # exist to turn a silent wrong answer into a visible red cell, and until they existed neither
-    # column was red for this shape - which is why the defect survived.
+    # 58, 59 and 60 were created on 2026-11-30 as the first cases to write down a shape that the
+    # gate had never asked about: an array whose element is a struct. All three are red today by
+    # design. They exist to turn a silent wrong answer into a visible red cell, and until they
+    # existed no column was red for this shape - which is why the defect survived.
+    #
+    # Three cases, three mechanisms, three fix sites. That is why 58 cpp and 60 self are separate
+    # entries instead of one entry naming both: cpp fails 58 as DIFF (wrong offsets on readback),
+    # self fails the same shape as REJECT (an element count computed at the front end, before any
+    # code exists). Kind is a single-valued field, so one entry could not carry both - measured,
+    # not assumed: naming self in 58 produced "ledger expects , got REJECT" and matched neither.
+    # One name per mechanism is cheaper than changing the instrument, and it is also what makes
+    # the red say which of the three the reader is being woken for.
     #
     # Removal rule, same as 56: a reading on a current binary authorizes deletion. Not a diff that
-    # looks fixed, not a claim from the seat doing the work. T47a and T47b are done when the cases
-    # pass on all engines they name, and not before.
+    # looks fixed, not a claim from the seat doing the work. T47a, T47b and T50 are done when the
+    # cases pass on all engines they name, and not before.
 
     '58_struct_array_no_pointer' = @{
         Backend = 'cpp'
         Kind    = 'DIFF'
         Owner   = 'miko-runtime'
         Task    = 'T47a'
-        Note    = 'An array of pointer-free structs is supposed to work: docs/T16_PLAN.md puts [T; N] with a pointer-free T on the original malloc path with no overhead, so this is the case that shape is entitled to. Measured 2026-11-30 on interp=ok, cpp=DIFF, self=REJECT. cpp compiles it and reads back garbage: writing {11,22}{33,44}{55,66} into [Wide{i64,i64}; 3] and reading back by index gave 4297063168 / 0 / 4297063184 / 140718370100033 / 4297063200 / 0 - the first field of each element looks like an address and the second is zero, with no diagnostic. Two element widths are covered on purpose: {i64,i64} is aligned and a stride bug can survive it by accident, while {i64,i32} is 16 bytes with 4 bytes of tail padding and an element size summed from declared field widths (12) walks through it wrongly from the second element on. Values are distinct and non-zero in every field because all zeros cannot distinguish "never written" from "written correctly", and that ambiguity is exactly what cpp returns today. NOT LEDGERED BUT ALSO FAILING: self rejects this same case with "error: array of length 3 initialised with 6 element(s)" - it counts struct FIELDS as array ELEMENTS. That is a second, different defect, and this entry cannot record it: Kind is a single value and self fails as REJECT while cpp fails as DIFF, so naming self here makes the entry match neither backend (measured: "58 [self: ledger expects , got REJECT]"). Reported rather than papered over; either Kind becomes per-backend, or the field-count defect gets its own case name.'
+        Note    = 'An array of pointer-free structs is supposed to work: docs/T16_PLAN.md puts [T; N] with a pointer-free T on the original malloc path with no overhead, so this is the case that shape is entitled to. cpp compiles it and reads back garbage: writing {11,22}{33,44}{55,66} into [Wide{i64,i64}; 3] and reading back by index gave 4297063168 / 0 / 4297063184 / 140718370100033 / 4297063200 / 0 - the first field of each element looks like an address and the second is zero, with no diagnostic. Two element widths are covered on purpose: {i64,i64} is aligned and a stride bug can survive it by accident, while {i64,i32} is 16 bytes with 4 bytes of tail padding and an element size summed from declared field widths (12) walks through it wrongly from the second element on. Values are distinct and non-zero in every field because all zeros cannot distinguish "never written" from "written correctly", and that ambiguity is exactly what cpp returns today. This case asserts results only and says so in its own header: miko-runtime measured `let a: [Cell; 3];` producing `alloca i64`, one scalar rather than three elements, and a backend writing and reading through the same wrong offsets would print the right numbers. The allocation shape is verified on the -emit-ir side (T47a criterion 6: alloca [3 x %struct.Wide]), not here. self also fails this case, as REJECT, for a different reason - see 60, which exists so that each mechanism has its own name.'
     }
 
     '59_struct_array_with_pointer_rejected' = @{
@@ -108,6 +116,14 @@
         Kind    = 'ACCEPTED'
         Owner   = 'miko-runtime'
         Task    = 'T47b'
-        Note    = 'An array whose element type holds a managed pointer must be refused at compile time in Miko terms. Measured 2026-11-30: cpp accepts the program with no diagnostic and the resulting binary dies with exit -1073741819 (0xC0000005, access violation) - so the compiler hands the user a crash instead of a rejection. self rejects, but the rejection is the field-count bug described in 58 ("array of length 2 initialised with 4 element(s)") and therefore is not evidence about pointer safety; the case does not count that as the boundary being honoured. interp is excluded deliberately and that exclusion is the content of the case: the interpreter has no collector, so nothing can be freed, so it runs this correctly - an engine boundary, not a type boundary, the same stance 44_vec_struct_element_rejected takes and the same wording it uses, "declines rather than corrupts". The rejection must arrive as a Miko compile error; a clang message about LLVM struct types is the error being outsourced, not reported.'
+        Note    = 'An array whose element type holds a managed pointer must be refused at compile time in Miko terms. Measured 2026-11-30: cpp accepts the program with no diagnostic, and the resulting binary then dies with exit -1073741819 (0xC0000005, access violation). This is stronger evidence than a wrong answer: the compiler does not merely fail to stop the program, it hands the user a crash. The stance this case inherits says the backend should decline rather than corrupt; today it does neither - it corrupts and then crashes. self rejects, but its rejection is the field-count bug described in 60 ("array of length 2 initialised with 4 element(s)") and therefore is not evidence about pointer safety; the case does not count that as the boundary being honoured. interp is excluded deliberately and that exclusion is the content of the case: the interpreter has no collector, so nothing can be freed, so it runs this correctly - an engine boundary, not a type boundary, the same stance 44_vec_struct_element_rejected takes and the same wording it uses, "declines rather than corrupts". The rejection must arrive as a Miko compile error; a clang message about LLVM struct types is the error being outsourced, not reported.'
+    }
+
+    '60_struct_array_literal_field_count' = @{
+        Backend = 'self'
+        Kind    = 'REJECT'
+        Owner   = 'miko-frontend'
+        Task    = 'T50'
+        Note    = 'The self-hosted front end rejects a legitimate program, and the message it rejects it with is wrong about what it counted: "error: array of length 2 initialised with 4 element(s)". The array has length 2 and the literal has 2 elements; 4 is the number of FIELDS. So struct fields are flattened into elements before the comparison against the declared length, and the flattened count is then reported as element(s) - a diagnostic that misnames its own measurement. Both lengths 2 and 3 are in the case because a count bug that divides evenly for one length would pass with only one. This is a front-end counting defect that fires on the literal alone, before any IR exists, which is why it is not the same entry as 58 even though both involve arrays of structs: 58 is cpp reading through wrong offsets, this is an element count in the front end. cpp is not named in the case, deliberately: it fails the same program for 58 reason, and 58 is where that is written down. The omission is scoping, not a claim that cpp is fine - run this file through cpp and it returns garbage.'
     }
 }
