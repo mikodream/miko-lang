@@ -18,6 +18,12 @@ Lead 的原始目标：**让用户能区分「空串」与「缺键」**，并�
 
 ### 1.1 矩阵 14 行，逐行的执行支撑
 
+> **本节读数已过期，保留原样作为记录（2026-11-30 修订）**：下面 §1.1–§1.3 的"`examples/std_*.miko` 不执行、9 / 57"
+> 是 T21（`tools/examples-gate.ps1`，提交 `b60d4f2`）**落地之前**的实测。T21 之后 examples 有了 `.expected`
+> 并在 **interp** 上运行比对，同一方法重算为 **50 / 57**，剩 7 个无调用。
+> **当前权威读数在 `docs/STDLIB_API.md` 的"哪些 ✓ 有执行支撑，以及在哪个引擎上有"一节**，本节不再复述结论。
+> 保留原读数是因为"当时为什么数错"本身是记录 —— 见 §1.3 那段自我纠正。
+
 `STDLIB_API.md:22-37` 共 14 行能力。按"是否有**被执行**的用例支撑"分类：
 
 | 矩阵行 | 声称 | 执行支撑 | 状态 |
@@ -188,7 +194,7 @@ exit=1
 | # | 格子 | 今天唯一的"支撑" | 建议 |
 |---|---|---|---|
 | G1 | **`core.collections` 全模块**（16 函数，三格） | **矩阵里根本没有这一行**；唯一用例 `47` 只覆盖 `map_new/map_set/map_get/map_len` | **已补（本任务随本文提交）**：新增两行，标 self ✗，写明"整个模块建立在 `vec` 上" |
-| G2 | `core.math` 全部（16 函数） | `examples/std_math.miko`，**不执行** | 提升为 `tests/diff/` 用例（值断言必须住 `tests/diff`，`STDLIB_API:123`）；**已在该行标"（暂无执行支撑）"** |
+| G2 | `core.math` 全部（16 函数） | 原为 `examples/std_math.miko`（当时不执行）。**T21 后它已执行并在 interp 上比对 stdout** | 剩余缺口变成"cpp/self 没有值断言"：把这些能力移进 `tests/diff`（那里三引擎都跑），而不是给 `examples-gate` 加引擎 |
 | G3 | `core.string` 标量 20/22 | 只有 4 个函数（upper/lower/trim/reverse）被真实调用 | 补一个覆盖其余 16 个的 `tests/diff` 用例；**已在该行标注实际覆盖情况** |
 | G4 | `split` / `join` ✗ self | **没有任何用例断言"self 上不可用"** | 补一条 `[backends=cpp-llvm,interp]` 的用例；self 的 ✗ 由 `UNEXPECTED-PASS` 保护（同 `vec` 的做法） |
 | G5 | `vec<vec<T>>` 嵌套 | 无专门用例 | 补 `tests/diff` 一条（cpp 拒绝 + interp 跑通）；**已在该行标"（暂无执行支撑）"** |
@@ -304,8 +310,8 @@ capability=core.string.reverse,core.string.reverse_bytes
    * 有用例声称 ✓ 但矩阵写 ✗ → `UNEXPECTED-PASS` 的文档版 `STALE-MATRIX`。
 
 **在 `capability=` 落地之前，先做一件不需要改 harness 的事**：
-用 §9.1 的脚本（只统计真实调用）**定期打印 9/57 这个数字**，并把它贴进 `MATURITY.md`。
-**"覆盖 9/57"本身就是一个能红的读数** —— 它今天不会红，但它会被人看见。
+用 §9.1 的脚本（只统计真实调用）**定期打印覆盖数字**（T21 之后实测 50/57；T21 之前是 9/57），并按引擎分开报告。
+**"interp 50/57、cpp 与 self 远低于此"本身就是一个能红的读数** —— 它今天不会红，但它会被人看见。
 
 ---
 
@@ -355,7 +361,7 @@ capability=core.string.reverse,core.string.reverse_bytes
 | R3 | 补用例要动 `tests/**`，与 toolchain（T21）、frontend（T19）抢树 | 本任务**先只改文档 + 出方案**；用例补法按 Lead 排序另开任务 |
 | R4 | 矩阵新增 `core.collections` 3 行后，`UNEXPECTED-PASS` 可能在 self 上误报 | 先跑 `stdlib-diff` 取基线读数，再改文档 |
 | R5 | `Lookup` 类型不导出，用户可能试图写类型名 | 与 `StringMap` 同规矩，§15.1 已写"不要写类型名"；`STDLIB_API` 再写一次（它是声明处） |
-| R6 | 我把"9/57"当成永久数字 | 它是**某一刻的读数**；每次改 `tests/` 或 `stdlib/` 后必须重跑（脚本已给） |
+| R6 | 我把覆盖数字当成永久值 | 它是**某一刻的读数**；每次改 `tests/`、`stdlib/` 或 `examples/` 后必须重跑（脚本已给）。**本轮已实证**：T21 一落地，同一方法从 9/57 变成 50/57 |
 
 ---
 
@@ -377,10 +383,10 @@ foreach ($f in $files) {
     }
   }
 }
-# 再从 stdlib/core/*.miko 抽 ^pub fn，逐名比对 → 9 / 57
+# 再从 stdlib/core/*.miko 抽 ^pub fn，逐名比对 → 50 / 57（T21 前为 9 / 57）
 ```
 
-输出：`有真实调用的：9 / 57`，清单见 §1.3。
+输出：`有真实调用的：50 / 57`（含 `examples/` 后；仅 `tests/` 时为 9 / 57）。清单见 §1.3 与 `STDLIB_API.md` 对应小节。
 
 ### 9.2 `struct-flag` 三引擎实测
 

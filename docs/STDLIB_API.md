@@ -21,12 +21,12 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 | 能力 | interp | cpp-llvm | self-llvm | 说明 |
 |---|---|---|---|---|
-| `core.math` 全部函数 | ✓ | ✓ | ✓ | **（暂无执行支撑）**，见下节 |
-| `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；其中只有 `upper`/`lower`/`trim`/`reverse` 被真实调用 |
+| `core.math` 全部函数 | ✓ | ✓ | ✓ | interp 有值断言（`examples-gate` 跑 `std_math`）；**cpp/self 只有"能编译"**，见下节 |
+| `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译" |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
 | `core.collections` 全部函数（16） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
 | `core.collections.map_keys` / `int_map_keys` | ✓ | ✓ | ✗ | 返回 `vec<string>`，与上一行同一边界；另两引擎无此限制 |
-| `core.io`（3 个函数） | ✓ | ✓ | ✓ | 三引擎无差异；**（暂无执行支撑）**，见下节 |
+| `core.io`（3 个函数） | ✓ | ✓ | ✓ | 三引擎无差异；`print_line`/`read_line` 由 `examples/modules_input` 执行，`eprint_line` **无执行支撑** |
 | `vec<T>` 类型声明 | ✓ | ✓ | ✗ | **P0-STD-003，设计决定不补（路线 c）** |
 | `vec_new/push/pop/get/set/len/clear/reserve` | ✓ | ✓ | ✗ | 同上 |
 | 函数级模块拼接（只编可达函数） | — | — | ✓ | 自举专属机制，另两引擎整模块编译 |
@@ -39,34 +39,48 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `vec<[string; N]>` | ✓ | **✗** | ✗ | 同上；另含 `Type::arrayOf` 的 kind 陷阱，见 `T16_PLAN.md` §2.2 |
 | `vec<vec<T>>`（嵌套） | ✓ | **✗** | ✗ | 内层头部布局问题，随 T16b；**（暂无执行支撑）** |
 
-### 哪些 ✓ 今天没有执行支撑（读这张表前必须知道）
+### 哪些 ✓ 有执行支撑，以及在**哪个引擎**上有
 
-矩阵里一个 ✓ 表示"我们主张它在那个引擎上可用"。**主张与证据是两件事**，下面这张表说的是证据。
+矩阵里一个 ✓ 表示"我们主张它在那个引擎上可用"。**主张与证据是两件事**，下面说的是证据。
 
-按"被 `tests/diff` 或 `tests/stdlib` 里**真实调用**过"统计 57 个导出函数（只算调用，不算注释里提到的名字）：
+先讲清一件事，因为它决定这张表怎么读：**同一个函数，在不同引擎上的证据强度不一样。**
+
+| 证据 | 谁提供 | 强度 |
+|---|---|---|
+| **值断言**（跑起来、比对 stdout） | `tests/diff`（三引擎都跑）、`tests/stdlib`（只有 interp 列比对）、`examples-gate`（**只有 interp**，`--run`） | 强：证明"输出的值对" |
+| **只证明能编译**（产出 IR、退出 0） | `tests/stdlib` 的 cpp/self 列、`examples-gate` 的 cpp 路径（`--compile --emit-ir`，不链接不运行） | 弱：证明"这段代码过得了前端与后端" |
+
+按"被**真实调用**过"统计 57 个导出函数（只算调用，不算注释里提到的名字；来源 = `tests/diff` + `tests/stdlib` + `examples`，2026-11-30 读数）：
 
 ```
-有真实调用：9 / 57
-  collections.map_new / map_set / map_get / map_len  -> 47_stringmap_across_gc
-  string.upper                                        -> 48_std_string_case, 49_std_string_upper
-  string.lower / trim / reverse                       -> 48_std_string_case
-  string.starts_with                                  -> import_string（tests/stdlib，只主张"能编译"）
-无真实调用：48 / 57
+有真实调用：50 / 57
+无真实调用： 7 / 57
+  collections.int_map_has、collections.int_map_remove、collections.map_keys
+  io.eprint_line、math.is_odd_i64、string.is_space_char、string.string_eq
 ```
 
-**这 48 个函数的 ✓ 目前没有执行支撑。** 具体缺口：
+**这 7 个函数的 ✓ 没有任何执行支撑。**
 
-* `core.math` 全部 16 个函数 —— 唯一"证据"是 `examples/std_math.miko`，而它**没有 `.expected`**，difftest 也不收集它。
-* `core.string` 里除上表 4 个之外的部分 —— 同理只有 `examples/std_string.miko`。
-* `core.io` 全部 3 个函数 —— 无调用。
-* `core.collections` 除 `map_new/map_set/map_get/map_len` 之外的 12 个 —— 同理只有 `examples/std_collections.miko`。
-* `split` / `join` / `replace` —— 只在 `48` 的**注释**里被提到，从未被调用（`48` 特意写成 vec-free）。
+`examples-gate`（T21）落地后，`examples/std_math.miko`、`std_string.miko`、`std_collections.miko` **已经被执行并比对 stdout**（它们现在都有 `.expected`）——之前它们不在任何列表里，这是本节的数字从 `9/57` 变成 `50/57` 的原因。**但要注意它的边界**：
 
-**为什么把这张表放进"唯一声明处"**：一个被看见的空白会有人去填，一个没被看见的空白会被当成已完成。
-补法已经定了（把不执行的 `examples/std_*.miko` 提升为 `tests/diff` 的值断言），排在 T19/T21 之后 ——
-在那两个落定前加用例，会得到"新用例红了，但分不清是新用例的问题还是树在动"。
+> `examples-gate` 对 interp 是**运行并比对**，对 cpp 只做 `--compile --emit-ir`（不链接、不运行）。
+> 所以 examples 支撑的是 **interp 列**的 ✓；**cpp 与 self 列的 ✓ 仍然只由 `tests/diff` 的值断言支撑**。
 
-重新统计的命令见 `docs/T11_PLAN.md` §10 的三段脚本；**数字是某一刻的读数**，改过 `tests/` 或 `stdlib/` 后必须重跑。
+换句话说：`core.math` 的 16 个函数现在在 interp 上有值断言，**在 cpp / self 上仍然只有"能编译"或没有**。这不是小事 —— 矩阵把它们标成三引擎 ✓，而只有一列经得起"值对不对"的追问。
+
+**当前按引擎的实际证据状况**（这张表是本节唯一要传达的东西）：
+
+| 引擎 | 值断言覆盖 | 说明 |
+|---|---|---|
+| `interp` | **50 / 57** | `tests/diff`（三引擎值断言）+ `tests/stdlib` interp 列 + `examples-gate --run` |
+| `cpp-llvm` | 少得多 | 只有 `tests/diff` 里声明了 cpp 的那些用例；`examples-gate` 在 cpp 上只编译，`tests/stdlib` 的 cpp 列也只编译 |
+| `self-llvm` | 最少 | `vec` 一系整体不可用；其余靠 `tests/diff` 里声明 self 的少数用例 |
+
+**为什么把这块放进"唯一声明处"**：一个被看见的空白会有人去填，一个没被看见的空白会被当成已完成。
+补法是继续把能力移进 `tests/diff` 的值断言（那里的用例三引擎都跑），而不是给 `examples-gate` 加引擎 ——
+后者会变成第二套"值断言机制"，两套就会漂。
+
+**数字是某一刻的读数**，改过 `tests/`、`stdlib/` 或 `examples/` 后必须重跑；统计方法见 `docs/T11_PLAN.md` §10。
 
 `to_string_char` 越界那一行**曾经**是一条待修的不一致：解释器抛 `to_string_char code out of range`，两个编译后端按 `(char)value` 静默截断。T4b 已把它对齐 —— 三引擎现在都由 `miko_to_string_char` 报同一条错误（`runtime/miko_runtime.c` 里该函数与 `src/runtime/Interpreter.cpp` 的同一守卫），并由 `tests/diff/36_to_string_char_range`、`37_to_string_char_negative` 守护。理由是字节域 `0..255` 之外没有"近似正确"的答案，静默截断会让越界错误变成一个看起来合法的字符。
 
