@@ -967,19 +967,29 @@ set_tests_properties(miko_bootstrap_sema_run PROPERTIES
 )
 
 add_test(NAME miko_bootstrap_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=examples/hello.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_codegen_c
+        "-DEXPECTED_REGEX=#include <stdio.h>"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "#include <stdio.h>"
 )
 
 add_test(NAME miko_bootstrap_functions_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=examples/functions.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_functions
+        "-DEXPECTED_REGEX=long long add.*long long a, long long b"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_functions_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "long long add.*long long a, long long b"
 )
 
 
@@ -993,11 +1003,16 @@ add_test(NAME miko_bootstrap_functions_c_e2e
 )
 
 add_test(NAME miko_bootstrap_control_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=examples/control.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_control
+        "-DEXPECTED_REGEX=while .*i < 5"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_control_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "while .*i < 5"
 )
 
 add_test(NAME miko_bootstrap_control_c_e2e
@@ -1012,11 +1027,16 @@ add_test(NAME miko_bootstrap_control_c_e2e
 )
 
 add_test(NAME miko_bootstrap_structs_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=examples/structs.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_structs
+        "-DEXPECTED_REGEX=typedef struct"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_structs_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "typedef struct"
 )
 
 add_test(NAME miko_bootstrap_structs_c_e2e
@@ -1031,11 +1051,16 @@ add_test(NAME miko_bootstrap_structs_c_e2e
 )
 
 add_test(NAME miko_bootstrap_arrays_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=examples/arrays.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_arrays
+        "-DEXPECTED_REGEX=long long nums\\[\\]"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_arrays_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "long long nums\\[\\]"
 )
 
 add_test(NAME miko_bootstrap_arrays_c_e2e
@@ -1061,11 +1086,16 @@ add_test(NAME miko_bootstrap_array_assign_c_e2e
 )
 
 add_test(NAME miko_bootstrap_strings_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=examples/strings_runtime.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_strings
+        "-DEXPECTED_REGEX=miko_str_concat"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_strings_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "miko_str_concat"
 )
 
 add_test(NAME miko_bootstrap_strings_c_e2e
@@ -1115,19 +1145,29 @@ add_test(NAME miko_bootstrap_enum_stage1_c_e2e
 )
 
 add_test(NAME miko_bootstrap_compiler_main_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run -- compiler/main.miko ${MIKO_BOOTSTRAP_OUT_DIR}/bootstrap_compiler_main
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=compiler/main.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_compiler_main
+        "-DEXPECTED_REGEX=miko_read_file"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_compiler_main_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "miko_read_file"
 )
 
 add_test(NAME miko_bootstrap_compiler_main_args_codegen_c_run
-    COMMAND miko ${CMAKE_CURRENT_SOURCE_DIR}/compiler/main.miko --run -- compiler/main.miko ${MIKO_BOOTSTRAP_OUT_DIR}/bootstrap_compiler_main
+    COMMAND ${CMAKE_COMMAND}
+        -DMIKO_EXE=$<TARGET_FILE:miko>
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSOURCE=compiler/main.miko
+        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_compiler_main_args
+        "-DEXPECTED_REGEX=\\(argc - 1\\) >= 2"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
 )
 set_tests_properties(miko_bootstrap_compiler_main_args_codegen_c_run PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PASS_REGULAR_EXPRESSION "\\(argc - 1\\) >= 2"
 )
 
 add_test(NAME miko_bootstrap_compiler_main_c_syntax
