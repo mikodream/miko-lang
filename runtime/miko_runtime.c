@@ -198,12 +198,50 @@ void miko_thread_destroy(MikoThread* thread) {
  * by the code generator. Interior pointers into a string must never be passed
  * to it as if they were strings.
  */
+/* T46. The header size is stated by the runtime here and, separately, by the IR generator, which
+ * writes it out as a literal when it emits a string constant:
+ *
+ *   compiler/codegen_ll.miko:1532    let header = 16;
+ *   compiler/codegen_ll.miko:1536    u64_le_escapes(len) + u64_le_escapes(len)   (two 8-byte words)
+ *   compiler/codegen_ll.miko:1536    align 8
+ *
+ * That is one fact written three ways, and all three agree only because size_t happens to be eight
+ * bytes. Nothing checks that they agree, and nothing states the assumption.
+ *
+ * On a target where size_t is four, sizeof(MikoStringHeader) is 8 while a literal still places its
+ * payload at 16, so a literal's `capacity` reads as 0 instead of its length - the field whose whole
+ * job is to tell miko_str_append that it must copy rather than write into read-only memory - and
+ * anything that recovers the header as text - MIKO_HEADER_SIZE lands eight bytes short.
+ *
+ * Worth stating precisely, because the loose version is wrong: on such a target len() still returns
+ * the right answer, since it reads the low half of the length word, and append still copies, since a
+ * capacity of zero means "no room". Neither of the two most-travelled paths raises any signal. That
+ * is why this survived. It has NOT been observed on a 32-bit build - no 32-bit CRT is available in
+ * this environment - so this is a reading of the code, not of a crash.
+ *
+ * The fix is in two stages and this is the first: the runtime now states the offset it actually
+ * uses, so the generator can assert agreement at startup instead of the two silently diverging.
+ * The second stage removes the literal from the generator entirely. Until then, one assertion is
+ * worth more than the three copies are. */
 typedef struct {
     size_t length;
     size_t capacity;   /* bytes available after the header, excluding the NUL */
+#ifdef MIKO_TEST_HEADER_PERTURB
+    /* T46 test hook. Present only when the test build asks for it, and it exists to answer one
+     * question: can the agreement check above ever fail? A detector that has never been seen to go
+     * red is worth the same as no detector, so the test compiles this in, watches the assertion
+     * fire, and then builds again without it. Guarded by an #ifdef rather than by a runtime flag on
+     * purpose - a runtime flag could be set by mistake in a release build and change the layout of
+     * every string in the program. */
+    size_t perturb;
+#endif
 } MikoStringHeader;
 
 #define MIKO_HEADER_SIZE (sizeof(MikoStringHeader))
+
+unsigned long long miko_str_payload_offset(void) {
+    return (unsigned long long)MIKO_HEADER_SIZE;
+}
 
 /* ---- garbage collection ---------------------------------------------------
  *

@@ -281,6 +281,20 @@ unsigned long long miko_gc_slab_share_run_x1000(void);
 unsigned long long miko_gc_slab_share_total_bytes(void);
 unsigned long long miko_gc_slab_share_slab_bytes(void);
 
+/* The number of bytes between the start of a miko string's header and its first payload byte.
+ *
+ * This exists so that the IR generator can stop asserting a literal and start asserting agreement.
+ * The generator lays out string constants itself and writes the header inline, hard-coding that
+ * distance as 16 (compiler/codegen_ll.miko:1532), while this file derives it from
+ * sizeof(MikoStringHeader). The two agree today because size_t is eight bytes; nothing checked that,
+ * and on a target where size_t is four they do not agree. A generated program can now compare this
+ * return value against the constant its compiler used, and fail at startup rather than carry strings
+ * whose capacity field reads zero.
+ *
+ * Returns MIKO_HEADER_SIZE, so the comparison is against the authority rather than against a second
+ * opinion. */
+unsigned long long miko_str_payload_offset(void);
+
 /* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and
  * terminate the process with exit status 1.
  *
