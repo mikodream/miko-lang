@@ -1,0 +1,3 @@
+kind=pass
+stdout=8
+symbols=fixtures__leaf,fixtures__mid,fixtures__entry

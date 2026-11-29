@@ -1,0 +1,5 @@
+import fixtures.lexical as f;
+fn main() {
+    let v: string = f.words();
+    print(v);
+}

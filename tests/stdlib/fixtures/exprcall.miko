@@ -1,0 +1,7 @@
+fn only_from_expr(): i64 {
+    return 42;
+}
+
+pub fn entry(): i64 {
+    return only_from_expr() + 1;
+}

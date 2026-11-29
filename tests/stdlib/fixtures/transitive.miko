@@ -1,0 +1,11 @@
+fn leaf(): i64 {
+    return 7;
+}
+
+fn mid(): i64 {
+    return leaf() + 1;
+}
+
+pub fn entry(): i64 {
+    return mid();
+}

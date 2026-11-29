@@ -2203,6 +2203,15 @@ fn check_types(tree: string): string {
             if want != "" && type_text != "" {
                 let known = tc_is_primitive(want) || tc_lookup(structs, want) != "" || tc_enum_exists(tree, want);
                 if !known {
+                    // `vec<T>` is a real part of the language (README 5.8) and the C++
+                    // front end accepts it, so calling it an unknown type is a lie the
+                    // reader has to decode. The self-hosted backend has no vec runtime
+                    // and that is a decision, not an oversight (P0-STD-003, route c:
+                    // documented capability boundary, not a defect to be cleared). Say
+                    // which of the two this is.
+                    if want == "vec" {
+                        return at_node("vec<T> is not available in the self-hosted backend (P0-STD-003, a documented capability boundary)", tree, i);
+                    }
                     return at_node("unknown type '" + want + "' for variable '" + name + "'", tree, i);
                 }
             }
@@ -2471,11 +2480,420 @@ fn imp_loaded(list: string, name: string): bool {
     return false;
 }
 
+// ---- function-level module splicing (P0-STD-004) ---------------------------
+//
+// `import` used to splice a module in whole, so a single function the backend
+// cannot lower rejected every program that merely named the module: `import
+// core.string` died on `split`'s `vec<T>` even when the caller only wanted
+// `starts_with`. The module is now spliced at function granularity, keeping only
+// the functions the program can actually reach. The language, the ABI and every
+// diagnostic are untouched, and the rejection of a vec-dependent function moves
+// onto the call that really makes it.
+//
+// The closure is over-approximate and fails open. A reference is detected by
+// word position rather than by parsing call shapes, so every form the parser can
+// print - `Call string . starts_with`, `Callee`, a bare name in an argument -
+// carries the name between non-name characters and is seen by one test. A name
+// that only occurs inside a string literal keeps its function too: keeping one
+// function too many costs bytes, dropping one that is called costs an undefined
+// symbol at link time, so every ambiguity resolves towards keeping. A module
+// whose text these rules cannot classify is spliced whole, exactly as before.
+//
+// The program tree is never filtered: imp_gather splices `tree` verbatim. That
+// is what keeps the IR of a program without imports byte-identical.
+
+fn imp_match_at(text: string, index: i64, needle: string): bool {
+    let m = len(needle);
+    if m == 0 {
+        return false;
+    }
+    if index + m > len(text) {
+        return false;
+    }
+    let j: i64 = 0;
+    while j < m {
+        if char_at(text, index + j) != char_at(needle, j) {
+            return false;
+        }
+        j = j + 1;
+    }
+    return true;
+}
+
+// True when `name` occurs in `text` as a whole identifier.
+fn imp_word_in(text: string, name: string): bool {
+    let m = len(name);
+    if m == 0 {
+        return false;
+    }
+    let n = len(text);
+    let first = char_at(name, 0);
+    let i: i64 = 0;
+    while i + m <= n {
+        if char_at(text, i) == first {
+            if imp_match_at(text, i, name) {
+                let left_ok = i == 0 || !imp_is_name_char(char_at(text, i - 1));
+                let after = i + m;
+                let right_ok = after >= n || !imp_is_name_char(char_at(text, after));
+                if left_ok && right_ok {
+                    return true;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn imp_raw_line(text: string, index: i64): string {
+    let n = len(text);
+    if index >= n {
+        return "";
+    }
+    let e = find_char_in(text, index, '\n');
+    return substring(text, index, e - index);
+}
+
+// The parser indents one level per two spaces, so the leading space count is
+// the node's depth times two. Only the comparison against the top level (2)
+// matters here.
+fn imp_indent_of(raw: string): i64 {
+    let n = len(raw);
+    let i: i64 = 0;
+    while i < n && char_at(raw, i) == ' ' {
+        i = i + 1;
+    }
+    return i;
+}
+
+fn imp_to_num(text: string): i64 {
+    let n = len(text);
+    let value: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let c = char_at(text, i);
+        if c >= '0' && c <= '9' {
+            value = value * 10 + (c - '0');
+        }
+        i = i + 1;
+    }
+    return value;
+}
+
+// Field `k` of a "|"-separated segment row.
+fn imp_field(row: string, k: i64): string {
+    let n = len(row);
+    let start: i64 = 0;
+    let index: i64 = 0;
+    let i: i64 = 0;
+    while i <= n {
+        if i == n {
+            if index == k {
+                return substring(row, start, n - start);
+            }
+            return "";
+        }
+        if char_at(row, i) == '|' {
+            if index == k {
+                return substring(row, start, i - start);
+            }
+            index = index + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// `pub` prints as a top-level node of its own, one line before the definition it
+// applies to, so it belongs to the following segment: keeping the line while
+// dropping the definition would attach the marker to the next one.
+fn imp_is_visibility(line: string): bool {
+    if line == "Pub" {
+        return true;
+    }
+    if imp_starts(line, "StructVisibility ") {
+        return true;
+    }
+    return imp_starts(line, "EnumVisibility ");
+}
+
+fn imp_is_top_level_decl(line: string): bool {
+    if imp_starts(line, "Struct ") {
+        return true;
+    }
+    if imp_starts(line, "Enum ") {
+        return true;
+    }
+    if imp_starts(line, "Const ") {
+        return true;
+    }
+    return imp_starts(line, "Import");
+}
+
+// One row per top-level segment of a module AST: `kind|name|start|end`, end
+// exclusive. kind is "F" for a function and "D" for every other definition
+// (imports, structs, enums, consts). "" means the module has no top-level
+// segment. "*" means the text is not in the shape these rules understand, and
+// the caller has to splice the module whole.
+fn imp_segments(sub: string): string {
+    let rows = "";
+    let pending: i64 = 0;
+    let has_pending = false;
+    let i: i64 = 0;
+    let n = len(sub);
+    while i < n {
+        let raw = imp_raw_line(sub, i);
+        if trim_line(raw) == "" {
+            i = imp_next_line(sub, i);
+        } else {
+            if imp_indent_of(raw) == 2 {
+                let line = ast.strip_pos(trim_line(raw));
+                if imp_is_visibility(line) {
+                    pending = i;
+                    has_pending = true;
+                    i = imp_next_line(sub, i);
+                } else {
+                    let start = i;
+                    if has_pending {
+                        start = pending;
+                    }
+                    has_pending = false;
+                    let kind = "D";
+                    let name = "";
+                    if imp_starts(line, "Function ") {
+                        kind = "F";
+                        name = const_line_name(line, 9);
+                    } else {
+                        if !imp_is_top_level_decl(line) {
+                            return "*";
+                        }
+                    }
+                    // The segment runs to the first non-blank line at or above
+                    // the top level, which is where the next definition begins.
+                    let end = n;
+                    let j = imp_next_line(sub, i);
+                    let found = false;
+                    while j < n && !found {
+                        let probe = imp_raw_line(sub, j);
+                        if trim_line(probe) != "" {
+                            if imp_indent_of(probe) <= 2 {
+                                end = j;
+                                found = true;
+                            }
+                        }
+                        j = imp_next_line(sub, j);
+                    }
+                    rows = rows + kind + "|" + name + "|" + digits_of(start) + "|" + digits_of(end) + "\n";
+                    i = end;
+                }
+            } else {
+                i = imp_next_line(sub, i);
+            }
+        }
+    }
+    return rows;
+}
+
+// One `name` line per function the module defines. miko has no overloading, so
+// the name identifies the definition unambiguously.
+fn imp_module_names(table: string): string {
+    let out = "";
+    let i: i64 = 0;
+    let n = len(table);
+    while i < n {
+        let e = find_char_in(table, i, '\n');
+        let row = substring(table, i, e - i);
+        if imp_field(row, 0) == "F" {
+            out = out + imp_field(row, 1) + "\n";
+        }
+        i = e + 1;
+    }
+    return out;
+}
+
+// True when a call inside a kept body names something this compiler can place:
+// a builtin, a `vec_*` builtin the backend knows and rejects by name, a
+// function of this module, or a call qualified with some module's alias.
+//
+// This is the fail-open valve. A name that lands in none of those groups may be
+// a function reached some way these text rules cannot see, so the caller falls
+// back to splicing the module whole instead of guessing; `vec_*` counts as known
+// because the backend has a diagnostic for it, and treating it as unknown would
+// put `split`'s `vec_new` back in charge of whether `starts_with` compiles.
+fn imp_call_token_ok(token: string, names: string, alias: string): bool {
+    let dot = find_char_in(token, 0, '.');
+    if dot < len(token) {
+        let owner = trim_line(substring(token, 0, dot));
+        let name = trim_line(substring(token, dot + 1, len(token) - dot - 1));
+        if owner == alias {
+            return imp_loaded(names, name);
+        }
+        return true;
+    }
+    if codegen_ll.is_builtin_name(token) {
+        return true;
+    }
+    if nr_is_vec_api(token) {
+        return true;
+    }
+    return imp_loaded(names, token);
+}
+
+fn imp_body_calls_resolve(body: string, names: string, alias: string): bool {
+    let i: i64 = 0;
+    let n = len(body);
+    while i < n {
+        let line = ast.strip_pos(trim_line(imp_raw_line(body, i)));
+        i = imp_next_line(body, i);
+        if imp_starts(line, "Call ") {
+            let rest = substring(line, 5, len(line) - 5);
+            let open = find_char_in(rest, 0, '(');
+            if open >= len(rest) {
+                return false;
+            }
+            let token = trim_line(substring(rest, 0, open));
+            if !imp_call_token_ok(token, names, alias) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn imp_calls_resolve(sub: string, table: string, kept: string, names: string, alias: string): bool {
+    let i: i64 = 0;
+    let n = len(table);
+    while i < n {
+        let e = find_char_in(table, i, '\n');
+        let row = substring(table, i, e - i);
+        if imp_field(row, 0) == "F" {
+            if imp_loaded(kept, imp_field(row, 1)) {
+                let start = imp_to_num(imp_field(row, 2));
+                let end = imp_to_num(imp_field(row, 3));
+                if !imp_body_calls_resolve(substring(sub, start, end - start), names, alias) {
+                    return false;
+                }
+            }
+        }
+        i = e + 1;
+    }
+    return true;
+}
+
+// Names reachable from `prior` - the program tree plus every module spliced so
+// far - and, transitively, from the module's own kept text. A module function
+// is kept exactly when its name appears as a word in text that is already kept,
+// which is why one round can unlock the next (`trim` -> `trim_end` ->
+// `trim_start`). Returns "*" when a kept body calls something unplaceable.
+fn imp_reachable(sub: string, prior: string, table: string, names: string, alias: string): string {
+    let scan = prior;
+    let i: i64 = 0;
+    let n = len(table);
+    // Declarations are always kept, and a const initialiser can call a function.
+    while i < n {
+        let e = find_char_in(table, i, '\n');
+        let row = substring(table, i, e - i);
+        if imp_field(row, 0) == "D" {
+            let start = imp_to_num(imp_field(row, 2));
+            let end = imp_to_num(imp_field(row, 3));
+            scan = scan + substring(sub, start, end - start);
+        }
+        i = e + 1;
+    }
+    let kept = "";
+    let growing = true;
+    while growing {
+        growing = false;
+        i = 0;
+        while i < n {
+            let e = find_char_in(table, i, '\n');
+            let row = substring(table, i, e - i);
+            if imp_field(row, 0) == "F" {
+                let name = imp_field(row, 1);
+                if !imp_loaded(kept, name) {
+                    if imp_word_in(scan, name) {
+                        let start = imp_to_num(imp_field(row, 2));
+                        let end = imp_to_num(imp_field(row, 3));
+                        scan = scan + substring(sub, start, end - start);
+                        kept = kept + name + "\n";
+                        growing = true;
+                    }
+                }
+            }
+            i = e + 1;
+        }
+    }
+    if !imp_calls_resolve(sub, table, kept, names, alias) {
+        return "*";
+    }
+    return kept;
+}
+
+// The module text restricted to the kept functions. Every non-function
+// top-level node is kept: a reachable function may name a struct, an enum or a
+// const from anywhere in the module, and those are collected globally by the
+// backends, so keeping them cannot hurt. Returns "" when nothing is kept at all.
+fn imp_selected_text(sub: string, table: string, kept: string): string {
+    let n = len(table);
+    if n == 0 {
+        return "";
+    }
+    let first_row = substring(table, 0, find_char_in(table, 0, '\n'));
+    let head_len = imp_to_num(imp_field(first_row, 2));
+    let out = "";
+    let wrote = false;
+    let i: i64 = 0;
+    while i < n {
+        let e = find_char_in(table, i, '\n');
+        let row = substring(table, i, e - i);
+        let keep = imp_field(row, 0) == "D";
+        if !keep {
+            if imp_loaded(kept, imp_field(row, 1)) {
+                keep = true;
+            }
+        }
+        if keep {
+            let start = imp_to_num(imp_field(row, 2));
+            let end = imp_to_num(imp_field(row, 3));
+            out = out + substring(sub, start, end - start);
+            wrote = true;
+        }
+        i = e + 1;
+    }
+    if !wrote {
+        return "";
+    }
+    return substring(sub, 0, head_len) + out;
+}
+
+fn imp_prune_module(alias: string, prior: string, sub: string): string {
+    let table = imp_segments(sub);
+    if table == "" || table == "*" {
+        return "Module " + alias + "\n" + sub;
+    }
+    let names = imp_module_names(table);
+    let kept = imp_reachable(sub, prior, table, names, alias);
+    if kept == "*" {
+        return "Module " + alias + "\n" + sub;
+    }
+    let section = imp_selected_text(sub, table, kept);
+    if section == "" {
+        return "";
+    }
+    return "Module " + alias + "\n" + section;
+}
+
 // Returns the concatenated `Module <alias>` sections for everything the tree
 // imports. `seen` is the set of aliases already emitted.
+//
+// `out + head` is what the reachability scan sees: the program tree plus what
+// has been spliced so far. Passing the accumulated text rather than the tree
+// alone keeps a module function that another imported module calls reachable.
 fn imp_gather(tree: string, seen: string): string {
     let out = "";
     let marks = seen;
+    let head = "Module " + "program" + "\n" + tree;
     let i: i64 = 0;
     let n = len(tree);
     while i < n {
@@ -2488,7 +2906,7 @@ fn imp_gather(tree: string, seen: string): string {
                 let path = imp_resolve(dotted);
                 if file_exists(path) {
                     let sub = parser.parse_program(lexer.lex(read_file(path)));
-                    out = out + "Module " + alias + "\n" + sub;
+                    out = out + imp_prune_module(alias, out + head, sub);
                 } else {
                     eprint("miko: cannot find module '" + dotted + "'");
                 }

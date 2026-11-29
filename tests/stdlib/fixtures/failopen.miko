@@ -1,0 +1,12 @@
+fn helper(): i64 {
+    return 5;
+}
+
+// Never called and not reachable from entry: only a whole-module fallback keeps it.
+fn unrelated(): i64 {
+    return 11;
+}
+
+pub fn entry(): i64 {
+    return totally_unknown_thing() + helper();
+}

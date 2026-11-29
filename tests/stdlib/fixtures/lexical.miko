@@ -1,0 +1,12 @@
+// mentioning comment_only_fn in a comment must not keep it
+fn comment_only_fn(): i64 {
+    return 99;
+}
+
+pub fn words(): string {
+    return "mentions string_only_fn";
+}
+
+fn string_only_fn(): i64 {
+    return 1;
+}

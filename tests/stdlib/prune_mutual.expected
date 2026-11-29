@@ -1,0 +1,3 @@
+kind=pass
+stdout=1
+symbols=fixtures__ping,fixtures__pong,fixtures__cycle

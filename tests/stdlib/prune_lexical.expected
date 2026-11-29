@@ -1,0 +1,4 @@
+kind=pass
+stdout=mentions string_only_fn
+symbols=fixtures__words,fixtures__string_only_fn
+absent=fixtures__comment_only_fn

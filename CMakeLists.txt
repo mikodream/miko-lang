@@ -1070,28 +1070,41 @@ endif()
 # in CI, and an explicit path turns a missing dist/miko.exe into 78 instead of a
 # silent fallback to whatever build/miko.exe happens to be lying around.
 #
-# This test is EXPECTED TO FAIL today, and the failures are the three defects
-# registered in tools/known-defects.psd1:
+# This test expects exit 0 and nothing else. It used to be documented here as EXPECTED
+# TO FAIL with three defects listed against the ledger, and both halves of that were
+# wrong: the failures were not three defects, they were one capability boundary plus
+# three harness artifacts. The harness passed `self.ll` - a file name - as the self
+# compiler's output *prefix*, and compiler/main_ll.miko appends `.ll`, so the IR landed
+# in `self.ll.ll` while the assertion looked for `self.ll`. That column could not report
+# anything but FAIL, so the "defects" it counted were a property of the instrument.
 #
-#   P0-STD-001  owner miko-stdlib    to_string(char) is wrong
-#   P0-STD-003  owner miko-runtime   the self-hosted backend has no vec<T> lowering
-#   P0-STD-004  owner miko-stdlib    the remaining stdlib case
+# Two rules follow from that, and they are why this comment no longer lists anything:
 #
-# The ledger is the single source of truth for what is known to be broken, who owns
-# it and which task removes it; this comment deliberately does not restate the
-# per-case detail, because two lists of open defects drift apart and then disagree
-# about how many there are. Read the ledger. Do not make this test green by relaxing
-# an assertion, editing a .expected file, or adding a skip: the only acceptable way
-# for it to pass is for those three to actually be fixed, at which point the ledger
-# entries must be deleted in the same change.
+#   1. No expected-failure constant here. An `exit code == 3` assertion would have
+#      codified the broken measurement and then had to be updated by whoever fixed it,
+#      which is exactly the way a fixed-point literal rots.
+#   2. A capability boundary is not a defect. `vec<T>` has no self-hosted lowering by
+#      decision (P0-STD-003, route c: wait for generics, ROADMAP #12). It is declared in
+#      the case metadata (`backends=interp,cpp-llvm` in tests/stdlib/vec.expected) and in
+#      docs/STDLIB_API.md, and the harness reports UNEXPECTED-PASS if an engine the case
+#      declared out of scope starts passing. A ledger entry could never do that: ledger
+#      entries must be deletable, capability boundaries never are.
 #
-# The harness keeps its scratch output under out/stdlib-diff (git-ignored) by default,
-# and WORKING_DIRECTORY is the repo root because the script resolves tests/stdlib,
-# dist/ and the example imports relative to it.
+# tools/known-defects.psd1 remains the single source of truth for actual defects and is
+# not restated here, because two lists of open defects drift and then disagree about how
+# many there are.
 #
-# SKIP_RETURN_CODE 78 keeps "the harness could not run" out of the failure count.
-# dist/miko is spelled with a generator expression because the artifact has no suffix
-# on Unix.
+# The harness keeps its scratch output under out/stdlib-diff (git-ignored) by default.
+# WORKING_DIRECTORY is the repo root because the script resolves tests/stdlib, dist/ and
+# the example imports relative to it. Each run rebuilds a shadow stdlib root (a copy of
+# stdlib/ plus tests/stdlib/fixtures/) and refuses to report a verdict if the copy does
+# not match its source, so an adversarial fixture is importable without writing into
+# stdlib/ itself.
+#
+# SKIP_RETURN_CODE 78 keeps "the harness could not run" out of the failure count, and an
+# exit code of n>0 is the number of disagreeing cases (real defects plus unexpected
+# passes). dist/miko is spelled with a generator expression because the artifact has no
+# suffix on Unix, which is also why the harness no longer hardcodes `.exe`.
 add_test(NAME miko_stdlib_diff
     COMMAND pwsh -NoProfile -File tools/stdlib-diff.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}

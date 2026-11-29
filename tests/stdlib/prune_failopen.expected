@@ -1,0 +1,5 @@
+kind=pass
+backends=self-llvm
+stdout=5
+symbols=fixtures__helper,fixtures__unrelated,fixtures__entry
+ir=unvalidated

@@ -1,0 +1,5 @@
+import fixtures.mutual as f;
+fn main() {
+    let v: i64 = f.cycle();
+    print(v);
+}

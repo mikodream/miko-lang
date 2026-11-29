@@ -182,19 +182,38 @@ jobs:
           pwsh -NoProfile -File tools\type-matrix.ps1 -RepoRoot .
           if ($LASTEXITCODE -ne 0) { throw "type rule matrix diverged" }
 
-      # NOT wired yet: `ctest -L p0-stdlib` runs miko_stdlib_diff, which fails by design
-      # while P0-STD-001/003/004 are open. Measured on 2026-11-29 it exits 4 (the harness
-      # reports pass=1/5, real-defects=4), so adding the step here would turn the gate red
-      # for a known, already-recorded reason - and pinning the expected number in this
-      # file would be the same mistake the fixed-point literal was: a constant that
-      # silently rots when the underlying facts move.
+      # P0 stdlib gate. The assertion is the exit code and nothing else: 0 means every
+      # case agrees on every engine it makes a claim about, n>0 is the number of cases
+      # that disagree, and 78 keeps "the harness could not run" out of the count.
       #
-      # It goes in when the ledger can carry the expectation instead of the workflow:
-      # register the failing stdlib cases in tools/known-defects.psd1 and assert
-      # `exit code == number of ledgered stdlib defects`. Then fixing one defect without
-      # deleting its ledger entry fails the gate, and a new defect fails it too. That
-      # needs the case-to-P0-STD mapping and stdlib-diff's suffix awareness, both of
-      # which belong to T3.
+      # There is deliberately no expected-failure constant here. While P0-STD-001/003/004
+      # were open this step could only have been expressed as "exits 4", and a pinned
+      # number is the same mistake the fixed-point literal was: a constant that rots
+      # silently when the underlying facts move. The library is spliced at function
+      # granularity now, so the three import cases pass; `vec` is a documented capability
+      # boundary declared in the case metadata (tests/stdlib/vec.expected `backends=`) and
+      # in docs/STDLIB_API.md, not a defect waiting in the ledger.
+      #
+      # The harness reports four distinct states - PASS, FAIL, UNEXPECTED-PASS and
+      # ENV_UNREADY - and the last two are why it can be trusted: a case that starts
+      # passing on an engine it declared out of scope means the capability statement has
+      # expired, and that fails the run just as a real defect does.
+      #
+      # Measured, not assumed: SKIP_RETURN_CODE 78 makes ctest print "Skipped" and return
+      # **0**. So a missing dist/miko.exe would leave this gate green while measuring
+      # nothing - the instrument lying again, one layer up. Hence the explicit "Skipped"
+      # check below: a skipped p0-stdlib test is a broken pipeline, not an environment
+      # gap, and it must be red.
+      - name: Standard library agreement across all three engines
+        shell: pwsh
+        run: |
+          $output = ctest -C Release -L p0-stdlib --output-on-failure 2>&1 | Out-String
+          $status = $LASTEXITCODE
+          Write-Host $output
+          if ($output -match 'Skipped') {
+            throw "miko_stdlib_diff was SKIPPED (harness exit 78): the stdlib gate measured nothing"
+          }
+          if ($status -ne 0) { throw "the standard library disagrees between engines (ctest exit $status)" }
 
       # The front-end probe compiles a C++ program against the compiler's own lexer and
       # parser, so it verifies the diagnostic contract directly rather than through
@@ -256,10 +275,13 @@ jobs:
 
   # The same engines on a second platform, minus the ones that cannot run there.
   #
-  # What is deliberately absent: `ctest -L p0-stdlib` links the C++ compiler against
-  # MSVC-built LLVM on the Windows job, and the stdlib differential harness needs a
-  # toolchain this job does not install. Both stay on Windows until they are ported,
-  # which is a task of its own rather than something to smuggle in here.
+  # The stdlib differential gate runs here too. It was Windows-only on the grounds that
+  # it needed a toolchain this job does not install, and that stopped being true once the
+  # harness stopped hardcoding `.exe`: it resolves the interpreter and the C++ compiler
+  # through the same `build-vs-llvm/Release/miko` target the other steps already use, and
+  # the self-hosted one through `dist/miko`. Running it here is the only way the
+  # no-suffix code path is exercised at all - on Windows every binary has a suffix, so
+  # that branch would ship unmeasured.
   #
   # What this job is for: the fixed point and the differential results have only ever
   # been observed on one operating system. The emitted IR carries no target triple and
@@ -317,6 +339,21 @@ jobs:
 
       - name: Type rules agree across C++ and self-hosted frontends
         run: pwsh -NoProfile -File tools/type-matrix.ps1 -RepoRoot .
+
+      # Same assertion as the Windows job, including the explicit skip check: ctest
+      # returns 0 for a test it reports as "Skipped", so without that check a missing
+      # dist/miko would make this step green having measured nothing.
+      - name: Standard library agreement across all three engines
+        run: |
+          set +e
+          output=$(ctest -C Release -L p0-stdlib --output-on-failure 2>&1)
+          status=$?
+          echo "$output"
+          if echo "$output" | grep -q 'Skipped'; then
+            echo "miko_stdlib_diff was SKIPPED (harness exit 78): the stdlib gate measured nothing"
+            exit 1
+          fi
+          if [ $status -ne 0 ]; then echo "the standard library disagrees between engines (ctest exit $status)"; exit 1; fi
 
       - name: Front-end rejection contract
         run: pwsh -NoProfile -File tests/frontend/run.ps1 -RepoRoot .

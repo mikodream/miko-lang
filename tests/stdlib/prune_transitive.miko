@@ -1,0 +1,5 @@
+import fixtures.transitive as f;
+fn main() {
+    let v: i64 = f.entry();
+    print(v);
+}

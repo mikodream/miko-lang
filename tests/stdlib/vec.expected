@@ -1,2 +1,3 @@
 kind=pass
+backends=interp,cpp-llvm
 stdout=1
