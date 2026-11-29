@@ -1,4 +1,0 @@
-import core.string as string;
-fn main() {
-    print(string.upper("miko"));
-}

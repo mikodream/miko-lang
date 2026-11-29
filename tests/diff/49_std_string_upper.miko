@@ -1,0 +1,14 @@
+// core.string.upper through a real import, on all three engines.
+//
+// It lives in tests/diff because its claim is that every engine prints MIKO, and only difftest
+// links and runs a native backend's output to compare stdout. In tests/stdlib, where this case
+// started, the cpp-llvm and self-llvm columns mean "compiled to IR with exit 0, the module was
+// not linked or run" - so the value this case exists to pin was never compared there.
+//
+// It is also the smallest end-to-end proof that `import core.string` works: resolution, the
+// module boundary, and a call across it, with a value to check rather than only a successful
+// compile. T18 is what made this directory able to import the real stdlib at all.
+import core.string as string;
+fn main() {
+    print(string.upper("miko"));
+}

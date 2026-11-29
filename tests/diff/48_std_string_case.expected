@@ -1,0 +1,2 @@
+[backends=interp,cpp-llvm,self-llvm]
+MIKO|miko|okim|ABC|abc|ba|hi|4|4|0|0

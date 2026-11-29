@@ -12,8 +12,14 @@
 // whatever preceded the pointer and then asked the allocator for a string that
 // size.
 //
-// One line of output, because a tests/stdlib case asserts a single `stdout=`
-// value. Fields: seven strings joined by '|', then four lengths.
+// One line of output, with fields joined by '|': seven strings, then four lengths.
+//
+// Why this lives in tests/diff rather than tests/stdlib, where it used to live: it claims all
+// three engines produce the right values, and only difftest links and runs a native backend's
+// output to compare stdout. A tests/stdlib cpp-llvm or self-llvm column means "compiled to IR
+// with exit 0, the module was not linked or run", so in that directory the claim this case
+// makes was never actually checked - it read PASS for having compiled. Being vec-free is what
+// makes it runnable on all three engines, and that only pays off where all three are run.
 import core.string as string;
 
 fn part(text: string): string {
