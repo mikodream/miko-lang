@@ -745,6 +745,12 @@ jobs:
       # between platforms rather than as a constant. Do not add a "rebuild and compare
       # hashes" step here on the assumption these numbers are stable; they are not
       # meant to be.
+      #
+      # sha256sum is GNU coreutils, so this step only works where it exists: the publish
+      # job runs on ubuntu-latest, which has it. Moving this job to a Windows runner
+      # would need certutil or Get-FileHash instead, and the whole block would have to be
+      # rewritten rather than re-indented - the tool and the runner are one choice, not
+      # two.
       - name: Write SHA256SUMS
         run: |
           set -euo pipefail
@@ -765,12 +771,17 @@ jobs:
           archives=$(find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) | wc -l)
           [ "$lines" -eq "$archives" ] || {
             echo "SHA256SUMS has $lines lines for $archives archives" >&2; exit 1; }
-          # If SHA256SUMS ended up listing itself the digest covers a file that does not
-          # exist on the other side, which is the kind of thing nobody notices.
-          if grep -q 'SHA256SUMS' SHA256SUMS; then
-            echo "SHA256SUMS lists itself" >&2
-            exit 1
-          fi
+          # No "SHA256SUMS must not list itself" check, deliberately. It cannot fire:
+          # the glob above only matches *.zip and *.tar.gz, and SHA256SUMS matches
+          # neither, so it can never appear in its own list. A first version asserted it
+          # anyway; running the step against a fixture showed the assertion was
+          # unreachable, which makes it decoration rather than a guard.
+          #
+          # What the line-count check above is really for, measured: it is not the first
+          # thing to notice bad input. A filename containing a space makes xargs hand
+          # sha256sum two nonexistent names, which exits 123 long before this line. The
+          # count is a consistency assertion on the result - one digest per archive - and
+          # it is worth keeping for that, not as an input validator.
 
       # Cross-platform convergence, checked as agreement between platforms rather than
       # against a literal hash in this file.
