@@ -737,18 +737,108 @@ static int miko_slab_poison_on(void) {
     return miko_gc_poison_enabled == 1;
 }
 
+/* ---- slab share census --------------------------------------------------------
+ *
+ * What fraction of allocated bytes comes from a slab rather than from malloc. This is the number
+ * that decides whether the slab direction is worth continuing at all, and until now it had never
+ * been measured on a real program - only on gc_churn, which allocates one 64-byte block over and
+ * over and therefore reports 1.00 by construction. A modelled mixed workload gave 0.99. Neither is
+ * a reading about real code.
+ *
+ * Why counters rather than a walk. A walk over the block list would answer the same question and
+ * cost nothing per allocation, but it can only run at a collection, so it would report the share of
+ * the blocks alive at that moment rather than of the bytes the program actually asked for. Every
+ * short-lived allocation would be invisible, which is precisely where a slab does its work.
+ *
+ * Why this does not corrupt what it measures. It is a ratio: two adds per allocation change how
+ * long an allocation takes, but they change the numerator and the denominator by the same
+ * perturbation, so the ratio survives. That is not true of a timing, which is why this counter may
+ * be left on while a timing may not - see the note above miko_slab_on about switches that turn off
+ * real work.
+ *
+ * Off unless MIKO_GC_SLAB_SHARE is set, so a production run pays nothing. */
+
+static unsigned long long miko_share_slab_bytes = 0;
+static unsigned long long miko_share_malloc_bytes = 0;
+static long long miko_share_enabled = -1;
+static unsigned long long miko_share_samples = 0;
+static unsigned long long miko_share_sum_x1000 = 0;
+static unsigned long long miko_share_min_x1000 = 0;
+static unsigned long long miko_share_max_x1000 = 0;
+/* Bytes seen at the previous sample, so a sample covers one collection interval rather than the
+ * whole run. Without this every sample would restate the running total and the spread would be a
+ * report about arithmetic, not about the program. */
+static unsigned long long miko_share_slab_seen = 0;
+static unsigned long long miko_share_malloc_seen = 0;
+
+static int miko_share_on(void) {
+    if (miko_share_enabled < 0) {
+        miko_share_enabled = (getenv("MIKO_GC_SLAB_SHARE") != NULL) ? 1 : 0;
+    }
+    return miko_share_enabled == 1;
+}
+
+static void miko_share_record(int from_slab, size_t bytes) {
+    /* miko_share_on() caches the environment lookup, so this is a load and a compare after the
+     * first call. The first version of this function tested miko_share_enabled without ever
+     * calling miko_share_on(), so the flag stayed at its -1 sentinel and the census never switched
+     * on - it would have reported zero samples and looked like a program that allocates nothing. */
+    if (miko_share_enabled < 0) { (void)miko_share_on(); }
+    if (miko_share_enabled != 1) { return; }
+    if (from_slab) {
+        miko_share_slab_bytes = miko_share_slab_bytes + (unsigned long long)bytes;
+    } else {
+        miko_share_malloc_bytes = miko_share_malloc_bytes + (unsigned long long)bytes;
+    }
+}
+
+/* One sample per collection: the share of the bytes allocated since the previous collection. */
+static void miko_share_sample(void) {
+    if (miko_share_enabled != 1) { return; }
+    const unsigned long long slab = miko_share_slab_bytes - miko_share_slab_seen;
+    const unsigned long long other = miko_share_malloc_bytes - miko_share_malloc_seen;
+    miko_share_slab_seen = miko_share_slab_bytes;
+    miko_share_malloc_seen = miko_share_malloc_bytes;
+    const unsigned long long total = slab + other;
+    if (total == 0) { return; }
+    const unsigned long long share = (slab * 1000ULL) / total;
+    if (miko_share_samples == 0 || share < miko_share_min_x1000) { miko_share_min_x1000 = share; }
+    if (share > miko_share_max_x1000) { miko_share_max_x1000 = share; }
+    miko_share_sum_x1000 = miko_share_sum_x1000 + share;
+    miko_share_samples = miko_share_samples + 1;
+}
+
+unsigned long long miko_gc_slab_share_samples(void) { return miko_share_samples; }
+unsigned long long miko_gc_slab_share_min_x1000(void) { return miko_share_min_x1000; }
+unsigned long long miko_gc_slab_share_max_x1000(void) { return miko_share_max_x1000; }
+unsigned long long miko_gc_slab_share_total_bytes(void) {
+    return miko_share_slab_bytes + miko_share_malloc_bytes;
+}
+unsigned long long miko_gc_slab_share_slab_bytes(void) { return miko_share_slab_bytes; }
+/* The whole-run share, which is not the mean of the per-collection shares: a collection that
+ * allocated twice as much counts twice as much. Reported separately because averaging the samples
+ * would let a quiet collection weigh the same as a busy one. */
+unsigned long long miko_gc_slab_share_run_x1000(void) {
+    const unsigned long long total = miko_share_slab_bytes + miko_share_malloc_bytes;
+    if (total == 0) { return 0; }
+    return (miko_share_slab_bytes * 1000ULL) / total;
+}
+
 static MikoGcBlock* miko_slab_alloc(size_t total) {
     if (!miko_slab_on()) {
         MikoGcBlock* block = (MikoGcBlock*)malloc(total);
         if (block != NULL) { block->cls = -1; }
+        miko_share_record(0, total);
         return block;
     }
     int cls = miko_gc_slab_class_of(total);
     if (cls < 0) {
         MikoGcBlock* block = (MikoGcBlock*)malloc(total);
         if (block != NULL) { block->cls = -1; }
+        miko_share_record(0, total);
         return block;
     }
+    miko_share_record(1, total);
     const size_t chunk = miko_gc_slab_chunk_of(cls);
 
     MikoGcBlock* block = miko_slab_free[cls];
@@ -1401,6 +1491,42 @@ static void miko_gc_init(void) {
  * Written to stderr and off by default: stdout belongs to the program under test, and
  * difftest compares it byte for byte. */
 static void miko_gc_report_at_exit(void) {
+    /* The share fields are appended rather than folded into the line above so an existing parser of
+     * this line keeps working.
+     *
+     * Three outcomes, three different lines, because collapsing any two of them fabricates an
+     * observation. This report used to print min=0 max=0 when no collection had happened, which
+     * reads as "the smallest share seen was 0%" when in fact nothing was seen - the same defect as
+     * a counter guarded by a flag that never turns the feature on. A zero that means "no samples"
+     * and a zero that means "zero share" must not print the same.
+     *
+     *   census off                      -> print nothing, so absence is the message
+     *   census on, no collection yet    -> say so, with no min/max at all
+     *   census on, n samples            -> min/max are real */
+    if (miko_share_enabled == 1) {
+        if (miko_share_samples == 0) {
+            fprintf(stderr,
+                    "[gc] slab_share: no samples - the census ran but no collection completed, so"
+                    " there is no share to report (slab_bytes=%llu alloc_total_bytes=%llu)\n",
+                    miko_share_slab_bytes, miko_share_slab_bytes + miko_share_malloc_bytes);
+        } else {
+            fprintf(stderr,
+                    "[gc] slab_share_run_x1000=%llu slab_share_min_x1000=%llu slab_share_max_x1000=%llu"
+                    " slab_share_samples=%llu slab_bytes=%llu alloc_total_bytes=%llu\n",
+                    miko_gc_slab_share_run_x1000(), miko_share_min_x1000, miko_share_max_x1000,
+                    miko_share_samples, miko_share_slab_bytes,
+                    miko_share_slab_bytes + miko_share_malloc_bytes);
+            /* Printed individually as well, because a combined line hid a discrepancy once: the
+             * first run of this census reported slab_bytes larger than slab_bytes+malloc_bytes,
+             * which cannot happen for unsigned counters and therefore had to be a reporting fault
+             * rather than a collector one. A sum that disagrees with its parts is only visible if
+             * the parts are printed. */
+            fprintf(stderr,
+                    "[gc] share_parts slab=%llu malloc=%llu sum=%llu\n",
+                    miko_share_slab_bytes, miko_share_malloc_bytes,
+                    miko_share_slab_bytes + miko_share_malloc_bytes);
+        }
+    }
     fprintf(stderr,
             "[gc] alloc_bytes=%llu free_bytes=%llu live_bytes=%llu peak_live_bytes=%llu"
             " collections=%llu pause_total_us=%llu pause_max_us=%llu next_collect_bytes=%llu"
@@ -1959,6 +2085,9 @@ static void miko_gc_collect(void) {
     /* End of sweep. What follows - peak sampling, counters, the next threshold, resuming the
      * threads - is inside pause_total_us but outside all three phases, which is why the three
      * do not sum to it. */
+    /* One share sample per collection, taken here because this is the boundary between one
+     * allocation interval and the next. */
+    miko_share_sample();
     {
         const unsigned long long at = miko_gc_now_us();
         const unsigned long long span = (at >= phase_start_us) ? (at - phase_start_us) : 0;

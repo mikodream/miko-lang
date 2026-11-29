@@ -259,6 +259,28 @@ unsigned long long miko_gc_addr_index_fallback_count(void);
 unsigned long long miko_gc_addr_index_resident_bytes(void);
 unsigned long long miko_gc_addr_index_near_miss_count(void);
 
+/* Slab share census: the fraction of allocated bytes that came from a slab rather than from malloc.
+ *
+ * This is the number that decides whether the slab direction is worth more investment, and it is
+ * reported separately from the count-based counters because a workload can hand most of its blocks
+ * to slabs and still hand most of its bytes to malloc - or the reverse. Only gc_churn and one
+ * modelled mix had ever been measured, and gc_churn allocates a single size repeatedly, so it says
+ * 1.00 by construction rather than by property.
+ *
+ * Collected only when MIKO_GC_SLAB_SHARE is set. The counters are two adds per allocation, which
+ * changes how long an allocation takes but not the ratio of slab bytes to total bytes, so unlike a
+ * timing this may be left on while a program is timed - the ratio is what is being read.
+ *
+ * run_x1000 is the share over the whole run. min/max are over per-collection samples, because the
+ * mean of those samples is a different quantity: it weights a quiet collection the same as a busy
+ * one. Where the two disagree, the distribution is the more useful reading. */
+unsigned long long miko_gc_slab_share_samples(void);
+unsigned long long miko_gc_slab_share_min_x1000(void);
+unsigned long long miko_gc_slab_share_max_x1000(void);
+unsigned long long miko_gc_slab_share_run_x1000(void);
+unsigned long long miko_gc_slab_share_total_bytes(void);
+unsigned long long miko_gc_slab_share_slab_bytes(void);
+
 /* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and
  * terminate the process with exit status 1.
  *
