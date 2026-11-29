@@ -79,19 +79,17 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 换句话说：`core.math` 的 16 个函数现在在 interp 上有值断言，**在 cpp / self 上仍然只有"能编译"或没有**。这不是小事 —— 矩阵把它们标成三引擎 ✓，而只有一列经得起"值对不对"的追问。
 
-**当前按引擎的实际证据状况**（这张表是本节唯一要传达的东西）：
-
-| 引擎 | 值断言覆盖 | 说明 |
-|---|---|---|
-| `interp` | **50 / 57** | `tests/diff`（三引擎值断言）+ `tests/stdlib` interp 列 + `examples-gate --run` |
-| `cpp-llvm` | 少得多 | 只有 `tests/diff` 里声明了 cpp 的那些用例；`examples-gate` 在 cpp 上只编译，`tests/stdlib` 的 cpp 列也只编译 |
-| `self-llvm` | 最少 | `vec` 一系整体不可用；其余靠 `tests/diff` 里声明 self 的少数用例 |
-
 **为什么把这块放进"唯一声明处"**：一个被看见的空白会有人去填，一个没被看见的空白会被当成已完成。
 补法是继续把能力移进 `tests/diff` 的值断言（那里的用例三引擎都跑），而不是给 `examples-gate` 加引擎 ——
 后者会变成第二套"值断言机制"，两套就会漂。
 
 **数字是某一刻的读数**，改过 `tests/`、`stdlib/` 或 `examples/` 后必须重跑；统计方法见 `docs/T11_PLAN.md` §10。
+
+> **一条被依赖、但尚未进规格的语言语义**：`string` 的比较按字节、**无符号**、字典序进行
+> （实测 `"\x80" < "\xE4"` 为真；若按有符号比，`0xE4` = −28，结果会反过来）。
+> T20 的 `reverse` / `is_valid_utf8` / `utf8_char_count` 全靠这条语义写出纯 Miko 实现，
+> 而**该语义的权威声明待 T28**（应进 `docs/TYPE_RULES.md`，不是本文件）。
+> 本文件记录它，是因为这里的标准库依赖它；**在 T28 落地前，请把上面这句当作实测事实而不是规格。**
 
 `to_string_char` 越界那一行**曾经**是一条待修的不一致：解释器抛 `to_string_char code out of range`，两个编译后端按 `(char)value` 静默截断。T4b 已把它对齐 —— 三引擎现在都由 `miko_to_string_char` 报同一条错误（`runtime/miko_runtime.c` 里该函数与 `src/runtime/Interpreter.cpp` 的同一守卫），并由 `tests/diff/36_to_string_char_range`、`37_to_string_char_negative` 守护。理由是字节域 `0..255` 之外没有"近似正确"的答案，静默截断会让越界错误变成一个看起来合法的字符。
 
