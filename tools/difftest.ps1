@@ -579,6 +579,24 @@ $failureNotes = New-Object System.Collections.Generic.List[string]
 $staleNotes = New-Object System.Collections.Generic.List[string]
 $backends = @('interp', 'cpp', 'self')
 
+# Engine identifiers are written in one vocabulary wherever a human reads them -
+# interp, cpp-llvm, self-llvm - and that vocabulary is shared with tests/stdlib and
+# docs/STDLIB_API.md. Internally the harness uses short keys, so the mapping lives here.
+#
+# Tolerant on input, canonical on output: `cpp` and `self` are accepted as aliases
+# because this file used them first, but anything the harness *prints* uses the
+# canonical name. Two harnesses spelling the same engine differently is exactly the
+# drift that later reads as a disagreement about engines rather than about spelling.
+$backendFromDeclared = @{
+    'interp'    = 'interp'
+    'cpp-llvm'  = 'cpp'
+    'cpp'       = 'cpp'
+    'self-llvm' = 'self'
+    'self'      = 'self'
+}
+$canonicalBackend = @{ 'interp' = 'interp'; 'cpp' = 'cpp-llvm'; 'self' = 'self-llvm' }
+$canonicalBackendList = 'interp, cpp-llvm, self-llvm'
+
 # Per-backend environment circuit breaker. If a backend cannot run, it cannot run for
 # any case, and 45 identical ENV_UNREADY cells would bury that in noise.
 $backendEnv = @{}
@@ -636,9 +654,20 @@ foreach ($case in $cases) {
                 $metaValue = $Matches[2].Trim()
                 switch ($metaKey) {
                     'backends' {
-                        $declaredBackends = @($metaValue.Split(',') |
+                        $rawDeclared = @($metaValue.Split(',') |
                                 ForEach-Object { $_.Trim() } |
                                 Where-Object { $_ })
+                        $mapped = New-Object System.Collections.Generic.List[string]
+                        foreach ($token in $rawDeclared) {
+                            $lookup = $token.ToLowerInvariant()
+                            if (-not $backendFromDeclared.ContainsKey($lookup)) {
+                                Write-Host ("difftest: FAILED {0} declares backends={1}; '{2}' is not an engine. Use {3}." -f `
+                                        $name, $metaValue, $token, $canonicalBackendList) -ForegroundColor Red
+                                exit 1
+                            }
+                            $mapped.Add($backendFromDeclared[$lookup])
+                        }
+                        $declaredBackends = @($mapped | Select-Object -Unique)
                     }
                     default {
                         # A misspelt key would otherwise be silently absorbed and the
@@ -656,13 +685,6 @@ foreach ($case in $cases) {
         $expected = Normalize (($body -join "`n"))
     }
     if (-not $declaredBackends -or $declaredBackends.Count -eq 0) { $declaredBackends = $backends }
-    foreach ($declared in $declaredBackends) {
-        if ($declared -notin $backends) {
-            Write-Host ("difftest: FAILED {0} declares backends={1}; known engines are {2}" -f `
-                    $name, ($declaredBackends -join ','), ($backends -join ',')) -ForegroundColor Red
-            exit 1
-        }
-    }
     if ($declaredBackends.Count -ne $backends.Count) { $script:declaredSubsets = $true }
 
     $verdicts = [ordered]@{}
@@ -757,7 +779,7 @@ foreach ($case in $cases) {
         foreach ($drift in $kindDrift) { $failureNotes.Add(("{0} [{1}]" -f $name, $drift)) }
         foreach ($backend in $unexpectedPass) {
             $failureNotes.Add(("{0} [{1}] UNEXPECTED-PASS: the case declares backends={2}, so it makes no claim about {1}, but {1} satisfies it - the capability boundary has moved and the declaration is out of date" -f `
-                        $name, $backend, ($declaredBackends -join ',')))
+                        $name, $canonicalBackend[$backend], (($declaredBackends | ForEach-Object { $canonicalBackend[$_] }) -join ',')))
         }
     } elseif ($knownFailures.Count -gt 0) {
         $status = 'known'
@@ -799,6 +821,7 @@ $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
 
 if ($script:declaredSubsets) {
     Write-Host 'difftest: n/a = the case declares [backends=...] and makes no claim about that engine; it is not a skip and not a pass. An engine that satisfies a case it is omitted from raises UNEXPECTED-PASS.' -ForegroundColor DarkGray
+    Write-Host ("difftest: engine names are {0} (cpp and self are accepted as aliases in a declaration)" -f $canonicalBackendList) -ForegroundColor DarkGray
 }
 
 $passCount = @($rows | Where-Object { $_.Status -eq 'pass' }).Count

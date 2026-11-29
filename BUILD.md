@@ -710,8 +710,10 @@ error: vec<T> is not available in the self-hosted backend (P0-STD-003, a documen
 `.expected` 文件顶部可以放一行元数据，格式与 `tests/stdlib/*.expected` 一致：
 
 ```text
-[backends=interp,cpp]
+[backends=interp,cpp-llvm]
 ```
+
+三个引擎的规范名是 **`interp`、`cpp-llvm`、`self-llvm`**，与 `docs/STDLIB_API.md` 的引擎表、`tests/stdlib/*.expected` 的写法完全一致。`cpp` 和 `self` 仍被接受为别名（早期写法），但 harness **打印时一律用规范名** —— 容错在解析层，规范在输出层。两个 harness 对同一个引擎用两套拼写，迟早会被读成"对引擎的判断不同"，而其实只是拼写不同。
 
 不写就是三个引擎都断言。写了子集，就是**对被省略的引擎不做任何断言**——那里的格子在报告里显示 `n/a`，既不计失败也不计 known。
 
