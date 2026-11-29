@@ -38,22 +38,31 @@
     # and if the self-hosted backend ever does satisfy that case the harness raises
     # UNEXPECTED-PASS and fails, so the declaration cannot outlive its reason either.
 
-    # 56_struct_copy_size was removed from this ledger on the claim that T37 was fixed, and it is
-    # back because that claim has never been measured by this gate. The fix is real - it is in
-    # src/codegen/NativeCompiler.cpp - but the compiler difftest runs is a binary dated 06:02:18
-    # while the fix is dated 06:48:10, so the case cannot do anything except fail until that tree
-    # is rebuilt. A comment saying "fixed" is not the mechanism that keeps a red cell out of the
-    # count; the ledger is. Restored in its original form at the lead's direction: Kind stays DIFF,
-    # and the fix status goes in Note where a reader can see what it rests on. Delete this entry
-    # again only when a rebuilt binary produces the green, and record that binary's sha256 and
-    # timestamp in the commit that deletes it.
-    '56_struct_copy_size' = @{
-        Backend = 'cpp'
-        Kind    = 'DIFF'
-        Owner   = 'miko-runtime'
-        Task    = 'T37'
-        Note    = 'cpp-llvm copies a returned struct with a byte count summed from declared field widths rather than from the type size, so { bool, i64 } is 16 bytes and only 12 are copied: the i64 keeps an uninitialised upper half, 4294967298 arrives as 2, and -5 arrived as 4294967291. Root cause per miko-runtime: the module carried a target triple and no data layout, so every layout query went through an empty layout in which i64 is four-byte aligned - which is also why the IR carried store i64 ..., align 4, making the copy length and the alignment one defect reported twice. Interp and self-llvm both return the right values, which localises it to the C++ backend; self-llvm does not go through NativeCompiler.cpp, so a green there was never evidence about this code path. Cross-platform risk: { bool, string } has the same shape and passes only because Windows heap addresses fit in 32 bits, and would hand back a bad pointer on a 64-bit Linux host. stdlib/core/collections.miko declares value before found to avoid the layout, which is why tests/diff/56 builds the struct itself instead of asserting through those types. TREAT AS FIX CANDIDATE ONLY: the fix source is dated 06:48:10 and the binary under test is dated 06:02:18, 46 minutes older, so this gate has not measured the fix once. If 56 turns green after a rebuild, delete this entry and record the new binary sha256; if it is still red after a rebuild, this stays as a live defect.'
-    }
+    # 56_struct_copy_size is gone, and this time a measurement removed it. The authorization is
+    # the binary, not an opinion that the code looks fixed:
+    #
+    #   binary   build-vs-llvm/Release/miko.exe
+    #   sha256   e75b4e9e52c01d5da0e3263ec518d75c9ac578af5043a4e482707fae99f3c959
+    #   bytes    36385792   mtime 2026-11-30 07:08:20
+    #   build    HEAD = BUILDINFO = --version = 0e24134cfc75
+    #   reading  56 ok ok ok pass, cpp included
+    #   signal   STALE-LEDGER printed "ledgered as known DIFF on cpp but it now passes"
+    #
+    # The previous removal was on a claim: the fix was in the source but the binary this gate runs
+    # was 46 minutes older, so nothing had measured it and the case had to stay red. That is the
+    # distinction worth keeping: an entry leaves this ledger when a current binary says the case
+    # passes, and not when someone reads the diff and concludes it should. The instrument said so
+    # this time, which is the whole difference.
+    #
+    # T37's fix, for the record: the module carried a target triple and no data layout, so layout
+    # queries went through an empty layout where i64 is four-byte aligned; a { bool, i64 } struct
+    # is 16 bytes and was copied with 12, and the same empty layout is why the IR said
+    # "store i64 ..., align 4". One defect reported twice. The layout now comes from the target's
+    # TargetMachine.
+    #
+    # Cross-platform note kept because it outlives the fix that hid it: { bool, string } was the
+    # same shape and passed only because Windows heap addresses fit in 32 bits. That did not prove
+    # anything about 64-bit Linux, and it never would have.
 
     # 53_reverse_utf8_chars was here and has been FIXED, not moved elsewhere. It was the first
     # entry in this ledger to carry more than one backend, and it is worth keeping the record of
