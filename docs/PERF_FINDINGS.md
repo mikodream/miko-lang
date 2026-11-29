@@ -228,3 +228,42 @@ CMake 不设 `vcvars64`。那个测试一直是红的 —— 它注册了，我�
 - ✅ `tools/run-in-vs-env.ps1` 纳入版本控制（原先只存在于某人机器的 `out/`，且被 `.gitignore` 忽略 —— **一个只在某台机器上存在的环境准备，等于一个不可复现的测量**），POSIX 退化为"直接执行"而非"跳过"，环境准备失败时 `exit 78` 响亮失败；
 - ✅ `miko_bench_t1` 经该包装器注册后 **ctest 通过**（本机实测 Passed 3.28 sec）；
 - ⬜ 仍未做：**三次花跑 + 中位**，且 `bench-ledger.json` 需出现 `pause-wall` 条目。
+
+---
+
+## F7. `ARENA_LINUX_UNMEASURED` —— C 的 arena 形态**只在 Windows 上测过**
+
+- **kind**: 缺口（**跨平台未测**）
+- **owner**: runtime
+- **登记任务的清除条件**: 在 Linux 上重测三项 —— `mmap` + `mprotect` 惰性提交的保留/提交代价、区内直接索引的 ns/块、以及 `slab_share` 在 Linux 负载上的值
+
+### 事实
+
+`docs/T12A_C_PLAN.md` 的 arena 形态（保留一段连续虚拟区间、按页惰性提交、用 `(addr - base) >> 4` 直接索引）
+在 Windows 上测了三个量，全部支持可行：
+
+```
+VirtualAlloc(1 GB, MEM_RESERVE) ⇒ 3–6 µs
+MEM_COMMIT 64 MB（1024 × 64 KB）⇒ 533–752 µs，520–735 ns/页
+区内直接索引                     ⇒ 0.355–0.382 ns/块
+```
+
+**但本机只有 Windows。** Linux 的 `mmap(PROT_NONE)` + `mprotect` 惰性提交在以下方面**没有读数**：
+
+- 保留大区间的代价与是否受 `vm.overcommit_memory` 影响；
+- 提交（首次触页）的代价是否与 Windows 同量级；
+- 页大小假设：x86-64 Linux 默认 4 KB 页、透明大页可能给出 2 MB —— **而方案的索引算式用的是 64 KB 页**，
+  这个输入在 Linux 上要么显式 `madvise` 固定，要么整条算式重算。
+
+> **一个只在 Windows 上测过的分配器设计，不能作为跨平台方案汇报。**
+> 优先级表里"多平台适配"排第二，所以这不是"以后再说"，是一个已登记的缺口。
+
+**当前不阻塞**：C 的实现顺序（先做"按页号索引的小结构"、不动 arena）**不依赖这项**。
+只有在决定要不要走到 arena 连续化那一步时，这项才成为前置。
+
+### 与已有同族的关系
+
+- F6 是"绿的不是那件事"（`BENCH_TIMING_UNVERIFIED`）；
+- F7 是"测的不是那个平台"。**同一个形态换了一根轴**：判据的适用范围小于它被引用的范围。
+- 本席位本轮还有第三例同族：`gc_churn` 的 `slab_share=1.0000` 是**和气负载**的读数，
+  引用时必须与"真实程序未知"并列 —— 那条记在 `docs/T12A_C_PLAN.md` §2。
