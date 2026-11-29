@@ -224,6 +224,17 @@ size_t miko_gc_slab_chunk_of(int cls);
 unsigned long long miko_gc_slab_poisoned_count(void);
 unsigned long long miko_gc_slab_pending_count(void);
 
+/* How many blocks came off a free list versus were carved from a slab page. Their ratio is the
+ * structural gate for this allocator: it says whether the mechanism is still there, and it does not
+ * move with machine load the way a timing does.
+ *
+ * The reason a timing cannot do this job any more: after the free lists, pause/wall measures about
+ * 0.364 against 0.429 for the allocator it replaced, and 15% run-to-run jitter spans both numbers.
+ * A threshold that cannot separate the two states is not a threshold. This ratio separates them
+ * completely - it is 0 when every allocation goes to malloc. */
+unsigned long long miko_gc_slab_reuse_count(void);
+unsigned long long miko_gc_slab_fresh_count(void);
+
 /* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and
  * terminate the process with exit status 1.
  *

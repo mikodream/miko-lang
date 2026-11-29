@@ -36,10 +36,36 @@ static void check(int ok, const char* what) {
     }
 }
 
+/* A plausible-looking block, checked before every dereference.
+ *
+ * This exists because two of the five injected splice faults crashed here instead of failing an
+ * assertion. The reason is the fault itself: leaving the old block linked means miko_slab_release
+ * then threads the free list through that block's next/prev, so walking the collector's list steps
+ * into a chain of released chunks and dereferences garbage. The corruption was real and the crash
+ * was the correct outcome, but a crash is weaker evidence than a failed assertion - it does not say
+ * which property broke - so the walk now refuses to follow a pointer that cannot be a block and
+ * reports that refusal as a failure.
+ *
+ * The check is deliberately loose: alignment, and a byte count that could belong to a live block.
+ * It has to reject 0xDBDBDBDB... without rejecting anything legitimate. */
+static int plausible_block(const MikoGcBlock* block) {
+    if (block == NULL) { return 0; }
+    if (((size_t)block & 7u) != 0) { return 0; }
+    if (block->bytes < sizeof(MikoGcBlock)) { return 0; }
+    if (block->bytes > (size_t)1 << 30) { return 0; }
+    if (block->cls < -1 || block->cls >= miko_gc_slab_class_count()) { return 0; }
+    return 1;
+}
+
+/* -1 means the list walked into something that is not a block, which is itself a failure. */
 static int list_length(void) {
     int count = 0;
     MikoGcBlock* each = miko_gc_head.next;
-    while (each != &miko_gc_head && count < 1000000) { count++; each = each->next; }
+    while (each != &miko_gc_head && count < 1000000) {
+        if (!plausible_block(each)) { return -1; }
+        count++;
+        each = each->next;
+    }
     return count;
 }
 
@@ -48,6 +74,7 @@ static int list_links_consistent(void) {
     MikoGcBlock* previous = &miko_gc_head;
     int steps = 0;
     while (each != &miko_gc_head && steps < 1000000) {
+        if (!plausible_block(each)) { return 0; }
         if (each->prev != previous) { return 0; }
         previous = each;
         each = each->next;
@@ -65,6 +92,12 @@ __attribute__((noinline)) static char* make_string(size_t n, char seed) {
 }
 
 int main(void) {
+    /* Unbuffered, because a broken list makes this test crash rather than fail and a block-buffered
+     * stdout loses everything written before the fault. Without this, injecting a splice bug reported
+     * "0 failures" and an access violation - the assertions had fired, but their output died with the
+     * process. A test that can crash has to flush as it goes, or its failures are indistinguishable
+     * from silence. */
+    setvbuf(stdout, NULL, _IONBF, 0);
     miko_set_args(0, NULL);
 
     /* Small enough to land in the 16-byte band, then grown past 1KB so it moves to the 64-byte band:
@@ -76,8 +109,10 @@ int main(void) {
     check(text != NULL, "the first allocation must succeed");
     if (text == NULL) { return 1; }
 
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: about to grow 16 -> 600\n");
     MikoGcBlock* old_block = (MikoGcBlock*)(text - MIKO_HEADER_SIZE - sizeof(MikoGcBlock));
     const int old_class = old_block->cls;
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: before grow, counting list\n");
     const int blocks_before = list_length();
     check(blocks_before == 1, "there must be exactly one block before the grow");
 
@@ -85,7 +120,9 @@ int main(void) {
     memcpy(saved, text, first);
     saved[first] = 0;
 
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: calling resize(600)\n");
     char* after = miko_str_resize(text, 600);
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: resize returned\n");
     check(after != NULL, "the grow must succeed");
     MikoGcBlock* new_block = (MikoGcBlock*)(after - MIKO_HEADER_SIZE - sizeof(MikoGcBlock));
     /* Read the class now, not at the end: the second grow below moves this block again, and after
@@ -112,9 +149,15 @@ int main(void) {
 
     /* 2: one block, not two. An append-to-head bug would leave the old block linked and this would
      * read 2. */
-    check(list_length() == blocks_before, "the move must replace the block, not add one");
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: counting list after the move\n");
+    {
+        const int after_move = list_length();
+        check(after_move == blocks_before,
+              "the move must replace the block, not add one, and the list must still be walkable");
+    }
 
     /* 3: both directions consistent. */
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: checking links after the move\n");
     check(list_links_consistent(), "the collector list must stay consistent after the splice");
 
     /* The class changed, which is the whole reason the block had to move rather than grow in place. */
@@ -127,6 +170,7 @@ int main(void) {
           "the replaced chunk must be pending until the next collection, not already reusable");
 
     /* 5: and it was poisoned, so a stale pointer reads 0xDB instead of the old text. */
+    if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: inspecting the replaced chunk\n");
     {
         const size_t old_chunk = miko_gc_slab_chunk_of(old_class);
         const unsigned char* raw = (const unsigned char*)old_block;
@@ -144,7 +188,9 @@ int main(void) {
      * when the block moves between the two different granule sizes. */
     {
         const int before = list_length();
+        if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: second grow 600 -> 9000\n");
         char* bigger = miko_str_resize(after, 9000);
+        if (getenv("GC_RESIZE_TRACE") != NULL) printf("phase: second resize returned\n");
         check(bigger != NULL, "the second grow must succeed");
         check(list_length() == before, "the second move must also replace rather than add");
         check(list_links_consistent(), "the list must stay consistent after the second splice");

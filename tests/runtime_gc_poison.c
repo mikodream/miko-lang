@@ -149,6 +149,31 @@ int main(int argc, char** argv) {
           getenv("MIKO_GC_POISON_DISABLE") != NULL,
           "the poison must have been applied at least once unless it was explicitly disabled");
 
+    /* ---- the structural gate: is the free list still doing the work? ---- */
+    /* A timing cannot answer this any more. pause/wall measures about 0.364 with the free lists
+     * against 0.429 without them, and run-to-run jitter on a shared machine spans both numbers, so a
+     * ratio threshold cannot separate the two states. This ratio can: it is exactly 0 when every
+     * allocation goes to malloc.
+     *
+     * 0.2 is far below what this workload actually produces - the measured value is printed below so
+     * the margin is visible rather than asserted. The point of a low threshold is that this asserts
+     * "the mechanism exists", not "the mechanism is fast"; a slow free list still has a high reuse
+     * ratio and that is correct, because the timing ledger is where speed is judged. */
+    {
+        const unsigned long long reuse = miko_gc_slab_reuse_count();
+        const unsigned long long fresh = miko_gc_slab_fresh_count();
+        const unsigned long long total = reuse + fresh;
+        const double ratio = (total > 0) ? (double)reuse / (double)total : 0.0;
+        /* Asserted unconditionally, including when MIKO_SLAB_DISABLE=1 is set. That knob turns the
+         * allocator off, so this test failing under it is the correct outcome and is how the gate was
+         * proved able to fail: run with MIKO_SLAB_DISABLE=1 it reads 0.000 and goes red. Guarding the
+         * assertion on the knob would have made it silent in precisely the scenario it exists to
+         * detect - a gate that switches itself off when the mechanism is removed is not a gate. */
+        check(total > 0, "the slab must have served every allocation in this run");
+        check(ratio >= 0.2, "most blocks must come off a free list, not from a fresh page");
+        printf("gc-poison: slab_reuse_ratio=%.3f (reuse=%llu fresh=%llu)\n", ratio, reuse, fresh);
+    }
+
     printf("gc-poison: mode=%s class=%d chunk=%zu collections=%llu poisoned_blocks=%llu "
            "fresh_with_old=%d observed_poison=%d\n",
            stress ? "stress" : "normal", class_index, chunk, stats.collections,

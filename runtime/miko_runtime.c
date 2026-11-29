@@ -401,6 +401,14 @@ unsigned long long miko_gc_slab_pending_count(void) {
     return miko_slab_pending_count;
 }
 
+unsigned long long miko_gc_slab_reuse_count(void) {
+    return miko_slab_reuse;
+}
+
+unsigned long long miko_gc_slab_fresh_count(void) {
+    return miko_slab_fresh;
+}
+
 size_t miko_gc_slab_chunk_of(int cls) {
     if (cls < 0) { return 0; }
     if (cls < MIKO_SLAB_C1) { return (size_t)(cls + 1) * MIKO_SLAB_G1; }
