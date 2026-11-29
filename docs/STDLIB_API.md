@@ -203,3 +203,7 @@ output equality across all three engines is difftest's job, not this harness's.
 5. **引用其他席位在飞的工作产物时，必须加"（X 落地后复核）"这类限定**，并在 X 落地后回来核。
    否则我们会积累一批"引用了中间态"的结论，而中间态从来没被任何人验收过。
    （本文件自己踩过：`examples-gate` 的边界在 T21 编辑期间就被改写了一次。）
+6. **引用其他席位的产物时，先 `Test-Path`，再引用。** 与第 5 条配套：第 5 条治"**还没落地**"，
+   本条治"**落地成了别的名字**"。
+   （实测例：被交代的路径是 `tools/run-in-vs-env.cmd`，实际落地的是 `tools/run-in-vs-env.ps1` ——
+   一个后缀之差，写出来的引用就指向不存在的东西。**先 `Test-Path` 再写，成本一次调用。**）
