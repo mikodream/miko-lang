@@ -84,9 +84,38 @@ if (-not (Test-Path -LiteralPath $envLib)) {
     Write-Host '  this is a checkout problem, not an environment fact'
     exit 1
 }
+# miko-outcome.ps1 before miko-env.ps1: the environment helper's control probe classifies failures
+# through Get-MikoEnvFailureKind, so it must already be defined. Sourcing only miko-env.ps1 worked
+# until the probe stopped being skipped, and then failed with a missing-command error that looked
+# like a broken wrapper rather than a missing dependency.
+$outcomeLib = Join-Path $PSScriptRoot 'lib/miko-outcome.ps1'
+if (Test-Path -LiteralPath $outcomeLib) { . $outcomeLib }
 . $envLib
 
-$envState = Get-MikoEnv -RepoRoot $rootPath -Mode $Mode -Vcvars $Vcvars -SkipControl
+# No -SkipControl. That switch exists for callers that are about to *create* the compiler, where
+# demanding a working compiler would deadlock the recovery with its own diagnosis. A runner that is
+# about to *use* the compiler is the opposite case: the control probe - compiling one trivial
+# program through the real lineage and watching it succeed - is the only thing that distinguishes
+# "the environment was prepared" from "the environment was reported as prepared". Skipping it here
+# made this wrapper unable to notice a stripped environment, which the -Mode off test caught.
+#
+# The probe needs a miko compiler to drive, so it is taken from the target's own arguments when the
+# caller supplied one. That is why the wrapper reads -SelfCompiler (or -Compiler) out of the
+# arguments it is passing through: the harness below already names the compiler it wants to test,
+# and using the same one for the control keeps the control about the same lineage as the work.
+$probeCompiler = ''
+for ($i = 0; $i -lt $Rest.Count - 1; $i++) {
+    if ($Rest[$i] -in @('-SelfCompiler', '-Compiler')) { $probeCompiler = $Rest[$i + 1] }
+}
+if (-not $probeCompiler) {
+    $defaultSelf = Join-Path $rootPath ('dist/' + $(if ($env:OS -eq 'Windows_NT') { 'miko.exe' } else { 'miko' }))
+    if (Test-Path -LiteralPath $defaultSelf) { $probeCompiler = $defaultSelf }
+}
+
+$envArgs = @{ RepoRoot = $rootPath; Mode = $Mode }
+if ($Vcvars) { $envArgs['Vcvars'] = $Vcvars }
+if ($probeCompiler) { $envArgs['SelfCompiler'] = $probeCompiler }
+$envState = Get-MikoEnv @envArgs
 
 if ($envState.Mode -ne 'Ready') {
     Write-Host 'run-in-vs-env: ENV_UNREADY: the C toolchain environment could not be prepared.'
@@ -103,6 +132,11 @@ if ($envState.Mode -ne 'Ready') {
 }
 
 $targetArgs = @('-NoProfile', '-File', $targetPath) + $Rest
+
+# -RepoRoot was consumed by this wrapper, so the target never saw it. Forward it explicitly, unless
+# the caller already passed one through: a harness that silently gets the default repo root when its
+# caller named a different one would read the wrong tree and report a confident answer about it.
+if ($Rest -notcontains '-RepoRoot') { $targetArgs += @('-RepoRoot', $rootPath) }
 
 # The environment is applied to this process so the child inherits it. Applying it here rather than
 # building a `cmd /c` command string keeps argument boundaries intact: an argument with a space in

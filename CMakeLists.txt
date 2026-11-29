@@ -1385,10 +1385,16 @@ endif()
 # arrives at ctest as a failure carrying the reason and the fix, instead of as a skip that
 # returns 0. That third code is why the two compilers are named explicitly rather than
 # auto-discovered, and the distinction survives the wrapper: the harness still says 78.
+# Through run-in-vs-env.ps1 because the self column now validates its IR, which means this harness
+# invokes clang, which means it needs a C toolchain that can find its headers. Without the wrapper
+# every case reports environment-unready - and environment-unready is counted separately from a
+# pass precisely so that "this column did not run today" cannot be read as "this column is fine
+# today". Both of those print something reassuring, which is why they must not be confused.
 add_test(NAME miko_stdlib_diff
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
-        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/stdlib-diff.ps1
-        -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/run-in-vs-env.ps1
+        -Next "build the self-hosted compiler and provide a C toolchain: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot . (and install the VS C++ tools or set MIKO_CC)"
+        -Target ${CMAKE_CURRENT_SOURCE_DIR}/tools/stdlib-diff.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
         -CppCompiler $<TARGET_FILE:miko>
         -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
@@ -1634,6 +1640,28 @@ add_test(NAME miko_stdlib_diff_reports_failopen
         -CppCompiler $<TARGET_FILE:miko>
 )
 set_tests_properties(miko_stdlib_diff_reports_failopen PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)
+
+# A gate that can only be observed passing has not been shown to be able to fail. The environment
+# check is the hard case, because a machine with Visual Studio installed is always ready - so
+# Get-MikoEnv has -Mode off, which strips the SDK/CRT variables and makes "no environment"
+# reproducible on purpose.
+#
+# This asserts three things, and the third is the one worth the test: the mode produces an Unready
+# state, every problem carries a fix, and the wrapper refuses to run the target at all. A wrapper
+# that printed the right words and then ran anyway would pass everything else.
+#
+# It caught a real defect on its first run: run-in-vs-env.ps1 was calling Get-MikoEnv with
+# -SkipControl, skipping the only probe that can tell "the environment was prepared" from "the
+# environment was reported as prepared", so it could not notice a stripped environment.
+add_test(NAME miko_env_off_mode_goes_unready
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/env-off-mode-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_env_off_mode_goes_unready PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     TIMEOUT 900
     LABELS harness-selftest

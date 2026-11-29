@@ -93,7 +93,76 @@ green in this project.
 
 ---
 
-## 5. Consequence for `miko_bench_t1`
+## 5. `-Mode off` makes "no environment" reproducible, and is itself tested
+
+A gate that can only be observed passing has not been shown to be able to fail. The environment
+check is the hard case, because a machine with Visual Studio installed is always ready. `-Mode off`
+strips the SDK/CRT variables so the unready state is *reachable on purpose*.
+
+`tools/env-off-mode-test.ps1` asserts three things:
+
+1. `-Mode off` produces an Unready state;
+2. every reported problem carries a `Fix`;
+3. **the wrapper refuses to run the target at all** — proven with a target that would leave a marker
+   file, so "did it run?" is answered by the filesystem rather than by reading the wrapper's intent.
+
+The third is the one worth the test. A wrapper that printed the right words and then ran anyway
+would pass every other assertion.
+
+**It caught two real defects on its first run.**
+
+First, my own test was wrong: it passed `-SkipControl` and then asserted the mode had no effect.
+The control probe *is* the detector — with the SDK variables stripped, clang cannot compile the
+probe, and that failure is the evidence. Skipping the detector and concluding there is nothing to
+detect is the exact shape this suite exists to catch.
+
+Second, and not my test: `tools/run-in-vs-env.ps1` was calling `Get-MikoEnv` with `-SkipControl`.
+That switch exists for callers that are about to *create* the compiler, where demanding a working
+compiler would deadlock the recovery with its own diagnosis. A runner that is about to *use* the
+compiler is the opposite case. With `-SkipControl` the wrapper could not distinguish "the
+environment was prepared" from "the environment was reported as prepared", so it would have run
+harnesses under a broken environment and reported their failures as harness defects.
+
+---
+
+## 6. Why the `stdlib-diff` column test uses a stub compiler
+
+`tools/stdlib-diff-ir-invalid-test.ps1` proves the self column reports "exit 0 but the IR is
+invalid" as its own status. It does **not** use the real self compiler, and that is deliberate —
+do not make it "more realistic" later.
+
+The first version used the real compiler with a program calling an undefined function. It did not
+reproduce: the compiler rejected that shape outright (exit != 0), so the column reported an ordinary
+FAIL and the test proved nothing about fail-open. Depending on which program shapes the compiler
+happens to accept makes the test measure **the compiler's current moods**, not **the column's
+logic**.
+
+The stub does one thing: exit 0 and write IR clang will reject. That reduces the fail-open signature
+to its essentials, and it cannot be flattered by the real compiler behaving better than it does
+today. The object under test shrinks from "compiler + column" to "column" — the same reason a
+control group moves one variable at a time.
+
+The same reasoning applies to the summary: `ir-invalid` and `ir-unvalidated` are separate counts
+because they are separate facts, and both appear in **every** summary including when zero. A count
+that only appears when non-zero disappears once it reaches zero, and then nobody remembers the
+category exists.
+
+---
+
+## 7. Metadata must have a consumer
+
+`ir=unvalidated` was written in `tests/stdlib/prune_failopen.expected` and read by nothing. The case
+said its IR was not validated, the gate never looked, and the declaration was decoration. It is now
+parsed, and an unknown value throws instead of silently taking a default.
+
+That is one key out of several. `backends=`, `symbols=`, `absent=`, `ir=`, `capability=` — each has
+to be able to answer "who reads this, and what does the harness do differently because of it".
+Tracked as **T30**: a declared-but-unread key must be detectable by machine, by diffing the keys
+present in `.expected` files against the keys the harness actually reads.
+
+---
+
+## 8. Consequence for `miko_bench_t1`
 
 Before this existed, `miko_bench_t1` was **registered and red**: ctest does not call `vcvars64`, so
 the native build failed with `stdio.h` not found. It now goes through `run-in-vs-env.ps1` and
