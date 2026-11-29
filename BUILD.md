@@ -937,3 +937,32 @@ difftest: FAILED vec_index_error [interp] UNEXPECTED-PASS: the case declares bac
 2. **后端与解释器输出必须逐字节相同。** `cmake/DriverBuildsCompiler.cmake` 就是这么做的：编出来的编译器跑出的输出，和解释器的输出做字符串比较。
 3. **改完必须重跑自举不动点。** 后端源码一变，IR 就变，三代字节相同这个断言必须重新成立。
 
+
+## 14. 示例即测试：`examples-gate`
+
+`examples/` 与 `packages/` 里的每一段代码都会被**执行**，或者**写明为什么不能执行**。
+
+```powershell
+pwsh -NoProfile -File tools/examples-gate.ps1 -Compiler build-vs-llvm/Release/miko.exe
+```
+
+三种标记，四选一，**没有标记 = 失败**：
+
+| 标记 | 含义 |
+|---|---|
+| `<name>.expected` | 跑，逐字节比对 stdout |
+| `<name>.pattern` | 跑，断言输出匹配正则 |
+| `<name>.compileonly` | 不跑，首行必须 `reason: <为什么>`，断言能编译 |
+| `<name>.stdin` | 可选，给程序喂脚本化输入 |
+
+**为什么要这样**：在这道门存在之前，`examples/*.miko` 不在任何清单里 —— `difftest` 只收 `tests/diff` 和 `examples/*_error.miko`（反例）。于是读者被指去看的"文档代码"，地位和散文一样：存在、看似合理、从未验证。开张首跑就抓到一个从来没编译过的示例（`enum_stage1.miko` 把 `i64` 参数拿去和枚举比较）。
+
+**几条非显然的约束**（`%TEMP%` 不可写、红证第一条必须是绿的基线、`.compileonly` 只准用于结构上不能运行的库模块）写在 `docs/EXAMPLES_GATE.md`，改这个门之前先读那一份。
+
+### 待办：教程代码块还没被管住
+
+`TUTORIAL.md` 里的代码块和 `examples/` 的对应关系**目前靠人手**。标准库席位这一轮是"先跑、再写"——人是可靠的，但**人手不是机制**。
+
+要做的事：在教程里加标记 `<!-- example: examples/strings_builtins.miko -->`，再写一个检查断言每个标记指向的文件**存在**且**有 `.expected`**。
+
+在那之前，教程里的代码和当初那 32 个示例处境相同：存在、看似合理、只有一个想到去运行它的人才被执行过。
