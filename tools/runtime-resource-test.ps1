@@ -28,6 +28,18 @@ $tests = @(
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_degrade.c') }
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_degrade.c'); Env = @{ MIKO_GC_SET_FAIL_AFTER = '1' } }
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_degrade.c'); Env = @{ MIKO_GC_NO_REGISTER = '1' } }
+    # The collector's pause is three costs, not one, and they are reduced by three unrelated
+    # changes. This test asserts the three shares have the shape the phases predict, and that
+    # the shape differs between the two modes the collector has - if the two runs came out the
+    # same, the timers would be measuring one thing three times. It also bounds the work that
+    # falls outside all three phases, which is how a boundary in the wrong place gets caught.
+    #
+    # Both modes are listed because the shapes are near-mirror images and neither alone proves
+    # the timers are on different work: normal mode is dominated by building the lookup, stress
+    # mode by the stack scan. The expected shares were measured, not predicted; the guess made
+    # before running had them the other way round.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c') }
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c'); Env = @{ MIKO_GC_STRESS = '1' } }
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }

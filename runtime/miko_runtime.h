@@ -101,7 +101,25 @@ long long miko_gc_freed_count(void);
  *
  * The snapshot is read without stopping the world. In a single-threaded program the
  * identity above holds exactly; if another thread allocates during the read the fields may
- * describe very slightly different moments. miko's own tests read them single-threaded. */
+ * describe very slightly different moments. miko's own tests read them single-threaded.
+ *
+ * setbuild_us / mark_us / sweep_us split pause_total_us across the three phases that do the
+ * work, because they are reduced by three unrelated changes and a single number cannot say
+ * which one to make. setbuild_us is the per-cycle walk of every block to build the lookup
+ * tables the conservative scan needs; mark_us is finding the stack span and looking every
+ * machine word on it up; sweep_us is walking the block list again to keep or free each block.
+ * Reducing them means, respectively: replace the lookup with address arithmetic, change what
+ * is scanned, and stop freeing block by block.
+ *
+ * The three do not add up to pause_total_us, and the difference is not an error: it is the
+ * work between the phases - sampling the peak, updating the counters and the next threshold,
+ * resuming the threads - plus the clock reads themselves. Subtract for that number rather
+ * than assuming it is zero; a large difference means a phase boundary is in the wrong place.
+ *
+ * Each phase also records its own maximum, because an average hides the pause a user actually
+ * feels. Aggregates say what the shape of the cost is; the maxima say whether any single
+ * collection was long. In a stress run each pause is microseconds and the aggregate is the only
+ * stable reading, but the maxima are still the ones a user would notice. */
 typedef struct MikoGcStats {
     unsigned long long alloc_bytes;
     unsigned long long free_bytes;
@@ -112,6 +130,12 @@ typedef struct MikoGcStats {
     unsigned long long pause_max_us;
     unsigned long long degrades;
     unsigned long long degrades_no_roots;
+    unsigned long long setbuild_us;
+    unsigned long long mark_us;
+    unsigned long long sweep_us;
+    unsigned long long setbuild_max_us;
+    unsigned long long mark_max_us;
+    unsigned long long sweep_max_us;
 } MikoGcStats;
 
 void miko_gc_stats(MikoGcStats* out);
@@ -133,6 +157,20 @@ void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan);
  * type, which is why it lives here instead of being generated per type. */
 void miko_gc_scan_vec(void* object, MikoGcMarkFn mark);
 void miko_gc_mark(void* object);
+
+/* The collector follows pointers held inside heap objects, not only those it finds on thread
+ * stacks: a container header allocated through miko_gc_alloc_object() carries a scan callback,
+ * and marking consults it. Reachability therefore has more than one source, and a tool that wants
+ * to report this can read the macro instead of inferring it from the implementation.
+ *
+ * This is a capability declaration, not a version marker. A build that does not route container
+ * headers through miko_gc_alloc_object() must not define it, because the claim would then be
+ * false - and a false capability is worse than a missing one, since a tool that reads it has no
+ * second opinion. Announcing the fact here also keeps it owned by the runtime: an outside reader
+ * describing how marking works is how a stale description turns into a wrong assertion in
+ * another repository. */
+#define MIKO_GC_HAS_OBJECT_GRAPH 1
+
 char* miko_str_alloc(size_t length);
 
 /* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and

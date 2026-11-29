@@ -60,7 +60,9 @@ int main(void) {
     static const char* names[] = {
         "alloc_bytes", "free_bytes", "live_bytes", "peak_live_bytes",
         "collections", "pause_total_us", "pause_max_us",
-        "degrades", "degrades_no_roots"
+        "degrades", "degrades_no_roots",
+        "setbuild_us", "mark_us", "sweep_us",
+        "setbuild_max_us", "mark_max_us", "sweep_max_us"
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         long long value = -1;

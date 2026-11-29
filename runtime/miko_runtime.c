@@ -307,6 +307,19 @@ static unsigned long long miko_gc_peak_live_bytes = 0;
 static unsigned long long miko_gc_pause_total_us = 0;
 static unsigned long long miko_gc_pause_max_us = 0;
 
+/* The pause split across the phases that do the work. They are kept apart because the three
+ * are reduced by three unrelated changes - replacing the lookup with address arithmetic,
+ * changing what gets scanned, and stopping the block-by-block free - and one total cannot say
+ * which of them to make. The maxima are kept for the same reason pause_max_us is: an average
+ * describes the shape of the cost, and a maximum describes the collection a user would have
+ * felt. */
+static unsigned long long miko_gc_setbuild_us = 0;
+static unsigned long long miko_gc_mark_us = 0;
+static unsigned long long miko_gc_sweep_us = 0;
+static unsigned long long miko_gc_setbuild_max_us = 0;
+static unsigned long long miko_gc_mark_max_us = 0;
+static unsigned long long miko_gc_sweep_max_us = 0;
+
 /* How many times the collector had to give up on being precise because a set could not
  * grow. Non-zero means collections ran in the degraded mode described on MikoGcSet, so a
  * run that reports it is not comparable with one that does not. */
@@ -734,6 +747,20 @@ static void miko_gc_report_at_exit(void) {
             (unsigned long long)miko_gc_live_bytes, miko_gc_peak_live_bytes,
             (unsigned long long)miko_gc_runs, miko_gc_pause_total_us, miko_gc_pause_max_us,
             (unsigned long long)miko_gc_next_collect, miko_gc_degrades);
+    /* The split is printed on its own line so that a reader who only greps for alloc_bytes keeps
+     * the same output as before, and so the three phases line up for comparison. The gap is
+     * stated rather than left to be computed: it is the work between the phases, and seeing it
+     * is how a misplaced phase boundary gets noticed. */
+    {
+        const unsigned long long split_total = miko_gc_setbuild_us + miko_gc_mark_us + miko_gc_sweep_us;
+        const unsigned long long gap = (miko_gc_pause_total_us >= split_total)
+            ? (miko_gc_pause_total_us - split_total) : 0;
+        fprintf(stderr,
+                "[gc] setbuild_us=%llu mark_us=%llu sweep_us=%llu between_phases_us=%llu"
+                " setbuild_max_us=%llu mark_max_us=%llu sweep_max_us=%llu\n",
+                miko_gc_setbuild_us, miko_gc_mark_us, miko_gc_sweep_us, gap,
+                miko_gc_setbuild_max_us, miko_gc_mark_max_us, miko_gc_sweep_max_us);
+    }
     if (miko_gc_degrades_no_roots > 0) {
         fprintf(stderr,
                 "[gc] no thread registered: sweeping skipped (%llu collection(s)).\n"
@@ -987,6 +1014,10 @@ static void miko_gc_collect(void) {
      * MikoGcStats promises. The setjmp path above returns before this point; it is the
      * path a longjmp would take and no longjmp is ever performed. */
     const unsigned long long pause_start_us = miko_gc_now_us();
+    /* Each phase records its own share of the pause. phase_start_us moves forward past each
+     * phase, so the three spans are adjacent and their sum is what pause_total_us covers minus
+     * the tail after the sweep. */
+    unsigned long long phase_start_us = pause_start_us;
 
     /* Mark: shallow, because no heap object points at another. */
     /* The committed span of the stack changes as the program runs: pages below
@@ -1004,6 +1035,16 @@ static void miko_gc_collect(void) {
         }
     }
     char* top = (char*)&registers;
+    /* End of setbuild: every block has been inserted into the lookup the scan will use. */
+    {
+        const unsigned long long at = miko_gc_now_us();
+        const unsigned long long span = (at >= phase_start_us) ? (at - phase_start_us) : 0;
+        miko_gc_setbuild_us = miko_gc_setbuild_us + span;
+        if (span > miko_gc_setbuild_max_us) {
+            miko_gc_setbuild_max_us = span;
+        }
+        phase_start_us = at;
+    }
     /* An empty root set is not a slow collection, it is the destruction of the heap: with no
      * thread to scan, nothing is marked, and the sweep below frees every block including the
      * ones the program is holding. The collector's rule is that leaking is recoverable and
@@ -1034,6 +1075,17 @@ static void miko_gc_collect(void) {
             if (top > high) high = top;
         }
         miko_gc_mark_stack(low, high);
+    }
+
+    /* End of mark: every root word has been looked up and everything reachable is marked. */
+    {
+        const unsigned long long at = miko_gc_now_us();
+        const unsigned long long span = (at >= phase_start_us) ? (at - phase_start_us) : 0;
+        miko_gc_mark_us = miko_gc_mark_us + span;
+        if (span > miko_gc_mark_max_us) {
+            miko_gc_mark_max_us = span;
+        }
+        phase_start_us = at;
     }
 
     /* Sweep: anything left unmarked is unreachable. */
@@ -1081,6 +1133,19 @@ static void miko_gc_collect(void) {
         }
         block = following;
     }
+    }
+
+    /* End of sweep. What follows - peak sampling, counters, the next threshold, resuming the
+     * threads - is inside pause_total_us but outside all three phases, which is why the three
+     * do not sum to it. */
+    {
+        const unsigned long long at = miko_gc_now_us();
+        const unsigned long long span = (at >= phase_start_us) ? (at - phase_start_us) : 0;
+        miko_gc_sweep_us = miko_gc_sweep_us + span;
+        if (span > miko_gc_sweep_max_us) {
+            miko_gc_sweep_max_us = span;
+        }
+        phase_start_us = at;
     }
 
     miko_gc_live_bytes = live;
@@ -1361,6 +1426,12 @@ void miko_gc_stats(MikoGcStats* out) {
     out->pause_max_us = miko_gc_pause_max_us;
     out->degrades = miko_gc_degrades;
     out->degrades_no_roots = miko_gc_degrades_no_roots;
+    out->setbuild_us = miko_gc_setbuild_us;
+    out->mark_us = miko_gc_mark_us;
+    out->sweep_us = miko_gc_sweep_us;
+    out->setbuild_max_us = miko_gc_setbuild_max_us;
+    out->mark_max_us = miko_gc_mark_max_us;
+    out->sweep_max_us = miko_gc_sweep_max_us;
 }
 
 /* The counter vocabulary, as one table rather than a chain of strcmp.
@@ -1389,6 +1460,12 @@ static const MikoGcStatField miko_gc_stat_fields[] = {
     { "pause_max_us",      offsetof(MikoGcStats, pause_max_us) },
     { "degrades",          offsetof(MikoGcStats, degrades) },
     { "degrades_no_roots", offsetof(MikoGcStats, degrades_no_roots) },
+    { "setbuild_us",       offsetof(MikoGcStats, setbuild_us) },
+    { "mark_us",           offsetof(MikoGcStats, mark_us) },
+    { "sweep_us",          offsetof(MikoGcStats, sweep_us) },
+    { "setbuild_max_us",   offsetof(MikoGcStats, setbuild_max_us) },
+    { "mark_max_us",       offsetof(MikoGcStats, mark_max_us) },
+    { "sweep_max_us",      offsetof(MikoGcStats, sweep_max_us) },
 };
 
 /* Add a counter to MikoGcStats without adding it here and this fails to compile, with the
