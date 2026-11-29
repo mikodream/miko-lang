@@ -1595,3 +1595,40 @@ void miko_runtime_error(const char* message) {
     fprintf(stderr, "runtime error: %s\n", message);
     exit(1);
 }
+
+/* Compatibility shell for guards emitted by the self-hosted backend:
+ *
+ *     error: <message>
+ *      --> <where>
+ *
+ * The exit status is 1, matching the interpreter's failure class so a caller can
+ * classify a failed program without knowing which engine built it. stdout stays
+ * empty: a diagnostic belongs on stderr, and a program that mixed the two would
+ * poison its own output when a caller redirects stdout alone.
+ *
+ * The location line is omitted entirely when `where` is NULL or empty. Printing
+ * a placeholder there would be worse than printing nothing -- "--> <unknown>"
+ * invites a reader to look for a location that was never available, and an
+ * empty-but-present line would make the two-line shell indistinguishable from a
+ * real location in a byte comparison.
+ *
+ * `code` is accepted for the structured diagnostic field so the symbol and its
+ * callers do not change when a code table lands. It is deliberately not
+ * rendered: the first line must stay exactly "error: <message>" so existing
+ * error-prefix matching keeps working and no E_* token leaks into user output.
+ *
+ * Source text and the caret are the caller's job. A linked binary has no source
+ * text to show, so fabricating either line here would be a lie; the fallback is
+ * to stop at the location line.
+ *
+ * A NULL message renders as an empty message rather than reaching the C library,
+ * whose spelling of that case differs between platforms and would make the
+ * output machine dependent. */
+void miko_runtime_fail(const char* code, const char* message, const char* where) {
+    (void)code;
+    fprintf(stderr, "error: %s\n", message != NULL ? message : "");
+    if (where != NULL && where[0] != '\0') {
+        fprintf(stderr, " --> %s\n", where);
+    }
+    exit(1);
+}

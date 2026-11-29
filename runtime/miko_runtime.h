@@ -38,6 +38,27 @@ void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan);
 void miko_gc_mark(void* object);
 char* miko_str_alloc(size_t length);
 
+/* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and
+ * terminate the process with exit status 1.
+ *
+ * miko_runtime_error prints "runtime error: <message>". Old generated IR and
+ * already released binaries call it by this name and signature, so its wording
+ * and behavior stay frozen.
+ *
+ * miko_runtime_fail prints the compiler's compatibility shell:
+ *
+ *     error: <message>
+ *      --> <where>
+ *
+ * The location line is printed only when `where` is non-NULL and non-empty. A
+ * NULL or empty location prints the error line alone: no location line, no
+ * placeholder. `code` is carried as a structured diagnostic field and is not
+ * rendered yet, so no E_* token reaches the output. Source text and the caret
+ * are never printed here -- a linked binary does not embed source text, so a
+ * caller that still owns it appends those two lines itself. */
+void miko_runtime_error(const char* message);
+void miko_runtime_fail(const char* code, const char* message, const char* where);
+
 /* A file remains a valid handle after close so close is idempotent. Operations on
  * one handle are serialized, and miko_file_write_all holds that serialization for
  * the complete buffer. Call miko_file_destroy only after other users have stopped
