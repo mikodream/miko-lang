@@ -1869,10 +1869,21 @@ fn float_math_name(builtin: string): string {
     return "round";
 }
 
-// Emits `if (!condition) { eprint(message); exit(1); }` as real control flow.
-// Returns the state positioned in the fall-through block, so the caller keeps
-// emitting into a valid insertion point. Diagnostics go to stderr: writing them
-// to stdout would mix a fatal error into the program's own output.
+// Emits a compiler-generated guard as real control flow. The failure block calls
+// the dedicated runtime entry `miko_runtime_fail(code, message, where)`, which
+// owns the `error: <message>` line, keeps stdout empty, and exits 1. It returns
+// the state positioned in the fall-through block, so the caller keeps emitting
+// into a valid insertion point.
+//
+// This must not go through `miko_eprint_str`: that symbol is shared with
+// source-level `eprint` calls, so routing the guard through it was only ever an
+// accident of reuse. Rewriting the guard here leaves user-written eprint alone.
+//
+// The interned message carries no trailing newline. The old path emitted
+// `miko_eprint_str` with a "\\n" in the literal because eprint prints raw, but
+// the runtime writes the line ending itself, so keeping it printed a blank
+// second line. `code` and `where` are null placeholders for now: `code` is not
+// rendered by the runtime, and the location pass fills `where` in a later batch.
 fn emit_runtime_check(state: GenState, condition: string, message: string): GenState {
     let ok: NameResult = st_new_label(state, "check.ok");
     let fail: NameResult = st_new_label(ok.state, "check.fail");
@@ -1882,11 +1893,12 @@ fn emit_runtime_check(state: GenState, condition: string, message: string): GenS
     // turned every division into an unconditional abort.
     let s0: GenState = st_terminate(ok.state, "br i1 " + condition + ", label %" + ok.name + ", label %" + fail.name);
     let s1: GenState = st_label(s0, fail.name);
-    let text: NameResult = intern_string(s1, "\"" + message + "\\n\"");
-    let s2: GenState = st_emit(text.state, "call void @miko_eprint_str(ptr " + text.name + ")");
-    let s3: GenState = st_terminate(s2, "call void @exit(i32 1)");
-    let s4: GenState = st_terminate(s3, "unreachable");
-    return st_label(s4, ok.name);
+    let text: NameResult = intern_string(s1, "\"" + message + "\"");
+    let s2: GenState = st_emit(text.state, "call void @miko_runtime_fail(ptr null, ptr " + text.name + ", ptr null)");
+    // unreachable still closes the block: the runtime call does not return, and
+    // the callee's void declaration gives the IR no other terminator.
+    let s3: GenState = st_terminate(s2, "unreachable");
+    return st_label(s3, ok.name);
 }
 
 fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): EmitResult {
@@ -3121,6 +3133,7 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare i32 @miko_str_cmp(ptr, ptr)\n");
     out = append_str(out, "declare i64 @miko_str_len(ptr)\n");
     out = append_str(out, "declare void @exit(i32)\n");
+    out = append_str(out, "declare void @miko_runtime_fail(ptr, ptr, ptr)\n");
     out = append_str(out, "declare void @miko_eprint_str(ptr)\n");
     out = append_str(out, "declare void @miko_eprint_i64(i64)\n");
     out = append_str(out, "declare i32 @miko_run_command(ptr)\n");
