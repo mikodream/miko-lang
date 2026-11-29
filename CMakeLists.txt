@@ -2028,3 +2028,14 @@ set_tests_properties(miko_lane_labels_do_not_swallow_each_other PROPERTIES
     TIMEOUT 300
     LABELS harness-selftest
 )
+
+add_test(NAME miko_codegen_assertions_can_fail
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/assert-sensitivity-test.ps1
+        -BuildDir ${CMAKE_BINARY_DIR}
+        -Config $<CONFIG>
+)
+set_tests_properties(miko_codegen_assertions_can_fail PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)

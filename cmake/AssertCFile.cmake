@@ -36,13 +36,19 @@
 # Exit: 0 asserted and satisfied, 1 assertion failed, 78 EX_CONFIG (bad invocation or a missing
 # input the script cannot stand in for).
 
-foreach(_required MIKO_EXE SOURCE_DIR SOURCE OUT_PREFIX EXPECTED_REGEX)
-    if(NOT DEFINED ${_required})
-        message(FATAL_ERROR "AssertCFile: EX_CONFIG: -D${_required} was not given")
+if(DEFINED PREGENERATED)
+    # Injection mode: the product already exists, so neither the driver nor an output prefix is used.
+    set(_required EXPECTED_REGEX)
+else()
+    set(_required MIKO_EXE SOURCE_DIR SOURCE OUT_PREFIX EXPECTED_REGEX)
+endif()
+foreach(_r IN LISTS _required)
+    if(NOT DEFINED ${_r})
+        message(FATAL_ERROR "AssertCFile: EX_CONFIG: -D${_r} was not given")
     endif()
 endforeach()
 
-if(NOT EXISTS "${MIKO_EXE}")
+if(NOT DEFINED PREGENERATED AND NOT EXISTS "${MIKO_EXE}")
     message(FATAL_ERROR "AssertCFile: EX_CONFIG: no miko executable at ${MIKO_EXE}")
 endif()
 
@@ -76,13 +82,29 @@ if(_out_dir AND NOT EXISTS "${_out_dir}")
 endif()
 
 set(_c_file "${OUT_PREFIX}.c")
-if(EXISTS "${_c_file}")
-    file(REMOVE "${_c_file}")
+
+# PREGENERATED points the assertion at a file that already exists instead of generating one. The
+# sensitivity harness (tools/assert-sensitivity-test.ps1) uses it to feed a deliberately corrupted
+# copy of the product through *this same assertion*, rather than re-implementing the match in
+# PowerShell. An injection test that checks a re-implementation proves something about the
+# re-implementation.
+if(DEFINED PREGENERATED)
+    set(_c_file "${PREGENERATED}")
+    if(NOT EXISTS "${_c_file}")
+        message(FATAL_ERROR "AssertCFile: EX_CONFIG: PREGENERATED file does not exist: ${_c_file}")
+    endif()
+    message(STATUS "AssertCFile: asserting on pre-generated ${_c_file} (injection mode)")
+    set(_skip_generation TRUE)
 endif()
 
-message(STATUS "AssertCFile: ${SOURCE} -> ${_c_file}")
+if(NOT _skip_generation)
+    if(EXISTS "${_c_file}")
+        file(REMOVE "${_c_file}")
+    endif()
 
-execute_process(
+    message(STATUS "AssertCFile: ${SOURCE} -> ${_c_file}")
+
+    execute_process(
     COMMAND "${MIKO_EXE}" "${_driver}" --run -- "${_fixture}" "${OUT_PREFIX}"
     WORKING_DIRECTORY "${SOURCE_DIR}"
     RESULT_VARIABLE _rc
@@ -90,13 +112,14 @@ execute_process(
     ERROR_VARIABLE _stderr
     TIMEOUT 300)
 
-if(NOT _rc EQUAL 0)
-    string(SUBSTRING "${_stderr}" 0 800 _err_head)
-    string(SUBSTRING "${_stdout}" 0 400 _out_head)
-    message(FATAL_ERROR
-        "AssertCFile: the driver failed for ${SOURCE} (exit ${_rc}).\n"
-        "  stderr: ${_err_head}\n"
-        "  stdout: ${_out_head}")
+    if(NOT _rc EQUAL 0)
+        string(SUBSTRING "${_stderr}" 0 800 _err_head)
+        string(SUBSTRING "${_stdout}" 0 400 _out_head)
+        message(FATAL_ERROR
+            "AssertCFile: the driver failed for ${SOURCE} (exit ${_rc}).\n"
+            "  stderr: ${_err_head}\n"
+            "  stdout: ${_out_head}")
+    endif()
 endif()
 
 # The artifact must exist. This is the assertion that makes the test immune to the old defect: the

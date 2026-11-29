@@ -65,7 +65,7 @@ if (-not $BuildDir -or -not (Test-Path $BuildDir)) {
 # point: registration is a fact worth re-stating whenever it changes.
 $labels = [ordered]@{
     'packaging'        = 4
-    'harness-selftest' = 13
+    'harness-selftest' = 14
     'perf'             = 2
     'bootstrap-c'      = 15
     'bootstrap-c-text' = 8
