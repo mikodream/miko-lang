@@ -88,6 +88,11 @@ param(
     [string]$CppCompiler = "",
     [string]$SelfCompiler = "",
     [string]$WorkDir = "",
+    # Where the cases live. Defaulted rather than hardcoded so a test can drive this harness
+    # with its own corpus - the point of that being a red test for the lane, which has to
+    # show a real defect reaching CI as a failure. Substituting a corpus is a testability
+    # need, not a feature: the default is the only path CI uses.
+    [string]$CasesDir = "",
     [int]$TimeoutMs = 120000
 )
 
@@ -104,7 +109,7 @@ $logs = Join-Path $work 'logs'
 $stage = Join-Path $work 'stage'
 New-Item -ItemType Directory -Force -Path $logs, $stage | Out-Null
 
-$casesDir = Join-Path $root 'tests/stdlib'
+$casesDir = if ($CasesDir) { (Resolve-Path -LiteralPath $CasesDir).Path } else { Join-Path $root 'tests/stdlib' }
 $fixturesDir = Join-Path $casesDir 'fixtures'
 
 # --- shadow stdlib root ----------------------------------------------------

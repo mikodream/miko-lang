@@ -296,16 +296,30 @@ jobs:
       # failure that names the command to run. The "Skipped" belt below should therefore
       # never fire - it is here because "should never" is what every silent-green bug in
       # this project was saying right up until it fired.
-      - name: Packaging and harness self-tests
+      - name: Packaging, harness self-tests and performance invariants
         shell: pwsh
         run: |
-          $labels = @('packaging', 'harness-selftest')
+          # perf runs on this lane too, not only on Linux. The collector is shared C, but
+          # allocator behaviour and RSS shape are platform-dependent: the Windows CRT and
+          # glibc hand memory back to the OS at different times, and T1 asserts exactly that
+          # shape - peak(4M) <= 2 * peak(500k). The assertion most likely to drift per
+          # platform is the one worth measuring on both. Both lanes call the same script, so
+          # there is no second copy of the assertion set to drift.
+          #
+          # Timings are printed per label so that "is this acceptable on a runner" is answered
+          # by a number in the log rather than by an opinion. If they ever become
+          # unacceptable, this step narrows with the measured seconds recorded in CMakeLists
+          # and BUILD.md - never by quietly dropping a label from one side.
+          $labels = @('packaging', 'harness-selftest', 'perf')
           $failed = @()
           foreach ($label in $labels) {
             Write-Host "=== ctest -C Release -L $label ==="
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
             $output = ctest -C Release -L $label --output-on-failure 2>&1 | Out-String
             $status = $LASTEXITCODE
+            $watch.Stop()
             Write-Host $output
+            Write-Host ("[$label] {0:N1}s" -f $watch.Elapsed.TotalSeconds)
             if ($output -match 'Skipped') {
               $failed += "$label reported a Skipped test; nothing in these labels may skip"
             }
@@ -317,7 +331,7 @@ jobs:
             foreach ($reason in $failed) { Write-Host "::error::$reason" }
             throw ($failed -join '; ')
           }
-          Write-Host "packaging and harness-selftest both passed"
+          Write-Host "packaging, harness-selftest and perf all passed"
 
       - name: Keep the artefacts on failure
         if: failure()
