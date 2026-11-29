@@ -1,73 +1,73 @@
 # run-in-vs-env.ps1 - run a harness with a C toolchain that can actually find its headers.
 #
-# Why this file is tracked
-# ------------------------
-# The setup it performs used to exist only as out/run-in-vs-env.cmd on one machine. An environment
-# preparation that lives on one disk makes every reading taken under it irreproducible, and this
-# round's entire class of comparability problems has the same root: the environment was never
-# versioned alongside the measurement.
+# This is a thin runner, not an environment implementation. Discovery and preparation live in
+# tools/lib/miko-env.ps1 (Find-Vcvars64, Read-VcvarsEnvironment, Initialize-MikoTempDir,
+# Get-MikoEnv) and this file only asks it for the environment and then runs the target under it.
 #
-# What it fixes, measured
-# -----------------------
-# In a bare shell on this host, clang cannot find stdio.h:
+# Two environment preparations = two environments = incomparable readings. That is the root of
+# every measurement disagreement this round, so there is exactly one implementation and everything
+# else calls it. An earlier version of this file reimplemented vcvars discovery next to the shared
+# one; it was deleted rather than reconciled, because a second copy that agrees today drifts
+# tomorrow.
 #
-#   clang -c probe.c                  -> exit 1, "fatal error: 'stdio.h' file not found"
-#   run-in-vs-env.ps1 ... clang -c    -> exit 0, object written
+# Why a tracked wrapper at all
+# ----------------------------
+# The setup used to exist only as out/run-in-vs-env.cmd - untracked, and matched by .gitignore's
+# out/ rule. An environment preparation that lives on one disk makes every reading taken under it
+# irreproducible.
 #
-# Two things are needed together, which is why one wrapper does both:
+# What Get-MikoEnv fixes, measured in a bare shell on this host:
 #
-#   vcvars64.bat   puts the Windows SDK's INCLUDE/LIB on the environment, which the LLVM official
-#                  installer relies on. dist/miko-link.bat documents the same constraint: LLVM's
-#                  installer needs the Windows SDK present, while llvm-mingw carries its own
-#                  headers and does not.
-#   TMP/TEMP       give the clang that miko.exe spawns a temp directory it can create files in.
-#                  Without it the link fails with "unable to make temporary file: permission
-#                  denied" - and the intermediate .ll fails the same way.
+#   clang -c probe.c                    -> exit 1, "fatal error: 'stdio.h' file not found"
+#   this wrapper, same command          -> exit 0, object written
 #
-# POSIX degenerates rather than being special-cased
-# -------------------------------------------------
-# On Linux and macOS there is no vcvars and nothing to prepare: the C library headers live in the
-# compiler's standard search path, so a bare shell already works. The wrapper therefore reduces to
-# "run the command", which is what the POSIX branch below says and does. It is written as a
-# degeneration, not as "Linux is unsupported", because the first wording invites someone to add a
-# skip and the second is simply false.
+#   vcvars64   puts the Windows SDK's INCLUDE/LIB on the environment; dist/miko-link.bat documents
+#              that LLVM's official installer relies on it while llvm-mingw carries its own headers.
+#   TMP/TEMP   give the clang that miko.exe spawns a temp directory it can create files in.
+#
+# POSIX degenerates rather than being special-cased: the C library headers are already in the
+# compiler's search path there, so Get-MikoEnv has nothing to prepare and this wrapper just runs the
+# target. Said as a degeneration, because "unsupported" invites a skip and is false.
 #
 # Failing loudly
 # --------------
-# If the environment cannot be prepared on Windows, this exits 78 and says so. It never silently
-# runs the target without the setup: that would turn "the wrapper did not take effect" into
-# "the measurement proceeded under the wrong environment", which is the failure mode this whole
-# file exists to prevent.
+# If the environment is Unready this exits 78 and prints the problems with their fixes. It never
+# runs the target without the environment: that turns "the wrapper did not take effect" into "the
+# measurement proceeded under the wrong environment", which looks like a measurement.
 #
 #   pwsh -NoProfile -File tools/run-in-vs-env.ps1 -Target tools/bench.ps1 ``
 #        -RepoRoot . -Compiler build/Release/miko.exe -SkipRatio -SkipTiming
 #
-# Exit codes: the target's own exit code; 78 when the environment could not be prepared.
+# Exit codes: the target's own; 78 when the environment is not ready.
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Target,
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-    # Optional explicit override, mainly for a second Visual Studio installation.
-    [string]$VcVars = '',
+    # auto    bootstrap what can be bootstrapped, then prove it with a positive control
+    # require diagnose only - CI uses this so a failure is a property of the image
+    # off     strip the SDK variables, reproducing "no environment" on a machine that has one
+    [ValidateSet('auto', 'require', 'off')][string]$Mode = 'auto',
+    [string]$Vcvars = '',
     [switch]$Help,
-    # Everything else goes to the target script unchanged, so callers do not have to know
-    # which of the target's parameters this wrapper has an opinion about (none of them).
+    # Everything else goes to the target unchanged: this wrapper has no opinion about the target's
+    # parameters, and hand-building a command string silently drops values that contain spaces.
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
 
 if ($Help) {
-    Write-Host 'run-in-vs-env.ps1 - prepare a C toolchain environment, then run a harness in it.'
+    Write-Host 'run-in-vs-env.ps1 - prepare the C toolchain environment via miko-env.ps1, then run a harness.'
     Write-Host ''
     Write-Host '  -Target <script>   the PowerShell script to run'
     Write-Host '  -RepoRoot <path>   repository root (default: parent of this script)'
-    Write-Host '  -VcVars <path>     override the detected vcvars64.bat'
+    Write-Host '  -Mode <mode>       auto (default) | require | off - passed to Get-MikoEnv'
+    Write-Host '  -Vcvars <path>     override the detected vcvars64.bat'
     Write-Host ''
-    Write-Host 'Windows: calls vcvars64.bat and redirects TMP/TEMP into the checkout.'
-    Write-Host 'POSIX:   nothing to prepare - the C library headers are already in the search path.'
-    Write-Host 'Exit codes: the target''s own; 78 if the environment could not be prepared.'
+    Write-Host 'Windows: enters vcvars64 and redirects TMP/TEMP into the checkout.'
+    Write-Host 'POSIX:   degenerates to running the target - the headers are already in the search path.'
+    Write-Host 'Exit codes: the target''s own; 78 when the environment is not ready.'
     exit 0
 }
 
@@ -78,85 +78,53 @@ if (-not (Test-Path -LiteralPath $Target)) {
 $targetPath = (Resolve-Path -LiteralPath $Target).Path
 $rootPath = (Resolve-Path -LiteralPath $RepoRoot).Path
 
-# Arguments are rebuilt as an explicit array so that a value containing spaces survives. The
-# earlier hand-built command strings lost exactly that, and a harness silently receiving fewer
-# arguments looks like a harness with a default it never had.
+$envLib = Join-Path $PSScriptRoot 'lib/miko-env.ps1'
+if (-not (Test-Path -LiteralPath $envLib)) {
+    Write-Host "run-in-vs-env: EX_CONFIG: the shared environment helper is missing: $envLib"
+    Write-Host '  this is a checkout problem, not an environment fact'
+    exit 1
+}
+. $envLib
+
+$envState = Get-MikoEnv -RepoRoot $rootPath -Mode $Mode -Vcvars $Vcvars -SkipControl
+
+if ($envState.Mode -ne 'Ready') {
+    Write-Host 'run-in-vs-env: ENV_UNREADY: the C toolchain environment could not be prepared.'
+    Write-Host '  The native build needs clang to find its headers (stdio.h) and a writable temp'
+    Write-Host '  directory. This is an environment fact, not a problem with the harness.'
+    if (Get-Command Write-MikoEnvReport -ErrorAction SilentlyContinue) {
+        Write-MikoEnvReport -Env $envState -Prefix '  '
+    }
+    foreach ($problem in $envState.Problems) {
+        if ($problem.Detail) { Write-Host ("  problem        {0}" -f $problem.Detail) }
+        if ($problem.Fix) { Write-Host ("  fix            {0}" -f $problem.Fix) }
+    }
+    exit 78
+}
+
 $targetArgs = @('-NoProfile', '-File', $targetPath) + $Rest
 
-$isWindowsHost = $true
-if ($PSVersionTable.PSVersion.Major -ge 6) {
-    $isWindowsHost = $IsWindows
-} else {
-    $isWindowsHost = ($env:OS -eq 'Windows_NT')
+# The environment is applied to this process so the child inherits it. Applying it here rather than
+# building a `cmd /c` command string keeps argument boundaries intact: an argument with a space in
+# it stays one argument.
+$touched = @{}
+foreach ($key in $envState.Env.Keys) {
+    $touched[$key] = [System.Environment]::GetEnvironmentVariable($key)
+    [System.Environment]::SetEnvironmentVariable($key, [string]$envState.Env[$key])
+}
+foreach ($key in $envState.EnvUnset) {
+    $touched[$key] = [System.Environment]::GetEnvironmentVariable($key)
+    [System.Environment]::SetEnvironmentVariable($key, $null)
 }
 
-if (-not $isWindowsHost) {
-    # Degenerate case, stated rather than skipped: glibc/macOS headers are in the default search
-    # path, so the correct preparation is none. The target still runs, and its exit code stands.
+try {
     & pwsh @targetArgs
-    exit $LASTEXITCODE
-}
-
-# ---- locate vcvars64.bat -------------------------------------------------------
-# Explicit override first, then vswhere, then the layouts Visual Studio installs into. A hardcoded
-# path alone would tie this to one machine, which is the mistake this file is undoing.
-$candidates = New-Object System.Collections.Generic.List[string]
-if ($VcVars) { $candidates.Add($VcVars) }
-
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (Test-Path -LiteralPath $vswhere) {
-    $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
-    if ($installPath) {
-        $candidates.Add((Join-Path $installPath.Trim() 'VC/Auxiliary/Build/vcvars64.bat'))
+    $status = $LASTEXITCODE
+} finally {
+    # Restore, so that a caller running several targets in one process does not see one target's
+    # environment bleed into the next.
+    foreach ($key in $touched.Keys) {
+        [System.Environment]::SetEnvironmentVariable($key, $touched[$key])
     }
-}
-foreach ($edition in @('Enterprise', 'Professional', 'Community', 'BuildTools')) {
-    foreach ($year in @('18', '17', '16')) {
-        $candidates.Add((Join-Path $env:ProgramFiles "Microsoft Visual Studio/$year/$edition/VC/Auxiliary/Build/vcvars64.bat"))
-    }
-}
-
-$vcvarsPath = $null
-foreach ($candidate in $candidates) {
-    if ($candidate -and (Test-Path -LiteralPath $candidate)) { $vcvarsPath = $candidate; break }
-}
-
-if (-not $vcvarsPath) {
-    Write-Host 'run-in-vs-env: ENV_UNREADY: no vcvars64.bat found, so the C toolchain cannot see the Windows SDK headers.'
-    Write-Host '  Without it clang fails with "fatal error: ''stdio.h'' file not found" and the native'
-    Write-Host '  build cannot run. This is an environment fact, not a problem with the harness.'
-    Write-Host '  Fix: install the Visual Studio C++ build tools, point MIKO_CC at an llvm-mingw clang'
-    Write-Host '  (which carries its own headers), or pass -VcVars <path>.'
-    Write-Host '  Looked at:'
-    foreach ($candidate in $candidates) { if ($candidate) { Write-Host "    $candidate" } }
-    exit 78
-}
-
-# A temp directory inside the checkout: a spawned program cannot write outside it here, measured.
-$tempDir = Join-Path $rootPath 'out/tmp-env'
-New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-
-# ---- run under the environment --------------------------------------------------
-# cmd /c rather than setting this process's environment: vcvars64.bat is a batch file that mutates
-# the environment of its own shell, so it has to be called from one. The exit code is carried out
-# explicitly because `exit /b` inside cmd does not survive the pipe back into PowerShell.
-function Quote-CmdArgument([string]$Value) {
-    if ($Value -match '[\s"&|<>^]') { return '"' + ($Value -replace '"', '\"') + '"' }
-    return $Value
-}
-
-$inner = @('pwsh') + $targetArgs | ForEach-Object { Quote-CmdArgument $_ }
-$command = 'call ' + (Quote-CmdArgument $vcvarsPath) + ' >nul 2>&1' +
-    ' && set "TMP=' + $tempDir + '"' +
-    ' && set "TEMP=' + $tempDir + '"' +
-    ' && ' + ($inner -join ' ') +
-    ' & exit /b %ERRORLEVEL%'
-
-& cmd /c $command
-$status = $LASTEXITCODE
-if ($status -eq 9009) {
-    # cmd's "command not found". Reported as an environment problem, because that is what it is.
-    Write-Host "run-in-vs-env: ENV_UNREADY: cmd could not start the harness under $vcvarsPath"
-    exit 78
 }
 exit $status
