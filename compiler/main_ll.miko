@@ -2412,6 +2412,18 @@ fn imp_line_at(text: string, index: i64): string {
 }
 
 // "core.math" -> "<root>/core/math.miko"
+// Turn a dotted module name into a file path: `core.math` under root `stdlib`
+// gives `stdlib/core/math.miko`.
+//
+// CONTRACT: this only ever receives a DOTTED MODULE NAME. It rewrites every '.'
+// to '/', so a path literal such as `../x.miko` comes out as `"///x/miko".miko`.
+// Path literals must be diverted before they get here - see the imp_is_quoted
+// branch in imp_gather, which resolves them against the importing file instead.
+//
+// That premise is implicit, and this comment exists to give it a name. Deleting
+// the quote branch would bring the mangled path back silently: nothing in this
+// function would look wrong, and the symptom would appear as a module that
+// "does not exist" while it sits right there on disk.
 fn imp_dotted_to_path(root: string, name: string): string {
     let out = root;
     if len(name) > 0 {
@@ -2431,11 +2443,83 @@ fn imp_dotted_to_path(root: string, name: string): string {
     return out + ".miko";
 }
 
-fn imp_stdlib_root(): string {
-    if file_exists("stdlib/core/math.miko") {
-        return "stdlib";
+// The two files that identify a stdlib root. Mirrors looksLikeStdlibRoot
+// (src/main.cpp:461-473), which the C++ side got from T18: a directory that
+// merely *is named* stdlib is not enough, because a user project can have one of
+// those and it would silently replace the real standard library.
+//
+// This is an approximation of the C++ check, not an equivalent one, and the
+// difference is worth stating where the code is. That one also requires
+// is_regular_file; Miko has no such builtin (see T27), so all this can test is
+// existence. `file_exists` is miko_file_exists -> fopen(path, "rb")
+// (runtime/miko_runtime.c:2579-2586), and on the MSVC CRT fopen succeeds for a
+// directory. So "this is a stdlib root" is concluded from "these two specific
+// file names both exist", never from "this is a directory".
+//
+// Residual risk, recorded rather than rounded down to zero: a DIRECTORY named
+// core/collections.miko (or core/string.miko) sitting next to the other sentinel
+// would be taken for the real thing. That needs both a directory with a .miko
+// name and the second sentinel present, so it is very unlikely - unlikely is not
+// the same as impossible, which is why it is written down.
+fn imp_looks_like_stdlib_root(candidate: string): bool {
+    if !file_exists(candidate + "/core/collections.miko") {
+        return false;
     }
-    return "../stdlib";
+    if !file_exists(candidate + "/core/string.miko") {
+        return false;
+    }
+    return true;
+}
+
+// Walk upward from the importing file's directory looking for a stdlib root,
+// the same rule findStdlibRoot applies on the C++ side (src/main.cpp:475-493).
+// Returns "" when there is none. No fallback to a cwd-relative guess: the old
+// body probed `stdlib` and then `../stdlib` against the process cwd, so the same
+// source compiled or failed depending on which directory you ran the compiler
+// from. That guess is what made the report of a missing stdlib name a path three
+// steps away from the cause (src/main.cpp:495-498).
+//
+// There is no depth limit here on purpose: tests/diff sits two levels down,
+// examples one, out/t19/trans three. Any fixed limit would fail at some real
+// depth and re-create the defect this function exists to remove. What is bounded
+// is the path length, not the number of levels.
+fn imp_stdlib_root(base_dir: string): string {
+    if base_dir != "" {
+        let cursor = base_dir;
+        let keep_going = true;
+        while keep_going {
+            let candidate = imp_join_path(cursor, "stdlib");
+            if imp_looks_like_stdlib_root(candidate) {
+                return candidate;
+            }
+            let parent = imp_dir_of(cursor);
+            if parent == cursor {
+                keep_going = false;
+            }
+            cursor = parent;
+        }
+        return "";
+    }
+    // The source was named without a directory (`miko --emit-ir prog.miko out`),
+    // so it sits in the process cwd and there is no path to chop segments off.
+    // Climb with "../" prefixes instead. The bound is the path length the runtime
+    // itself assumes - miko_make_parent_dirs rejects anything at 4000 characters
+    // (runtime/miko_runtime.c:2358-2362) - and not a guess at nesting depth: a
+    // fixed level count fails at some real depth, which is the defect this
+    // function exists to remove. In practice the climb stops at the top of the
+    // tree within a few steps.
+    let prefix = "";
+    let climbing = true;
+    while climbing {
+        if imp_looks_like_stdlib_root(prefix + "stdlib") {
+            return prefix + "stdlib";
+        }
+        prefix = prefix + "../";
+        if len(prefix) > 4000 {
+            climbing = false;
+        }
+    }
+    return "";
 }
 
 fn imp_alias_of(dotted: string): string {
@@ -2446,8 +2530,20 @@ fn imp_alias_of(dotted: string): string {
     return dotted;
 }
 
-fn imp_resolve(dotted: string): string {
-    let direct = imp_dotted_to_path(imp_stdlib_root(), dotted);
+// Resolve a dotted module name to a file. Returns "" when no stdlib root could be
+// found at all - that is a different failure from "the root exists but this
+// module is not in it", and the caller reports them differently.
+//
+// Packages are resolved next to the stdlib root rather than against the process
+// cwd: if the root is <repo>/stdlib then packages live in <repo>/packages. Doing
+// it with literal "packages/..." prefixes made package imports cwd-dependent in
+// exactly the way the stdlib root used to be.
+fn imp_resolve(dotted: string, base_dir: string): string {
+    let root = imp_stdlib_root(base_dir);
+    if root == "" {
+        return "";
+    }
+    let direct = imp_dotted_to_path(root, dotted);
     if file_exists(direct) {
         return direct;
     }
@@ -2455,11 +2551,12 @@ fn imp_resolve(dotted: string): string {
     if dot < len(dotted) {
         let pkg = substring(dotted, 0, dot);
         let rest = substring(dotted, dot + 1, len(dotted) - dot - 1);
-        let in_src = imp_dotted_to_path("packages/" + pkg + "/src", rest);
+        let packages = imp_join_path(imp_dir_of(root), "packages");
+        let in_src = imp_dotted_to_path(packages + "/" + pkg + "/src", rest);
         if file_exists(in_src) {
             return in_src;
         }
-        let at_root = imp_dotted_to_path("packages/" + pkg, rest);
+        let at_root = imp_dotted_to_path(packages + "/" + pkg, rest);
         if file_exists(at_root) {
             return at_root;
         }
@@ -2978,6 +3075,12 @@ struct ImpResult {
     failed: bool;
     missing: string;
     path: string;
+    // "module" when the stdlib root was found but this module is not in it;
+    // "stdlib" when no stdlib root was found at all. They are different failures
+    // and a single message for both would be a lie either way: for the second
+    // there is no path we tried, so "looked for <something>" would name one that
+    // never existed.
+    reason: string;
 }
 
 // Returns the concatenated `Module <alias>` sections for everything the tree
@@ -2995,6 +3098,7 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
     let failed = false;
     let missing = "";
     let tried = "";
+    let reason = "";
     let i: i64 = 0;
     let n = len(tree);
     while i < n {
@@ -3002,7 +3106,7 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
         if imp_starts(line, "ImportPath ") {
             let raw = trim_line(substring(line, 11, len(line) - 11));
             let label = imp_alias_of(raw);
-            let path = imp_resolve(raw);
+            let path = imp_resolve(raw, base_dir);
             if imp_is_quoted(raw) {
                 // A literal path: resolve it against the importing file and keep
                 // it away from imp_dotted_to_path, which would rewrite its dots.
@@ -3012,7 +3116,17 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
             }
             if !imp_loaded(marks, label) {
                 marks = marks + label + "\n";
-                if file_exists(path) {
+                if path == "" {
+                    // Only dotted names can get here: a quoted path never comes
+                    // back empty. "" means no stdlib root was found from
+                    // base_dir upward, which is not a statement about this
+                    // module, so it must not be reported as one.
+                    if !failed {
+                        failed = true;
+                        missing = raw;
+                        reason = "stdlib";
+                    }
+                } else if file_exists(path) {
                     let sub = parser.parse_program(lexer.lex(read_file(path)));
                     out = out + imp_prune_module(label, out + head, sub);
                 } else {
@@ -3024,13 +3138,14 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
                         failed = true;
                         missing = raw;
                         tried = path;
+                        reason = "module";
                     }
                 }
             }
         }
         i = imp_next_line(tree, i);
     }
-    return ImpResult { text: out, failed: failed, missing: missing, path: tried };
+    return ImpResult { text: out, failed: failed, missing: missing, path: tried, reason: reason };
 }
 
 // Single-file mode: `miko <input.miko> <output-prefix>` emits <prefix>.ll and
@@ -3051,13 +3166,32 @@ fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32
         print("failed");
         return 1;
     }
-    let gathered = imp_gather(tree, "", imp_dir_of(source_path));
+    let base_dir = imp_dir_of(source_path);
+    let gathered = imp_gather(tree, "", base_dir);
     if gathered.failed {
         // Fail before generating IR. Emitting it anyway produced a .ll that called
         // a symbol nobody had defined, and the caller learned about it three steps
         // later from clang or not at all.
-        eprint("miko: cannot find module " + gathered.missing);
-        eprint("miko: looked for " + gathered.path);
+        if gathered.reason == "stdlib" {
+            // Naming the sentinels and the starting point is the whole point of
+            // this message. "stdlib not found" alone reads like a permissions or
+            // installation problem, and leaves the user to work backwards from an
+            // unrelated path - which is exactly what the C++ side recorded as the
+            // thing to avoid (src/main.cpp:495-498).
+            //
+            // A source named without a directory has no base of its own: it sits
+            // in the cwd, so that is what the search started from. Saying "" would
+            // leave the line half-written.
+            let from = base_dir;
+            if from == "" {
+                from = ".";
+            }
+            eprint("miko: stdlib not found: no directory named 'stdlib' containing core/collections.miko and core/string.miko");
+            eprint("miko: searched upward from " + from);
+        } else {
+            eprint("miko: cannot find module " + gathered.missing);
+            eprint("miko: looked for " + gathered.path);
+        }
         print("failed");
         return 1;
     }
