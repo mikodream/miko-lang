@@ -779,12 +779,12 @@ foreach ($case in $cases) {
         # Failures on an engine the case does not claim are the stated capability
         # boundary, not new information. They are neither failures nor known defects.
         if ($declaredBackends -notcontains $backend) { continue }
-        if ($entry -and $entry.Backend -eq $backend) {
-            if ($entry.Kind -eq $verdicts[$backend].Kind) {
+        if ($entry -and ($entry.Backend -contains $backend)) {
+            if ($($_e=$entry; $k=@($_e.Kind); $b=@($_e.Backend); if ($k.Count -le 1) { $k[0] } else { $ix=[array]::IndexOf($b,$backend); if ($ix -ge 0 -and $ix -lt $k.Count) { $k[$ix] } else { $k[0] } }) -eq $verdicts[$backend].Kind) {
                 $knownFailures += $backend
                 $ledgerUsed[$name] = $true
             } else {
-                $kindDrift += ("{0}: ledger expects {1}, got {2}" -f $backend, $entry.Kind, $verdicts[$backend].Kind)
+                $kindDrift += ("{0}: ledger expects {1}, got {2}" -f $backend, $kindExpr, $verdicts[$backend].Kind)
             }
         } else {
             $unknownFailures += $backend
@@ -793,9 +793,10 @@ foreach ($case in $cases) {
 
     # --- ledger: an entry whose case now passes is a stale expectation
     if ($entry -and -not $ledgerUsed.ContainsKey($name)) {
-        $entryVerdict = $verdicts[$entry.Backend]
+        foreach ($lb in @($entry.Backend)) { $entryVerdict = $verdicts[$lb]
         if ($entryVerdict -and $entryVerdict.State -eq 'PASS') {
-            $staleNotes.Add(("{0}: ledgered as known {1} on {2} but it now passes - remove the entry" -f $name, $entry.Kind, $entry.Backend))
+                $staleNotes.Add(("{0}: ledgered as known {1} on {2} but it now passes - remove it from the entry" -f $name, $entry.Kind, $lb))
+            }
         }
     }
 
