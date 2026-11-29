@@ -4,10 +4,10 @@
 
 ## 当前基线
 
-截至 `v0.2.0-63`，miko 已具备以下工程能力：
+截至 `v0.2.0-64`，miko 已具备以下工程能力：
 
 - C++ 前端、LLVM 后端和自举后端能通过 45/45 difftest。
-- 自举编译器两代输出固定点 `AB16451EC52A704D`，每代通过 20/20 用例。
+- 自举编译器两代输出固定点 `B0056C281ECA9EE4`，每代通过 20/20 用例。
 - 15/15 个典型静态错误提供 `file:line:col` 和插入符。
 - Runtime 已有针对字符串的保守标记清扫 GC。
 - LLVM 后端已经生成 DWARF，发布包可被 `llvm-dwarfdump` 识别。
@@ -114,7 +114,7 @@ Windows 发布坚持使用 llvm-mingw，不依赖 MSVC 作为发布链接器。C
 ## 当前进度
 
 - 类型与错误模型：已建立 [`docs/TYPE_RULES.md`](TYPE_RULES.md) 规则矩阵，并由 `tools/type-matrix.ps1` 在 gate/release 中同时检查 C++ 与自举前端的 15 个拒绝规则。统一错误结构和正例矩阵仍待实现。
-- Runtime：已加入 `MikoFile` 显式文件句柄 API，支持打开、读写、查询状态、关闭和销毁。关闭后的句柄保持可查询状态，重复关闭返回 0，便于错误路径清理。句柄操作现在由跨平台锁串行化，`miko_file_write_all` 保证整段写入期间不被同一句柄的其他线程插入；多线程写入回归测试已加入。`file_open`、`file_write`、`file_close` 已接入解释器、C++ LLVM 后端和自举 LLVM 后端，语言层资源 API 开始可用。
+- Runtime：已加入 `MikoFile` 显式文件句柄 API，支持打开、读写、查询状态、关闭和销毁。关闭后的句柄保持可查询状态，重复关闭返回 0，便于错误路径清理。句柄操作现在由跨平台锁串行化，`miko_file_write_all` 保证整段写入期间不被同一句柄的其他线程插入；多线程写入回归测试已加入。`file_open`、`file_read`、`file_write`、`file_close` 已接入解释器、C++ LLVM 后端和自举 LLVM 后端，语言层资源 API 开始可用。
 - LLVM 工具链：macOS x64 已增加 LLVM 22.1.8 版本门禁，避免 Homebrew 升级后静默使用不兼容版本。完整的六平台版本矩阵仍待统一。
 
 ## 当前执行顺序

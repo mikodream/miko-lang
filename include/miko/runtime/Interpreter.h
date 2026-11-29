@@ -59,7 +59,7 @@ private:
     std::vector<std::string> errors_;
     long long rngSeed_;
     long long nextFileHandle_ = 1;
-    std::unordered_map<long long, std::unique_ptr<std::ofstream>> openFiles_;
+    std::unordered_map<long long, std::unique_ptr<std::fstream>> openFiles_;
 };
 
 } // namespace miko

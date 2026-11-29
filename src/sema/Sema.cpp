@@ -686,6 +686,18 @@ Type Sema::inferExpr(const Expr& expression) {
             return Type(TypeKind::I64);
         }
 
+        if (builtinName == "file_read") {
+            if (call->arguments().size() != 1) {
+                report(*call, "file_read expects exactly one argument");
+                return Type(TypeKind::String);
+            }
+            Type handleType = inferExpr(*call->arguments()[0]);
+            if (!handleType.isInteger()) {
+                report(*call->arguments()[0], "file_read expects an integer handle, got '" + handleType.name() + "'");
+            }
+            return Type(TypeKind::String);
+        }
+
         if (builtinName == "file_write") {
             if (call->arguments().size() != 2) {
                 report(*call, "file_write expects exactly two arguments");

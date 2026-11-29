@@ -824,7 +824,7 @@ name: "hello.miko"
 | 项 | 值 |
 | --- | --- |
 | difftest | `45 / 45`（34 用例 + 11 个 `.reject`） |
-| bootstrap 定点 | `AB16451EC52A704D`，两代一致，`3639600` 字节，`20 / 20` |
+| bootstrap 定点 | `B0056C281ECA9EE4`，两代一致，`3647407` 字节，`20 / 20` |
 | dwarf check | 通过（编译单元、子程序、行映射） |
 | static15 | `15 / 15` 带 `file:line:col` 和插入符 |
 | 编译自身峰值 | 16.2 MB（GC 前 640.6 MB） |
@@ -899,11 +899,11 @@ define i32 @main(...)  !dbg !7 {
 1. `verify-windows` 两个 job 都跑 dwarfcheck（完整检查，含链接产物）。
 2. dwarfcheck 增加一条**IR 层**断言：带 `!dbg` 的 `define` 体内，每条 `call` 也必须带 `!dbg`。这条不依赖链接器，所以在链接不了目标平台的机器上同样成立。它对 `v0.2.0-55` 的产物报 2 处违规，对修好的编译器报 0 处。
 
-定点随源码改变，从 `F873D37296DBC1A1` 变为 `7D93916D417DC252`，再因语言层文件句柄用例和后端 ABI 增量变为 `AB16451EC52A704D`（`3554991` → `3610636` → `3639600` 字节），`release.yml` 里钉的值同步更新。
+定点随源码改变，从 `F873D37296DBC1A1` 变为 `7D93916D417DC252`，再因语言层文件句柄用例和后端 ABI 增量变为 `AB16451EC52A704D`，本次加入 `file_read` 后变为 `B0056C281ECA9EE4`（`3554991` → `3610636` → `3639600` → `3647407` 字节），`release.yml` 里钉的值同步更新。
 
 ### 9.17 成熟跨平台高性能语言还差什么
 
-三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。类型系统新增 [`docs/TYPE_RULES.md`](docs/TYPE_RULES.md) 和 `type-matrix.ps1`，15 个静态拒绝规则由 C++ 与自举前端共同验证。runtime 的 `file_open`、`file_write`、`file_close` 已接入三套执行引擎，并由新增 difftest 用例验证。
+三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。类型系统新增 [`docs/TYPE_RULES.md`](docs/TYPE_RULES.md) 和 `type-matrix.ps1`，15 个静态拒绝规则由 C++ 与自举前端共同验证。runtime 的 `file_open`、`file_read`、`file_write`、`file_close` 已接入三套执行引擎，并由新增 difftest 用例验证。
 
 ### 9.18 没解决的
 

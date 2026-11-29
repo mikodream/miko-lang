@@ -3,8 +3,11 @@ fn main() {
     let handle: i64 = file_open(path, "wb");
     let wrote: bool = file_write(handle, "miko");
     let closed: bool = file_close(handle);
-    let text = read_file(path);
+    let reader: i64 = file_open(path, "rb");
+    let text = file_read(reader);
+    let reader_closed: bool = file_close(reader);
     print(wrote);
     print(closed);
     print(text);
+    print(reader_closed);
 }

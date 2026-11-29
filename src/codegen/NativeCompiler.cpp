@@ -308,6 +308,8 @@ private:
 
         auto* fileOpenType = llvm::FunctionType::get(int64Type, {ptrType, ptrType}, false);
         fileOpen_ = llvm::Function::Create(fileOpenType, llvm::Function::ExternalLinkage, "miko_file_open_handle", module_.get());
+        auto* fileReadType = llvm::FunctionType::get(ptrType, {int64Type}, false);
+        fileRead_ = llvm::Function::Create(fileReadType, llvm::Function::ExternalLinkage, "miko_file_read_handle", module_.get());
         auto* fileWriteType = llvm::FunctionType::get(int32Type, {int64Type, ptrType}, false);
         fileWrite_ = llvm::Function::Create(fileWriteType, llvm::Function::ExternalLinkage, "miko_file_write_handle", module_.get());
         auto* fileCloseType = llvm::FunctionType::get(int32Type, {int64Type}, false);
@@ -1616,6 +1618,14 @@ private:
             return {builder_.CreateCall(fileOpen_, {path.value, mode.value}, "file_open.handle"), Type(TypeKind::I64)};
         }
 
+        if (builtinName == "file_read") {
+            if (expression.arguments().size() != 1) {
+                throw std::runtime_error("file_read expects exactly one argument");
+            }
+            ValueInfo handle = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64));
+            return {builder_.CreateCall(fileRead_, {handle.value}, "file_read.text"), Type(TypeKind::String)};
+        }
+
         if (builtinName == "file_write") {
             if (expression.arguments().size() != 2) {
                 throw std::runtime_error("file_write expects exactly two arguments");
@@ -1626,7 +1636,8 @@ private:
                 throw std::runtime_error("file_write expects string content");
             }
             llvm::Value* result = builder_.CreateCall(fileWrite_, {handle.value, content.value}, "file_write.result");
-            return {result, Type(TypeKind::Bool)};
+            llvm::Value* success = builder_.CreateICmpNE(result, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0), "file_write.ok");
+            return {success, Type(TypeKind::Bool)};
         }
 
         if (builtinName == "file_close") {
@@ -1635,7 +1646,8 @@ private:
             }
             ValueInfo handle = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64));
             llvm::Value* result = builder_.CreateCall(fileClose_, {handle.value}, "file_close.result");
-            return {result, Type(TypeKind::Bool)};
+            llvm::Value* success = builder_.CreateICmpNE(result, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0), "file_close.ok");
+            return {success, Type(TypeKind::Bool)};
         }
 
         if (builtinName == "seed_i64") {
@@ -2219,6 +2231,15 @@ private:
             if (builtinName == "write_file") {
                 return Type::voidType();
             }
+            if (builtinName == "file_open") {
+                return Type(TypeKind::I64);
+            }
+            if (builtinName == "file_read") {
+                return Type(TypeKind::String);
+            }
+            if (builtinName == "file_write" || builtinName == "file_close") {
+                return Type(TypeKind::Bool);
+            }
             if (builtinName == "seed_i64") {
                 return Type::voidType();
             }
@@ -2622,6 +2643,7 @@ private:
     llvm::Function* readFile_ = nullptr;
     llvm::Function* writeFile_ = nullptr;
     llvm::Function* fileOpen_ = nullptr;
+    llvm::Function* fileRead_ = nullptr;
     llvm::Function* fileWrite_ = nullptr;
     llvm::Function* fileClose_ = nullptr;
     llvm::Function* argAt_ = nullptr;

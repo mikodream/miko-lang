@@ -218,13 +218,33 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         if (arguments.size() != 2) {
             throw std::runtime_error("file_open expects exactly two arguments");
         }
-        auto file = std::make_unique<std::ofstream>(arguments[0].asString(), std::ios::binary | std::ios::out);
+        const std::string mode = arguments[1].asString();
+        std::ios::openmode flags = std::ios::binary;
+        if (mode.find('r') != std::string::npos) { flags |= std::ios::in; }
+        if (mode.find('w') != std::string::npos) { flags |= std::ios::out | std::ios::trunc; }
+        if (mode.find('a') != std::string::npos) { flags |= std::ios::out | std::ios::app; }
+        if (mode.find('+') != std::string::npos) { flags |= std::ios::in | std::ios::out; }
+        auto file = std::make_unique<std::fstream>(arguments[0].asString(), flags);
         if (!*file) {
             return Value::integer(0);
         }
         const long long handle = nextFileHandle_++;
         openFiles_.emplace(handle, std::move(file));
         return Value::integer(handle);
+    }
+
+    if (builtinName == "file_read") {
+        if (arguments.size() != 1) {
+            throw std::runtime_error("file_read expects exactly one argument");
+        }
+        const long long handle = arguments[0].asInteger();
+        const auto it = openFiles_.find(handle);
+        if (it == openFiles_.end()) {
+            return Value::string("");
+        }
+        std::ostringstream buffer;
+        buffer << it->second->rdbuf();
+        return Value::string(buffer.str());
     }
 
     if (builtinName == "file_write") {

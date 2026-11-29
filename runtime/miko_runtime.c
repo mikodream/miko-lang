@@ -913,6 +913,36 @@ long long miko_file_open_handle(const char* path, const char* mode) {
     return (long long)(intptr_t)file;
 }
 
+char* miko_file_read_handle(long long handle) {
+    MikoFile* file = (MikoFile*)(intptr_t)handle;
+    if (file == NULL) {
+        return miko_str_alloc(0);
+    }
+    miko_file_lock(file);
+    if (!miko_file_is_open_unlocked(file)) {
+        miko_file_unlock(file);
+        return miko_str_alloc(0);
+    }
+    long start = ftell(file->stream);
+    if (start < 0 || fseek(file->stream, 0, SEEK_END) != 0) {
+        miko_file_unlock(file);
+        return miko_str_alloc(0);
+    }
+    long end = ftell(file->stream);
+    if (end < start || fseek(file->stream, start, SEEK_SET) != 0) {
+        miko_file_unlock(file);
+        return miko_str_alloc(0);
+    }
+    size_t length = (size_t)(end - start);
+    char* result = miko_str_alloc(length);
+    size_t read = fread(result, 1, length, file->stream);
+    if (read != length) {
+        result = miko_str_resize(result, read);
+    }
+    miko_file_unlock(file);
+    return result;
+}
+
 int miko_file_write_handle(long long handle, const char* content) {
     MikoFile* file = (MikoFile*)(intptr_t)handle;
     return miko_file_write_all(file, content, (size_t)miko_str_len(content));
