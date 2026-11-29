@@ -20,6 +20,9 @@ size_t miko_file_write(MikoFile* file, const void* buffer, size_t bytes);
 int miko_file_write_all(MikoFile* file, const void* buffer, size_t bytes);
 int miko_file_close(MikoFile* file);
 void miko_file_destroy(MikoFile* file);
+long long miko_file_open_handle(const char* path, const char* mode);
+int miko_file_write_handle(long long handle, const char* content);
+int miko_file_close_handle(long long handle);
 
 #ifdef __cplusplus
 }

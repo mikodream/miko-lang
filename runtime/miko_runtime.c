@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
+#include <stdint.h>
 
 #include "miko_runtime.h"
 
@@ -905,6 +906,26 @@ void miko_file_destroy(MikoFile* file) {
     miko_file_close(file);
     miko_file_destroy_lock(file);
     free(file);
+}
+
+long long miko_file_open_handle(const char* path, const char* mode) {
+    MikoFile* file = miko_file_open(path, mode);
+    return (long long)(intptr_t)file;
+}
+
+int miko_file_write_handle(long long handle, const char* content) {
+    MikoFile* file = (MikoFile*)(intptr_t)handle;
+    return miko_file_write_all(file, content, (size_t)miko_str_len(content));
+}
+
+int miko_file_close_handle(long long handle) {
+    MikoFile* file = (MikoFile*)(intptr_t)handle;
+    if (file == NULL) {
+        return 0;
+    }
+    int result = miko_file_close(file);
+    miko_file_destroy(file);
+    return result;
 }
 
 // 1 when the path can be opened for reading, 0 otherwise.

@@ -306,6 +306,13 @@ private:
         auto* writeFileType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_), {ptrType, ptrType}, false);
         writeFile_ = llvm::Function::Create(writeFileType, llvm::Function::ExternalLinkage, "miko_write_file", module_.get());
 
+        auto* fileOpenType = llvm::FunctionType::get(int64Type, {ptrType, ptrType}, false);
+        fileOpen_ = llvm::Function::Create(fileOpenType, llvm::Function::ExternalLinkage, "miko_file_open_handle", module_.get());
+        auto* fileWriteType = llvm::FunctionType::get(int32Type, {int64Type, ptrType}, false);
+        fileWrite_ = llvm::Function::Create(fileWriteType, llvm::Function::ExternalLinkage, "miko_file_write_handle", module_.get());
+        auto* fileCloseType = llvm::FunctionType::get(int32Type, {int64Type}, false);
+        fileClose_ = llvm::Function::Create(fileCloseType, llvm::Function::ExternalLinkage, "miko_file_close_handle", module_.get());
+
         auto* argAtType = llvm::FunctionType::get(ptrType, {int64Type}, false);
         argAt_ = llvm::Function::Create(argAtType, llvm::Function::ExternalLinkage, "miko_arg_at", module_.get());
 
@@ -1597,6 +1604,40 @@ private:
             return {nullptr, Type::voidType()};
         }
 
+        if (builtinName == "file_open") {
+            if (expression.arguments().size() != 2) {
+                throw std::runtime_error("file_open expects exactly two arguments");
+            }
+            ValueInfo path = emitExpr(*expression.arguments()[0]);
+            ValueInfo mode = emitExpr(*expression.arguments()[1]);
+            if (path.type.kind() != TypeKind::String || mode.type.kind() != TypeKind::String) {
+                throw std::runtime_error("file_open expects string path and mode");
+            }
+            return {builder_.CreateCall(fileOpen_, {path.value, mode.value}, "file_open.handle"), Type(TypeKind::I64)};
+        }
+
+        if (builtinName == "file_write") {
+            if (expression.arguments().size() != 2) {
+                throw std::runtime_error("file_write expects exactly two arguments");
+            }
+            ValueInfo handle = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64));
+            ValueInfo content = emitExpr(*expression.arguments()[1]);
+            if (content.type.kind() != TypeKind::String) {
+                throw std::runtime_error("file_write expects string content");
+            }
+            llvm::Value* result = builder_.CreateCall(fileWrite_, {handle.value, content.value}, "file_write.result");
+            return {result, Type(TypeKind::Bool)};
+        }
+
+        if (builtinName == "file_close") {
+            if (expression.arguments().size() != 1) {
+                throw std::runtime_error("file_close expects exactly one argument");
+            }
+            ValueInfo handle = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64));
+            llvm::Value* result = builder_.CreateCall(fileClose_, {handle.value}, "file_close.result");
+            return {result, Type(TypeKind::Bool)};
+        }
+
         if (builtinName == "seed_i64") {
             if (expression.arguments().size() != 1) {
                 throw std::runtime_error("seed_i64 expects exactly one argument");
@@ -2580,6 +2621,9 @@ private:
     llvm::Function* toStringF64_ = nullptr;
     llvm::Function* readFile_ = nullptr;
     llvm::Function* writeFile_ = nullptr;
+    llvm::Function* fileOpen_ = nullptr;
+    llvm::Function* fileWrite_ = nullptr;
+    llvm::Function* fileClose_ = nullptr;
     llvm::Function* argAt_ = nullptr;
     llvm::Function* strcmp_ = nullptr;
     llvm::Function* runCommand_ = nullptr;

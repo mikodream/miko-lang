@@ -1,0 +1,10 @@
+fn main() {
+    let path = "out/runtime-handle-test.txt";
+    let handle: i64 = file_open(path, "wb");
+    let wrote: bool = file_write(handle, "miko");
+    let closed: bool = file_close(handle);
+    let text = read_file(path);
+    print(wrote);
+    print(closed);
+    print(text);
+}

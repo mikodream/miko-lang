@@ -3,7 +3,9 @@
 #include "miko/ast/Ast.h"
 #include "miko/runtime/Value.h"
 
+#include <fstream>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -56,6 +58,8 @@ private:
     std::vector<std::unordered_map<std::string, VariableInfo>> scopes_;
     std::vector<std::string> errors_;
     long long rngSeed_;
+    long long nextFileHandle_ = 1;
+    std::unordered_map<long long, std::unique_ptr<std::ofstream>> openFiles_;
 };
 
 } // namespace miko

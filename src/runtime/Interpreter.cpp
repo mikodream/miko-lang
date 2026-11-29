@@ -27,6 +27,8 @@ bool Interpreter::run(const Program& program) {
     functions_.clear();
     scopes_.clear();
     enums_.clear();
+    openFiles_.clear();
+    nextFileHandle_ = 1;
 
     for (const auto& enumeration : program.enums()) {
         std::unordered_map<std::string, long long> members;
@@ -210,6 +212,47 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
             throw std::runtime_error("failed to write file '" + arguments[0].asString() + "'");
         }
         return Value::voidValue();
+    }
+
+    if (builtinName == "file_open") {
+        if (arguments.size() != 2) {
+            throw std::runtime_error("file_open expects exactly two arguments");
+        }
+        auto file = std::make_unique<std::ofstream>(arguments[0].asString(), std::ios::binary | std::ios::out);
+        if (!*file) {
+            return Value::integer(0);
+        }
+        const long long handle = nextFileHandle_++;
+        openFiles_.emplace(handle, std::move(file));
+        return Value::integer(handle);
+    }
+
+    if (builtinName == "file_write") {
+        if (arguments.size() != 2) {
+            throw std::runtime_error("file_write expects exactly two arguments");
+        }
+        const long long handle = arguments[0].asInteger();
+        const auto it = openFiles_.find(handle);
+        if (it == openFiles_.end()) {
+            return Value::boolean(false);
+        }
+        *it->second << arguments[1].asString();
+        return Value::boolean(static_cast<bool>(*it->second));
+    }
+
+    if (builtinName == "file_close") {
+        if (arguments.size() != 1) {
+            throw std::runtime_error("file_close expects exactly one argument");
+        }
+        const long long handle = arguments[0].asInteger();
+        const auto it = openFiles_.find(handle);
+        if (it == openFiles_.end()) {
+            return Value::boolean(false);
+        }
+        it->second->close();
+        const bool closed = static_cast<bool>(*it->second);
+        openFiles_.erase(it);
+        return Value::boolean(closed);
     }
 
     if (builtinName == "seed_i64") {

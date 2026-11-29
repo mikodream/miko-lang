@@ -670,6 +670,50 @@ Type Sema::inferExpr(const Expr& expression) {
             return Type::voidType();
         }
 
+        if (builtinName == "file_open") {
+            if (call->arguments().size() != 2) {
+                report(*call, "file_open expects exactly two arguments");
+                return Type(TypeKind::I64);
+            }
+            Type pathType = inferExpr(*call->arguments()[0]);
+            Type modeType = inferExpr(*call->arguments()[1]);
+            if (pathType.kind() != TypeKind::String) {
+                report(*call->arguments()[0], "file_open expects a string path, got '" + pathType.name() + "'");
+            }
+            if (modeType.kind() != TypeKind::String) {
+                report(*call->arguments()[1], "file_open expects a string mode, got '" + modeType.name() + "'");
+            }
+            return Type(TypeKind::I64);
+        }
+
+        if (builtinName == "file_write") {
+            if (call->arguments().size() != 2) {
+                report(*call, "file_write expects exactly two arguments");
+                return Type(TypeKind::Bool);
+            }
+            Type handleType = inferExpr(*call->arguments()[0]);
+            Type contentType = inferExpr(*call->arguments()[1]);
+            if (!handleType.isInteger()) {
+                report(*call->arguments()[0], "file_write expects an integer handle, got '" + handleType.name() + "'");
+            }
+            if (contentType.kind() != TypeKind::String) {
+                report(*call->arguments()[1], "file_write expects string content, got '" + contentType.name() + "'");
+            }
+            return Type(TypeKind::Bool);
+        }
+
+        if (builtinName == "file_close") {
+            if (call->arguments().size() != 1) {
+                report(*call, "file_close expects exactly one argument");
+                return Type(TypeKind::Bool);
+            }
+            Type handleType = inferExpr(*call->arguments()[0]);
+            if (!handleType.isInteger()) {
+                report(*call->arguments()[0], "file_close expects an integer handle, got '" + handleType.name() + "'");
+            }
+            return Type(TypeKind::Bool);
+        }
+
         if (builtinName == "seed_i64") {
             if (call->arguments().size() != 1) {
                 report(*call, "seed_i64 expects exactly one argument");

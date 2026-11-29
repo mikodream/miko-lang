@@ -1709,7 +1709,8 @@ fn is_identifier(tok: string): bool {
 pub fn is_builtin_name(name: string): bool {
     return name == "print" || name == "len" || name == "input" || name == "arg_count"
         || name == "arg_at" || name == "char_at" || name == "substring" || name == "read_file"
-        || name == "write_file" || name == "exit" || name == "eprint"
+        || name == "write_file" || name == "file_open" || name == "file_write" || name == "file_close"
+        || name == "exit" || name == "eprint"
         || name == "run_command" || name == "file_exists" || name == "mono_ms"
         || name == "clock_ms" || name == "seed_i64" || name == "rand_i64"
         || name == "to_string_i64" || name == "to_string_bool" || name == "to_string_char"
@@ -2205,6 +2206,27 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
     if callee == "write_file" {
         let s2: GenState = st_emit(second.state, "call void @miko_write_file(ptr " + first.value + ", ptr " + second.value + ")");
         return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
+    }
+    if callee == "file_open" {
+        let t: NameResult = st_new_temp(second.state);
+        let s2: GenState = st_emit(t.state, t.name + " = call i64 @miko_file_open_handle(ptr " + first.value + ", ptr " + second.value + ")");
+        return TokResult { state: s2, pos: 0, value: t.name, ty: "i64" };
+    }
+    if callee == "file_write" {
+        let handle: TokResult = coerce_i64(first.state, first.value, first.ty);
+        let t: NameResult = st_new_temp(second.state);
+        let s2: GenState = st_emit(t.state, t.name + " = call i32 @miko_file_write_handle(i64 " + handle.value + ", ptr " + second.value + ")");
+        let c: NameResult = st_new_temp(s2);
+        let s3: GenState = st_emit(c.state, c.name + " = icmp ne i32 " + t.name + ", 0");
+        return TokResult { state: s3, pos: 0, value: c.name, ty: "i1" };
+    }
+    if callee == "file_close" {
+        let handle: TokResult = coerce_i64(first.state, first.value, first.ty);
+        let t: NameResult = st_new_temp(handle.state);
+        let s2: GenState = st_emit(t.state, t.name + " = call i32 @miko_file_close_handle(i64 " + handle.value + ")");
+        let c: NameResult = st_new_temp(s2);
+        let s3: GenState = st_emit(c.state, c.name + " = icmp ne i32 " + t.name + ", 0");
+        return TokResult { state: s3, pos: 0, value: c.name, ty: "i1" };
     }
     if callee == "exit" {
         let code: TokResult = coerce_value(first.state, first.value, first.ty, "i32");
@@ -3070,6 +3092,9 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare ptr @miko_substring(ptr, i64, i64)\n");
     out = append_str(out, "declare ptr @miko_read_file(ptr)\n");
     out = append_str(out, "declare void @miko_write_file(ptr, ptr)\n");
+    out = append_str(out, "declare i64 @miko_file_open_handle(ptr, ptr)\n");
+    out = append_str(out, "declare i32 @miko_file_write_handle(i64, ptr)\n");
+    out = append_str(out, "declare i32 @miko_file_close_handle(i64)\n");
     out = append_str(out, "declare ptr @miko_input()\n");
     out = append_str(out, "declare i32 @miko_str_cmp(ptr, ptr)\n");
     out = append_str(out, "declare i64 @miko_str_len(ptr)\n");
