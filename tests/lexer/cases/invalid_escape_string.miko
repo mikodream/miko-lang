@@ -1,0 +1,4 @@
+fn main() {
+    print("\q");
+    print("bad \xG1 hex");
+}

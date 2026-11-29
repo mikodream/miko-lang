@@ -1,0 +1,6 @@
+fn main() {
+    let a = 1_;
+    let b = 1__0;
+    let c = 1e;
+    let d = 1e+;
+}

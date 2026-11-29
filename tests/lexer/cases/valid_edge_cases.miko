@@ -1,0 +1,33 @@
+// Every literal form the lexer must keep accepting. The regression runner
+// requires zero diagnostics for this file and the exact token stream in
+// valid_edge_cases.expected, so tightening a rule cannot silently reject a
+// program that compiles today.
+fn main() {
+    // 0x / 0b / 0o radix integers, with separators between digits.
+    let hex = 0xFF;
+    let hex_sep = 0xFF_FF;
+    let bin = 0b1010;
+    let oct = 0o777;
+
+    // Digit separators and exponent forms.
+    let grouped = 1_000_000;
+    let exp = 1e5;
+    let exp_sign = 1.5e-3;
+    let frac = 3.25;
+    let plain = 42;
+
+    // String escapes, including \x42 for 'B'.
+    let s = "A\x42C";
+    let quotes = "a \"b\" c";
+    let slash = "back\\slash";
+    let ctl = "\t\r\n";
+    let empty = "";
+
+    // Char escapes.
+    let letter = 'a';
+    let hex_char = '\x41';
+    let quote_char = '\'';
+    let nl_char = '\n';
+
+    print(hex + bin + oct);
+}

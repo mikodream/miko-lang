@@ -1,0 +1,8 @@
+// The three malformed character literals the frozen E_LEX_UNTERMINATED_CHAR code
+// covers (docs/DIAGNOSTICS.md: "未闭合或缺少有效字符"). The code is the same for
+// all three; the message names the actual defect.
+fn main() {
+    let empty = '';
+    let multi = 'ab';
+    let open = 'x;
+}

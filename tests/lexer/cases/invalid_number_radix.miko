@@ -1,0 +1,6 @@
+fn main() {
+    let a = 0b102;
+    let b = 0x;
+    let c = 0o18;
+    let d = 0x_FF;
+}

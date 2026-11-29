@@ -71,6 +71,7 @@ struct Token {
     TokenKind kind = TokenKind::Invalid;
     std::string lexeme;
     SourceLocation location;
+    SourceSpan span{};
 };
 
 const char* tokenKindName(TokenKind kind);
