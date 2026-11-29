@@ -625,11 +625,23 @@ function Get-MikoEnv {
         [string]$SelfCompiler = '',
         [string]$ControlCase = '',
         [int]$ProbeTimeoutMs = 180000,
-        # Skip the lineage control probe. Only for callers that are about to *create*
-        # the compiler (the rebuild path): the probe needs a working compiler to run,
-        # so demanding one there would deadlock the recovery with its own diagnosis.
-        # Everything except the probe still runs, so a missing SDK or clang is still
-        # reported before any work starts.
+        # DANGEROUS. THIS TURNS OFF THE ONLY DETECTOR, SO YOU GET A CONFIDENT READING IN A BROKEN
+        # ENVIRONMENT INSTEAD OF A REFUSAL.
+        #
+        # The control probe - compile one trivial program through the real lineage and watch it
+        # succeed - is the only thing that distinguishes "the environment was prepared" from "the
+        # environment was reported as prepared". Everything else here is configuration checking:
+        # it can say VcvarsPath is set and TMP is writable while clang still cannot find stdio.h.
+        #
+        # The one legitimate use is a caller that is about to *create* the compiler (the rebuild
+        # path): the probe needs a working compiler to drive, so demanding one there would deadlock
+        # the recovery with its own diagnosis. Everything except the probe still runs, so a missing
+        # SDK or clang is still reported before any work starts.
+        #
+        # Any other caller wants the probe. A runner about to *use* the compiler especially wants
+        # it: run-in-vs-env.ps1 passed this switch for a while, and as a result it ran harnesses
+        # under a broken environment and reported their failures as harness defects. Nothing
+        # looked wrong - the wrapper printed a readiness report and proceeded.
         [switch]$SkipControl
     )
 
@@ -741,7 +753,11 @@ function Get-MikoEnv {
     # "the compiler is broken" would be the exact lie this task exists to remove.
     $lineage = [pscustomobject]@{ Ran = $false; Ok = $false; ExitCode = $null; Detail = ''; EnvKind = '' }
     if ($SkipControl) {
-        $evidence.Add('control: skipped by request (the caller is about to build the compiler)')
+        # Loud on purpose. A caller that reaches this line has just disabled the only check that
+        # can tell a prepared environment from a described one, and the natural failure mode of
+        # that mistake is not an error - it is a plausible reading.
+        $evidence.Add('control: SKIPPED BY REQUEST - the environment was NOT proven; readiness here means "configuration looks right", not "compiling works"')
+        Write-Warning ('Get-MikoEnv -SkipControl: the lineage control probe was skipped, so this verdict does not prove the C toolchain works. Anything measured under it can be an environment failure wearing the costume of a defect. Legitimate only when the caller is about to build the compiler.')
     } elseif ($problems.Count -eq 0) {
         if (-not $SelfCompiler -or -not (Test-Path $SelfCompiler)) {
             $problems.Add([pscustomobject]@{

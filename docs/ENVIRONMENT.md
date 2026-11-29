@@ -174,3 +174,47 @@ The way that stayed invisible is recorded as `F6` in `docs/PERF_FINDINGS.md`:
 
 Registering leaves a trace in `CMakeLists.txt`; running leaves none. Whoever inspects the trace
 believes they inspected the behaviour.
+
+---
+
+## 9. Working in a shared checkout
+
+This repository is one working tree shared by several seats, and they edit files at the same time.
+
+> **Never `git add -A`, `git add .` or `git commit -a` here.** Stage by name, and print
+> `git diff --cached --name-only` before committing to check each path's owner.
+
+The reason is not "the commit gets messy". It is that **another seat's unfinished change gets frozen
+into history and that seat does not know**, after which its baseline readings and its gate readings
+are anchored to a tree it never meant to publish. Those readings look normal, which is what makes it
+survive.
+
+This has already happened once. A commit was made with `git add -A` and swept in another seat's
+`compiler/main_ll.miko`, `dist/miko-link.*`, a dozen untracked process documents, and one file this
+seat was explicitly told not to touch. It was undone with `git reset --soft HEAD~1` and re-committed
+by name, and the untracked files were left exactly as found.
+
+What a shared tree looks like legitimately, and is not a defect: modified files pending another
+seat's commit, and untracked planning documents. That is the normal state, and it is precisely why
+the rule above has to exist.
+
+---
+
+## 10. Switches that disable the only detector
+
+`Get-MikoEnv -SkipControl` turns off the lineage control probe — the one check that can distinguish
+"the environment was prepared" from "the environment was reported as prepared". Everything else in
+that function is configuration checking: it can report `VcvarsPath` set and `TMP` writable while
+clang still cannot find `stdio.h`.
+
+It carries a warning in its parameter comment and emits `Write-Warning` when used. It has one
+legitimate caller: the rebuild path, which is about to *create* the compiler and would otherwise
+deadlock the recovery with its own diagnosis.
+
+Its misuse is what this section is about. `run-in-vs-env.ps1` passed it for a while, and the effect
+was not a failure — the wrapper printed a readiness report and proceeded, running harnesses under a
+broken environment and reporting **their** failures as harness defects. Environment failures wearing
+the costume of defects is the single most expensive confusion in this project's history, and here it
+was living inside the environment preparer itself.
+
+> A switch that can turn off the only detector is the most easily misused thing in the family.

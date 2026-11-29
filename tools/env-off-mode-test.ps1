@@ -102,8 +102,11 @@ try {
     } else {
         Write-Host '  ok: the failure names itself as ENV_UNREADY'
     }
-    # The strongest assertion here: the target must NOT have run. A wrapper that prints the right
-    # words and then runs anyway would pass every check above.
+    # THE ASSERTION THAT CARRIES THE WHOLE TEST. The other four - Unready produced, problems carry
+    # fixes, exit 78, ENV_UNREADY named - can all be satisfied by an implementation that prints a
+    # correct refusal and then runs the target anyway. Four green and one red, and only the red one
+    # is worth anything: it is answered by the filesystem rather than by reading the wrapper's
+    # intent. A wrapper saying it refused is not a wrapper that refused.
     if (Test-Path -LiteralPath $marker) {
         $failures.Add('the target ran despite the environment being unready - the wrapper reports but does not refuse')
     } else {

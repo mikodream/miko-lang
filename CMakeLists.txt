@@ -1667,6 +1667,25 @@ set_tests_properties(miko_env_off_mode_goes_unready PROPERTIES
     LABELS harness-selftest
 )
 
+# The wrapper declares -RepoRoot, so PowerShell binds it there and the target would never see it.
+# The target then falls back to its own default, which is usually the same directory - so nothing
+# looks wrong, and only naming a *different* root shows the difference. That is the shape of a
+# dropped argument: a confident answer about a tree the caller did not name.
+#
+# Every argument is asserted, not just -RepoRoot, including one the wrapper knows nothing about: the
+# next argument to be eaten will be whichever parameter the wrapper grows. Verified to go red by
+# pointing a copy of the wrapper at the wrong root - the other three assertions still passed, so the
+# failure is specific rather than a blanket red.
+add_test(NAME miko_env_forwards_arguments
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/passthrough-args-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_env_forwards_arguments PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)
+
 # ---------------------------------------------------------------- performance invariants
 #
 # bench.ps1 documents three tiers and says of T1, in its own header, "These gate CI". They
