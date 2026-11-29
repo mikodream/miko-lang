@@ -12,7 +12,11 @@
     #   3. When a ledgered case starts passing, the harness raises STALE-LEDGER and
     #      counts it as a failure. Otherwise the ledger silently becomes permanent.
     #
-    # Entries are keyed by case name. Backend is one of interp, cpp, self.
+    # Entries are keyed by case name. Backend is an array of interp, cpp, self: one entry
+    # can name several engines, because "one source defect that every engine reproduces
+    # faithfully" is the most common defect shape here and the single-valued form could
+    # not express it. The stale check loops over the array and reports one note per
+    # backend, so a multi-backend entry is not silently exempt from expiry.
 
     'module_private_error' = @{
         Backend = 'self'
@@ -81,4 +85,29 @@
     # each character's start and emits its bytes in order, and reverse_bytes keeps the old
     # byte-wise behaviour under a name that says so. The case stays - it asserts code point
     # semantics, which is exactly what was missing from the gate while this was broken.
+
+    # 58 and 59 were created on 2026-11-30 as the first cases to write down a shape that the gate
+    # had never asked about: an array whose element is a struct. Both are red today by design. They
+    # exist to turn a silent wrong answer into a visible red cell, and until they existed neither
+    # column was red for this shape - which is why the defect survived.
+    #
+    # Removal rule, same as 56: a reading on a current binary authorizes deletion. Not a diff that
+    # looks fixed, not a claim from the seat doing the work. T47a and T47b are done when the cases
+    # pass on all engines they name, and not before.
+
+    '58_struct_array_no_pointer' = @{
+        Backend = 'cpp'
+        Kind    = 'DIFF'
+        Owner   = 'miko-runtime'
+        Task    = 'T47a'
+        Note    = 'An array of pointer-free structs is supposed to work: docs/T16_PLAN.md puts [T; N] with a pointer-free T on the original malloc path with no overhead, so this is the case that shape is entitled to. Measured 2026-11-30 on interp=ok, cpp=DIFF, self=REJECT. cpp compiles it and reads back garbage: writing {11,22}{33,44}{55,66} into [Wide{i64,i64}; 3] and reading back by index gave 4297063168 / 0 / 4297063184 / 140718370100033 / 4297063200 / 0 - the first field of each element looks like an address and the second is zero, with no diagnostic. Two element widths are covered on purpose: {i64,i64} is aligned and a stride bug can survive it by accident, while {i64,i32} is 16 bytes with 4 bytes of tail padding and an element size summed from declared field widths (12) walks through it wrongly from the second element on. Values are distinct and non-zero in every field because all zeros cannot distinguish "never written" from "written correctly", and that ambiguity is exactly what cpp returns today. NOT LEDGERED BUT ALSO FAILING: self rejects this same case with "error: array of length 3 initialised with 6 element(s)" - it counts struct FIELDS as array ELEMENTS. That is a second, different defect, and this entry cannot record it: Kind is a single value and self fails as REJECT while cpp fails as DIFF, so naming self here makes the entry match neither backend (measured: "58 [self: ledger expects , got REJECT]"). Reported rather than papered over; either Kind becomes per-backend, or the field-count defect gets its own case name.'
+    }
+
+    '59_struct_array_with_pointer_rejected' = @{
+        Backend = 'cpp'
+        Kind    = 'ACCEPTED'
+        Owner   = 'miko-runtime'
+        Task    = 'T47b'
+        Note    = 'An array whose element type holds a managed pointer must be refused at compile time in Miko terms. Measured 2026-11-30: cpp accepts the program with no diagnostic and the resulting binary dies with exit -1073741819 (0xC0000005, access violation) - so the compiler hands the user a crash instead of a rejection. self rejects, but the rejection is the field-count bug described in 58 ("array of length 2 initialised with 4 element(s)") and therefore is not evidence about pointer safety; the case does not count that as the boundary being honoured. interp is excluded deliberately and that exclusion is the content of the case: the interpreter has no collector, so nothing can be freed, so it runs this correctly - an engine boundary, not a type boundary, the same stance 44_vec_struct_element_rejected takes and the same wording it uses, "declines rather than corrupts". The rejection must arrive as a Miko compile error; a clang message about LLVM struct types is the error being outsourced, not reported.'
+    }
 }

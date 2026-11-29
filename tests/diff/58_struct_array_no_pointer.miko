@@ -1,0 +1,105 @@
+// An array of structs whose element type holds no managed pointers must work. Per
+// docs/T16_PLAN.md, [T; N] with a pointer-free T takes the original malloc path with no
+// overhead, so nothing about this program is supposed to be hard: write three elements,
+// read them back, check they did not disturb each other.
+//
+// Measured on 2026-11-30, before this case existed, on a program of this exact shape:
+//
+//   cpp-llvm   compiled, then read back 633013795128 / 0 / 633013795144 / 0 / ...
+//              - the first field looks like an address and the second is always zero.
+//              Wrong answers, no diagnostic. Silent.
+//   self-llvm  "error: array of length 2 initialised with 4 element(s)" - it counted
+//              struct FIELDS as array ELEMENTS. Loud, but loud for the wrong reason,
+//              which is why this case does not accept "something errored" as a pass.
+//
+// The values are chosen so that the two ways of being wrong are distinguishable. All
+// zeros would not do it: reading back 0 from an element that was never written and
+// reading back 0 from an element that was written with 0 are the same observation, and
+// the cpp failure above produces exactly those zeros from a program that wrote 11 and
+// 22. So every field gets a distinct non-zero value, and adjacent elements get different
+// values, because a stride error that overlays element 1 on element 0 is invisible if
+// both hold the same number.
+//
+// Two element widths, not one. {i64, i64} is the aligned, comfortable shape, and it is
+// the one a stride bug is most likely to survive by accident. {i64, i32} is not: the
+// struct is 16 bytes with 4 bytes of tail padding, so an element size computed by
+// summing declared field widths (8 + 4 = 12) walks 12 bytes at a time through 16-byte
+// elements and reads garbage from the second element onward. Narrow-then-wide and
+// narrow-then-padding are the shapes T37 and T43 were both about.
+//
+// interp is included on purpose: the interpreter gets this right today, and that is the
+// answer this case demands of the other two engines. Its presence is what makes the
+// case a statement about correctness rather than a snapshot of two broken backends.
+//
+// WHAT THIS CASE CANNOT SEE, stated here so that a green is not read as more than it is:
+// it compares stdout, and stdout can agree while the structure is still wrong. Measured
+// by miko-runtime: `let a: [Cell; 3];` produces `alloca i64` - one i64, not an array of
+// three elements. A backend that allocated one scalar and then happened to write and read
+// through the same wrong offsets would print the right six numbers. So this case asserts
+// results and does not assert structure, and the allocation shape is verified separately
+// on the -emit-ir side (T47a criterion 6: the IR must contain
+// `alloca [3 x %struct.Wide]`). A green here means "the numbers come back", which is
+// necessary and not sufficient - do not read it as "arrays of structs are fine".
+struct Wide {
+    a: i64,
+    b: i64,
+}
+
+struct Narrow {
+    a: i64,
+    b: i32,
+}
+
+fn main() {
+    // --- shape 1: {i64, i64}, stride 16 ---
+    let wide: [Wide; 3] = [
+        Wide { a: 0, b: 0 },
+        Wide { a: 0, b: 0 },
+        Wide { a: 0, b: 0 }
+    ];
+    wide[0] = Wide { a: 11, b: 22 };
+    wide[1] = Wide { a: 33, b: 44 };
+    wide[2] = Wide { a: 55, b: 66 };
+
+    // --- shape 2: {i64, i32}, stride 16 with 4 bytes of tail padding ---
+    let narrow: [Narrow; 3] = [
+        Narrow { a: 0, b: 0 },
+        Narrow { a: 0, b: 0 },
+        Narrow { a: 0, b: 0 }
+    ];
+    narrow[0] = Narrow { a: 101, b: 102 };
+    narrow[1] = Narrow { a: 103, b: 104 };
+    narrow[2] = Narrow { a: 105, b: 106 };
+
+    // Every field of every element, printed rather than compared: a mismatch shows which
+    // field and which index went wrong instead of only that something did.
+    print("wide="
+        + to_string_i64(wide[0].a) + "," + to_string_i64(wide[0].b) + ","
+        + to_string_i64(wide[1].a) + "," + to_string_i64(wide[1].b) + ","
+        + to_string_i64(wide[2].a) + "," + to_string_i64(wide[2].b));
+
+    print("narrow="
+        + to_string_i64(narrow[0].a) + "," + to_string_i64(narrow[0].b) + ","
+        + to_string_i64(narrow[1].a) + "," + to_string_i64(narrow[1].b) + ","
+        + to_string_i64(narrow[2].a) + "," + to_string_i64(narrow[2].b));
+
+    // Adjacent elements must not overlay each other. Stated as its own fact so that a
+    // stride error reports as "elements collide" rather than as a wall of wrong numbers.
+    let wide_disjoint = wide[0].a != wide[1].a && wide[1].a != wide[2].a;
+    let wide_b_disjoint = wide[0].b != wide[1].b && wide[1].b != wide[2].b;
+    let narrow_disjoint = narrow[0].a != narrow[1].a && narrow[1].a != narrow[2].a;
+    let narrow_b_disjoint = narrow[0].b != narrow[1].b && narrow[1].b != narrow[2].b;
+    print("disjoint="
+        + to_string_bool(wide_disjoint) + "," + to_string_bool(wide_b_disjoint) + ","
+        + to_string_bool(narrow_disjoint) + "," + to_string_bool(narrow_b_disjoint));
+
+    // A field read must equal what was written into that same index. This is what the cpp
+    // failure above violates while still printing three elements without complaint.
+    let wide_ok = wide[0].a == 11 && wide[0].b == 22
+        && wide[1].a == 33 && wide[1].b == 44
+        && wide[2].a == 55 && wide[2].b == 66;
+    let narrow_ok = narrow[0].a == 101 && narrow[0].b == 102
+        && narrow[1].a == 103 && narrow[1].b == 104
+        && narrow[2].a == 105 && narrow[2].b == 106;
+    print("roundtrip=" + to_string_bool(wide_ok) + "," + to_string_bool(narrow_ok));
+}

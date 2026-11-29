@@ -1,0 +1,42 @@
+// An array whose element type holds a managed pointer must be refused by the LLVM
+// backends, not compiled into something that looks supported. This is 44's argument,
+// applied to [T; N] instead of vec<T>.
+//
+// 44_vec_struct_element_rejected states the position this case inherits, in its own
+// words: supporting the shape "needs a scan callback per struct layout that knows where
+// the pointers are inside each element", and until that exists "this backend cannot yet
+// make it safe, so it declines rather than corrupts". The same sentence governs here.
+// Nothing about an array storage buffer makes the pointer inside each element reachable:
+// it is ordinary malloc'd memory the collector never looks at, so every string an element
+// carries can be freed while the array still holds it.
+//
+// This is an ENGINE boundary, not a TYPE boundary, and the interp exclusion is what says
+// so - the same arrangement 46_vec_struct_interp_runs_it uses. The interpreter has no
+// collector, so nothing can be freed, so it runs this program correctly. A rejection case
+// alone cannot tell a user whether to redesign their program or to use another engine;
+// the exclusion is what makes that difference legible.
+//
+// Where the error is required to happen: at the Miko level. Measured on 2026-11-30, the
+// self-hosted backend emitted IR that clang rejected with
+// "%struct.Wide but expected 'i64'" - a type error surfaced by the linker stage of a
+// different toolchain, in a message about LLVM struct types that no Miko user wrote.
+// That is the error being outsourced rather than reported. A compiler that hands its
+// users clang's opinion of its own broken IR has not diagnosed anything, so this case
+// requires the rejection to arrive as a Miko compile error before any IR is produced.
+//
+// The .expected file holds only the [backends=...] marker: with .reject present, difftest
+// treats the case as a compile-time negative and reads the marker to learn which engines
+// it is about. See 44 for why that pairing had to become possible in tools/bootstrap.ps1.
+struct Owned {
+    flag: bool,
+    name: string,
+}
+
+fn main() {
+    let rows: [Owned; 2] = [
+        Owned { flag: true, name: to_string_i64(7) },
+        Owned { flag: false, name: to_string_i64(9) }
+    ];
+    print(rows[0].name);
+    print(rows[1].name);
+}
