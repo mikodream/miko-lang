@@ -903,7 +903,7 @@ define i32 @main(...)  !dbg !7 {
 
 ### 9.17 成熟跨平台高性能语言还差什么
 
-三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。
+三项最高优先级问题和验收条件已整理到 [`docs/MATURITY.md`](docs/MATURITY.md)。当前基础设施已经落地：runtime 增加显式 `MikoFile` 生命周期 API，句柄操作使用跨平台锁，`miko_file_write_all` 保证整段写入，gate 和 release 都执行生命周期及四线程写入测试；Linux、macOS x64、macOS arm64 的 LLVM 版本门禁和 Windows llvm-mingw 版本标签也已进入 release。类型系统新增 [`docs/TYPE_RULES.md`](docs/TYPE_RULES.md) 和 `type-matrix.ps1`，15 个静态拒绝规则由 C++ 与自举前端共同验证。
 
 ### 9.18 没解决的
 

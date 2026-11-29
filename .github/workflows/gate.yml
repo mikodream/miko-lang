@@ -167,6 +167,12 @@ jobs:
           pwsh -NoProfile -File tools\static15.ps1 .
           if ($LASTEXITCODE -ne 0) { throw "static error diagnostics are incomplete" }
 
+      - name: Type rules agree across C++ and self-hosted frontends
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\type-matrix.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "type rule matrix diverged" }
+
       - name: Bootstrap the self-hosted compiler twice
         shell: pwsh
         run: |

@@ -277,6 +277,12 @@ jobs:
           pwsh -NoProfile -File tools\static15.ps1 . -Compiler stage1/miko
           if ($LASTEXITCODE -ne 0) { throw "static error diagnostics are incomplete" }
 
+      - name: Type rules agree across C++ and self-hosted frontends
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\type-matrix.ps1 -RepoRoot . -CppCompiler build/miko -SelfCompiler stage1/miko
+          if ($LASTEXITCODE -ne 0) { throw "type rule matrix diverged" }
+
       # The fixed point was only ever proven on the gate's one machine. It turns out
       # the hash is the same everywhere - 7D93916D417DC252 on all four of these
       # platforms and on Windows - because the IR carries no target triple and no
