@@ -1,7 +1,25 @@
-# stdlib-diff.ps1 - three-engine agreement over every tests/stdlib case.
+# stdlib-diff.ps1 - every tests/stdlib case is compiled by all three engines.
 #
-# Every case runs through three engines: the interpreter, the C++ compiler's IR and
-# the self-hosted compiler's IR. Each is compared against the case's .expected.
+# What each column actually asserts
+# ---------------------------------
+# The three columns do NOT assert the same thing, and the difference matters:
+#
+#   interp      runs the case (`--run`) and compares stdout against the case's
+#               `.expected`. A real answer comparison.
+#   cpp-llvm    compiles to IR (`--compile --emit-ir`) and asserts exit 0 plus a
+#               well-formed module on disk. It never links and never runs.
+#   self-llvm   same: `--emit-ir`, exit 0, module present. Never links, never runs.
+#
+# So this harness answers "does it compile, and does the interpreter print the
+# expected text" - it does NOT answer "do the three engines agree on the answer".
+# That question belongs to tools/difftest.ps1, whose Run-Cpp links the IR into an
+# executable and runs it, then compares all three engines against each other.
+#
+# This distinction is load-bearing, not pedantry. During T4 the `to_string_char`
+# defect produced perfectly legal IR - a headerless pointer - that compiled cleanly
+# on both LLVM backends and exploded only at run time when `len` read `text-16`.
+# Any "is the output correct" criterion attached to this harness would have gone
+# green on a broken compiler. If you need output correctness, gate on difftest.
 #
 # The defect this file exists to stop repeating
 # --------------------------------------------
@@ -404,6 +422,14 @@ foreach ($case in $cases) {
 }
 
 $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+
+# What each column means, printed next to the numbers so the table cannot be read as
+# three equivalent checks. One line per column, stated as the assertion it is.
+Write-Host 'stdlib-diff: column criteria:'
+Write-Host 'stdlib-diff:   interp    = ran the case and its stdout equals .expected'
+Write-Host 'stdlib-diff:   cpp-llvm  = compiled to IR with exit 0; the module was not linked or run'
+Write-Host 'stdlib-diff:   self-llvm = compiled to IR with exit 0; the module was not linked or run'
+Write-Host 'stdlib-diff: output equality across all three engines is difftest''s job, not this harness''s.' -ForegroundColor DarkGray
 
 $passed = @($rows | Where-Object { $_.Status -eq 'PASS' }).Count
 Write-Host ("stdlib-diff: pass={0}/{1} real-defects={2} unexpected-pass={3} environment-unready={4}" -f `

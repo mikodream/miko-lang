@@ -27,6 +27,10 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `vec<T>` 类型声明 | ✓ | ✓ | ✗ | **P0-STD-003，设计决定不补（路线 c）** |
 | `vec_new/push/pop/get/set/len/clear/reserve` | ✓ | ✓ | ✗ | 同上 |
 | 函数级模块拼接（只编可达函数） | — | — | ✓ | 自举专属机制，另两引擎整模块编译 |
+| `to_string_char`，入参在 `0..255` | ✓ | ✓ | ✓ | 字节语义既定：`char` 是一个字节 |
+| `to_string_char`，入参越界 | 报错 | 静默截断 | 静默截断 | **尚未对齐（T4b，并入 T6）** |
+
+`to_string_char` 越界那一行不是能力边界，是**待修的不一致**：解释器对 `code < 0 || code > 255` 抛 `to_string_char code out of range`（`src/runtime/Interpreter.cpp:416`），两个编译后端按 `(char)value` 静默截断（`runtime/miko_runtime.c:1463`）。三条路径都能编译、都能跑，只是结果不同——所以在它修好之前，**越界码位上的三引擎差分没有定义**，不要把这类差异当成新的回归。细节见 `docs/TYPE_RULES.md`「已知不一致」。
 
 ### vec：为什么是能力边界而不是缺陷
 

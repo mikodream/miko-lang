@@ -178,11 +178,26 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 | `tests/frontend/run.ps1`（前端拒绝契约） | ✅ | ✅ | — | 直接对编译器的 lexer/parser 断言，不经过程序输出 |
 | `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | Windows 上 MSVC 链接出的 exe 没有调试段，只能查 IR 元数据；见下 |
 | `bootstrap.ps1 -Generations 3`（收敛） | ✅ | ✅ | ✅ | |
-| `ctest -L p0-stdlib`（`miko_stdlib_diff`） | ⏸ 未接入 | ⏸ 未接入 | — | 见下「为什么它还没进门禁」 |
+| `ctest -L p0-stdlib`（`miko_stdlib_diff`） | ⏸ 未接入 | ⏸ 未接入 | — | 见下「两个 harness 的分工」 |
 
-**为什么 `ctest -L p0-stdlib` 还没进门禁。** 它跑的是 `miko_stdlib_diff`，而这个测试在 P0-STD-001/003/004 修完之前**按设计就是失败的**：实测 `pass=1/5 real-defects=4`，退出码 `4`。直接接进 gate，门禁就会为一个已经登记过的原因变红；而在 workflow 里钉一个"期望失败数"常量，则是定点哈希常量那个病的复发 —— 底下的数字一动，常量就开始说谎。
+**两个 harness 的分工：一个判"能否编译"，一个判"答案是否相同"。**
 
-它进门禁的条件是**让台账承载期望，而不是让 workflow 承载**：把那几个失败的 stdlib 用例登记进 `tools/known-defects.psd1`，断言「退出码 == 台账里该套件的登记条数」。这样修掉一条却不删台账会红，冒出新缺陷也会红。这需要用例到 P0-STD 编号的映射、以及 `tools/stdlib-diff.ps1` 的后缀感知，两者都属 T3 范围。
+这是本表最容易被读错的一条，所以单独写：
+
+| | `stdlib-diff.ps1` | `difftest.ps1` |
+|---|---|---|
+| `interp` 列 | **真跑**（`--run`），stdout 与 `.expected` 比对 | 真跑，三引擎互相比对 |
+| `cpp-llvm` 列 | **只编译**：exit 0 + IR 文件存在；不 link、不 run | **link 成 exe 后真执行**，比对 stdout |
+| `self-llvm` 列 | **只编译**：exit 0 + IR 文件存在；不 link、不 run | link 后真执行，比对 stdout |
+| 回答的问题 | 能不能编译出来 + 解释器的输出对不对 | 三个引擎的答案是否一致 |
+
+**任何"输出正确性"判据必须挂 `difftest`，不能挂 `stdlib-diff`。** 这不是措辞洁癖：T4 期间 `to_string_char` 的缺陷产出的是**完全合法的 IR**（无头指针），两个 LLVM 后端都编译得干干净净，只在运行时 `len` 去读 `text-16` 才炸。把"输出对不对"挂在 stdlib-diff 上，会在一个坏编译器上报绿。stdlib-diff 每一列到底断言什么，它自己的输出里也逐列打印了。
+
+**为什么 `ctest -L p0-stdlib` 还没进门禁。** 早先的理由是它**按设计必然失败**（当时 `pass=1/5 real-defects=4`，退出码 `4`），接进门禁会让门禁为一个已登记的原因变红；而在 workflow 里钉一个"期望失败数"常量，是定点哈希常量那个病的复发 —— 底下的数字一动，常量就开始说谎。
+
+T3 之后这条理由已经消失：现在实测 `pass=11/11 real-defects=0`，退出码 `0`。**剩下的唯一原因只是接入本身是一次 workflow 改动**，属门禁维护方的改动，不在本轮范围。接入时应当直接跑它，不要引入"期望失败数"这类常量。
+
+那个"让台账承载期望"的形态（断言「退出码 == 台账里该套件的登记条数」）仍然值得保留为原则：它让"修好一条却不删台账"和"冒出新缺陷"都会红。只是目前没有该套件的登记条目，这条断言暂时退化为"退出码 == 0"。
 
 **`dwarfcheck` 为什么在 Windows 上只能查 IR。** MSVC 工具链链接出的可执行文件**一个调试段都没有** —— DWARF 没有，CodeView 也没有 —— 所以在那里断言"exe 里有 DWARF"等于在报链接器的事实，不是编译器的事实。编译器能控制的是 IR 里的元数据，`-IROnly` 查的就是这个。Linux job 用同一个 clang 既产 IR 又链接，所以那边跑全量（段、行表都查）。
 

@@ -38,7 +38,7 @@
 
 两者都是"数值进入 `char`"，只拒绝其中一个。收紧的方向有两个：让 `char` 参与算术时提升为数值类型（需要同时改 `src/sema/Type.cpp` 与自举前端 `compiler/main_ll.miko` 的类型检查），或者让 `char` 的算术结果不再隐式视为 `char`。两方向都会改变现有程序的定型，因此不在局部修复中处理。
 
-另一条待对齐项：`to_string_char` 对越界码位的处理三引擎不一致——解释器对 `code < 0 || code > 255` 报 `to_string_char code out of range`，原生侧按 `(char)value` 静默截断。字节语义本身是该语言的既定设计边界（`string` 是 UTF-8 字节序列，`char` 是一个字节，`len` 与 `char_at` 均按字节计），但越界行为需要统一。
+另一条待对齐项：`to_string_char` 对越界码位的处理三引擎不一致——解释器对 `code < 0 || code > 255` 报 `to_string_char code out of range`（`src/runtime/Interpreter.cpp:416`），原生侧按 `(char)value` 静默截断（`runtime/miko_runtime.c:1463`）。字节语义本身是该语言的既定设计边界（`string` 是 UTF-8 字节序列，`char` 是一个字节，`len` 与 `char_at` 均按字节计），但**越界输入的行为尚未对齐**——立为 **T4b**（并入 T6，runtime 席位）。在它修好之前，越界码位上的三引擎差分结果**没有定义**，不要把这条不一致当成新的回归。
 
 ## 验收命令
 
