@@ -14,34 +14,67 @@
 # The third check is the one that matters. .debug_* sections alone prove nothing:
 # the mingw CRT ships its own, so a binary with no miko metadata still has them.
 #
-# -IROnly stops after the first group. Use it on a toolchain that cannot carry debug
-# info into the executable at all: the Windows gate links through the MSVC
-# toolchain, and the executable it produces there has no debug sections of any kind,
-# so asserting that DWARF arrived would report a fact about the linker rather than
-# about the compiler. The release job links with llvm-mingw and checks everything.
+# Exit codes
+# ----------
+# This harness used to skip the artifact assertions when it could not find
+# llvm-dwarfdump and still exit 0. That is the same lie as a test that reports
+# "Skipped" and returns success: the step looks green while having checked less than
+# it claims. The rule here is that unchecked is never green.
+#
+#   0    every assertion this invocation was asked to make was made, and held
+#   1    an assertion failed - that is a defect in the compiler
+#   78   nothing could be checked because the environment is not ready (EX_CONFIG):
+#        no usable toolchain, no llvm-dwarfdump, or a dwarfdump whose major version
+#        does not match the clang that produced the artifact
+#
+# -IROnly is the one deliberate reduction, and it is a *request*, not a fallback:
+# it stops after the IR group because the caller knows the platform's linker cannot
+# carry debug info into the executable. The release job links with clang's own
+# linker and checks everything; the Windows gate asks for -IROnly explicitly. The
+# tier actually checked is printed either way, so a log can be read afterwards
+# without guessing which one ran.
+#
+# Why the tool is searched rather than assumed
+# --------------------------------------------
+# A first version consulted only PATH and concluded the tool was absent while two
+# copies sat on the same machine. "Not found" without "and here is where I looked"
+# sends the reader to install something they already have. The search order and the
+# version check live in tools/lib/miko-env.ps1 (Resolve-MikoDwarfDump), and every
+# location examined is printed when nothing usable turns up.
+#
+# The version check is not decoration: a dwarfdump from a different LLVM major than
+# the clang that emitted the artifact can read it and return a confident wrong
+# answer, so a mismatch is refused rather than reported as a result.
 
 param(
     [string]$RepoRoot = ".",
     [string]$Compiler = "",
     [string]$DwarfDump = "",
     [string]$Objdump = "",
+    [ValidateSet('auto', 'require', 'off')][string]$EnvMode = 'auto',
     [switch]$IROnly
 )
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-outcome.ps1')
 $RepoRoot = (Resolve-Path $RepoRoot).Path
 # No .exe literal: the artifact has no suffix on Unix.
 if ($Compiler -eq "") { $Compiler = Join-Path $RepoRoot "dist/miko$((Get-MikoExeSuffix))" }
-if ($DwarfDump -eq "") {
-    foreach ($candidate in @("llvm-dwarfdump", "llvm-dwarfdump.exe")) {
-        $found = Get-Command $candidate -ErrorAction SilentlyContinue
-        if ($found) { $DwarfDump = $found.Source; break }
-    }
+
+# --- environment ------------------------------------------------------------
+# Resolved here rather than left to the caller. The harness spawns the compiler,
+# which spawns clang through system(): a run without the SDK in place and with the
+# inherited TMP fails inside clang with "unable to make temporary file: permission
+# denied", which used to surface as exit 1 - an environment gap reported as a code
+# error. A gate whose correctness depends on the caller remembering to wrap it in a
+# developer shell is not a gate.
+$envState = Get-MikoEnv -RepoRoot $RepoRoot -Mode $EnvMode -SelfCompiler $Compiler
+if ($envState.Mode -ne 'Ready') {
+    Write-MikoEnvReport -Env $envState -Prefix 'dwarf-check'
+    Write-Host "dwarf-check: ENV_UNREADY: nothing was checked, so this is not a pass (exit 78)"
+    exit 78
 }
-# No early exit when dwarfdump is missing: the IR assertions do not need it, and
-# returning here would skip them on a machine that happens not to have the tool.
-# The exe part checks for it where it is used.
 
 # Private per-invocation scratch (tools/lib/miko-workdir.ps1): the fixed out/dwarf-check
 # was recursively deleted at startup, so two concurrent runs destroyed each other's
@@ -69,10 +102,23 @@ $prefix = Join-Path $work "linecheck"
 # With -IROnly the compile stops at the IR, so no linker and no C runtime are
 # involved: the assertions there are about what the compiler emits, and linking
 # would only add ways for the run to fail over something that is not being checked.
-if ($IROnly) { $emit = & $Compiler --emit-ir $src $prefix 2>&1 } else { $emit = & $Compiler $src $prefix 2>&1 }
-if ($LASTEXITCODE -ne 0) {
+$compileArgs = if ($IROnly) { @('--emit-ir', $src, $prefix) } else { @($src, $prefix) }
+$emit = Invoke-MikoCaptured -Exe $Compiler -Arguments $compileArgs -WorkingDirectory $RepoRoot `
+    -TimeoutMs 180000 -EnvInjection $envState.Env -EnvUnset $envState.EnvUnset
+
+if ($emit.ExitCode -ne 0) {
+    $detail = (($emit.Stderr + "`n" + $emit.Stdout) | Out-String).Trim()
+    $envKind = Get-MikoEnvFailureKind $detail
+    if ($envKind) {
+        # The compiler could not run for an environmental reason. Reporting this as
+        # "compile FAILED" would name the code as the culprit.
+        Write-Host "dwarf-check: ENV_UNREADY($envKind): the compiler could not link its own output"
+        Write-Host $detail
+        Write-Host "dwarf-check: nothing was checked, so this is not a pass (exit 78)"
+        exit 78
+    }
     Write-Host "dwarf-check: compile FAILED"
-    Write-Host ($emit | Out-String).Trim()
+    Write-Host $detail
     exit 1
 }
 
@@ -150,10 +196,55 @@ function Test-DebugNames {
 }
 
 if ($IROnly) {
-    $script:dwarfSkipped = "artifact assertions skipped on request (-IROnly): the compiler's output is the IR"
-} elseif ($DwarfDump -eq "" -or -not (Test-Path $DwarfDump)) {
-    $script:dwarfSkipped = "artifact assertions skipped: no llvm-dwarfdump available to read the debug info"
+    # Not a skip: the caller asked for this tier. Said out loud so a log records
+    # which grade of check ran.
+    $script:dwarfTier = "requested tier: IR only (-IROnly) - artifact assertions were not requested"
 } else {
+    # The expected major comes from the clang that links the artifact, which is the
+    # authority on which LLVM is in use here.
+    $expectedMajor = 0
+    if ($envState.LinkScriptClang -and $envState.LinkScriptClang.ClangVersion -match '(?i)clang version\s+(\d+)') {
+        $expectedMajor = [int]$Matches[1]
+    }
+
+    $dump = Resolve-MikoDwarfDump -RepoRoot $RepoRoot -Explicit $DwarfDump -ExpectedMajor $expectedMajor
+    if (-not $dump.Path) {
+        Write-Host "dwarf-check: ENV_UNREADY(NO_DWARFDUMP): no usable llvm-dwarfdump was found"
+        Write-Host "dwarf-check: searched these locations:"
+        foreach ($line in $dump.Searched) { Write-Host ("dwarf-check:   - " + $line) }
+        Write-Host "dwarf-check: the artifact assertions need it to read the debug info; install LLVM 22.x" `
+            "or pass -DwarfDump <path>, or set MIKO_DWARFDUMP"
+        Write-Host "dwarf-check: artifact assertions were NOT made, so this is not a pass (exit 78)"
+        exit 78
+    }
+    if ($dump.Mismatch) {
+        Write-Host ("dwarf-check: ENV_UNREADY(DWARFDUMP_VERSION): {0} is LLVM {1} but the artifact is produced by clang {2}.x" -f `
+                $dump.Path, $dump.Version, $expectedMajor)
+        Write-Host "dwarf-check: a dwarfdump from another major can read this artifact and report the wrong thing," `
+            "so it is refused rather than trusted"
+        # If the automatic search would have found a matching one, say where: the
+        # answer the reader needs is usually one path away, not "install LLVM".
+        $alternative = $dump.Candidates | Where-Object { $_.Major -eq $expectedMajor } | Select-Object -First 1
+        if ($alternative) {
+            Write-Host ("dwarf-check: an LLVM {0}.x build is available at {1}; pass it as -DwarfDump to use it" -f `
+                    $expectedMajor, $alternative.Path)
+        } else {
+            Write-Host ("dwarf-check: point at an LLVM {0}.x build (-DwarfDump <path> or MIKO_DWARFDUMP); searched:" -f $expectedMajor)
+        }
+        foreach ($line in $dump.Searched) { Write-Host ("dwarf-check:   - " + $line) }
+        Write-Host "dwarf-check: artifact assertions were NOT made, so this is not a pass (exit 78)"
+        exit 78
+    }
+    if ($dump.Major -eq 0) {
+        # Unreadable version is not a pass either: the check exists to compare, and
+        # "probably fine" is the class of reasoning this file was fixed to remove.
+        Write-Host ("dwarf-check: ENV_UNREADY(DWARFDUMP_VERSION): could not read a version from {0}" -f $dump.Path)
+        Write-Host "dwarf-check: cannot confirm it matches the clang that produced the artifact (exit 78)"
+        exit 78
+    }
+    $DwarfDump = $dump.Path
+    $script:dwarfTool = ("artifact assertions read by {0} (LLVM {1}, via {2})" -f $dump.Path, $dump.Version, $dump.Via)
+
     $target = $exe
     $what = "the executable"
     if ($IsMacOS) {
@@ -202,6 +293,7 @@ if ($IROnly) {
                 $failures.Add("line table maps code to $($seen.Count) source line(s); expected at least 2")
             } else {
                 $script:dwarfWhere = $what
+                $script:dwarfLines = $seen.Count
             }
         }
     }
@@ -213,10 +305,12 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 
-if ($script:dwarfSkipped) {
-    Write-Host "dwarf-check: IR carries compile unit, subprograms and locations"
-    Write-Host ("dwarf-check: " + $script:dwarfSkipped)
+Write-Host "dwarf-check: IR carries compile unit, subprograms and locations"
+if ($IROnly) {
+    Write-Host ("dwarf-check: " + $script:dwarfTier)
 } else {
-    Write-Host ("dwarf-check: compile unit, subprograms and line mappings present in " + $script:dwarfWhere)
+    Write-Host ("dwarf-check: compile unit, subprograms and line maps present in " + $script:dwarfWhere +
+        " (" + $script:dwarfLines + " distinct source lines)")
+    Write-Host ("dwarf-check: " + $script:dwarfTool)
 }
 exit 0

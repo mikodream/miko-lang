@@ -176,7 +176,7 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 | `static15.ps1`（诊断位置与插入符） | ✅ | ✅ | ✅ | |
 | `type-matrix.ps1`（类型规则一致性） | ✅ | ✅ | ✅ | |
 | `tests/frontend/run.ps1`（前端拒绝契约） | ✅ | ✅ | — | 直接对编译器的 lexer/parser 断言，不经过程序输出 |
-| `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | Windows 上 MSVC 链接出的 exe 没有调试段，只能查 IR 元数据；见下 |
+| `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | 档位是被**请求**的，不是按平台猜的：`-IROnly` 只验 IR，全量才验产物；见下 |
 | `bootstrap.ps1 -Generations 3`（收敛） | ✅ | ✅ | ✅ | |
 | `ctest -L p0-stdlib`（`miko_stdlib_diff`） | ⏸ 未接入 | ⏸ 未接入 | — | 见下「两个 harness 的分工」 |
 
@@ -199,9 +199,53 @@ T3 之后这条理由已经消失：现在实测 `pass=11/11 real-defects=0`，�
 
 那个"让台账承载期望"的形态（断言「退出码 == 台账里该套件的登记条数」）仍然值得保留为原则：它让"修好一条却不删台账"和"冒出新缺陷"都会红。只是目前没有该套件的登记条目，这条断言暂时退化为"退出码 == 0"。
 
-**`dwarfcheck` 为什么在 Windows 上只能查 IR。** MSVC 工具链链接出的可执行文件**一个调试段都没有** —— DWARF 没有，CodeView 也没有 —— 所以在那里断言"exe 里有 DWARF"等于在报链接器的事实，不是编译器的事实。编译器能控制的是 IR 里的元数据，`-IROnly` 查的就是这个。Linux job 用同一个 clang 既产 IR 又链接，所以那边跑全量（段、行表都查）。
+**`dwarfcheck` 验到哪一档，以及 78 是什么意思。**
 
-`miko_stdlib_diff` 当前**预期失败**：三条缺陷登记在 `tools/known-defects.psd1`（P0-STD-001 / 003 / 004，各自带 owner 与任务号）。台账是唯一事实来源，注释里不重复列清单 —— 两份清单会漂移，然后开始互相矛盾。
+两个档位，差别在**是否验产物**：
+
+| 档位 | 请求方式 | 断言 |
+|---|---|---|
+| IR 档 | `-IROnly` | IR 里有 `DICompileUnit`、`DISubprogram`、`DILocation`，没有残留 `;@miko` 标记，`!dbg` 不指向未定义节点，带 `!dbg` 的函数体内每个 `call` 也带 `!dbg` |
+| 全量档 | 不给 `-IROnly` | 上面全部，**外加**产物里 `--debug-info` / `--debug-line` 真的指名 `linecheck.miko`，且行表把代码映射到至少 2 个不同源码行 |
+
+档位是**调用方请求的**，不是脚本按平台猜的。脚本会把实际跑过的那一档打印出来，所以事后读日志不需要猜。
+
+**为什么不按平台自动降级。** 早先的说法是"Windows 上 MSVC 链接出的 exe 一个调试段都没有，所以只能查 IR"。前半句是真的，后半句是错的推论 —— 丢调试信息的是 **MSVC 链接器**，不是 Windows。实测（本机，clang 22.1.8 走 `lld-link`）：
+
+```
+dwarf-check: IR carries compile unit, subprograms and locations
+dwarf-check: compile unit, subprograms and line maps present in the executable (4 distinct source lines)
+dwarf-check: artifact assertions read by C:\Users\Administrator\env\llvm\bin\llvm-dwarfdump.exe (LLVM 22.1.6, ...)
+```
+
+`lld-link` 会保留 DWARF（它还会警告 `.debug_str` 段名超过 8 字符、走了非标准字符串表 —— 这正说明段真的进去了）。所以 Windows 上能不能验产物取决于**链接器**，而链接器是可以在同一台机器上换的。把它写死成"Windows = IR 档"，等于用一个环境事实永久降低断言强度；**请求**这个档位则把决定留在调用方手里，并且写在日志里。
+
+**78 = 环境未就绪，不是通过。** 和 `difftest` 的三态契约一致：
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 这次请求的每一段断言都做了，且都成立 |
+| `1` | 断言失败 —— 这是编译器的缺陷 |
+| `78` | 一段都没验成（EX_CONFIG）：工具链不可用、找不到 `llvm-dwarfdump`、或 dwarfdump 主版本与产出产物的 clang 不符 |
+
+`78` 存在的理由是这道门原先会**静默变绿**：找不到 `llvm-dwarfdump` 时它跳过产物断言却仍退 `0`，步骤看起来是绿的，实际什么都没验。**没验到的东西不能报绿。**
+
+配套的两件事：
+
+- **工具是搜出来的，不是假设的。** 第一版只查 `PATH`，于是在这台机器上得出"没有 dwarfdump"的结论 —— 而机器上有两份（22.1.6 在配置的 LLVM 目录、22.1.8 在 `C:\llvmtest\xz22`）。"找不到"而不给"找过哪里"，只会让读者去装一个他已有的东西。现在搜索顺序是：显式 `-DwarfDump` → `MIKO_DWARFDUMP` → 配置的 LLVM 目录（`MIKO_LLVM_DIR`、`LLVM_DIR`、CMake cache 的 `LLVM_DIR` 上溯 `bin/`）→ 链接步骤实际用的那个 clang 的目录 → `PATH` → 常见安装根。找不到时逐条打印。
+- **版本要匹配。** 用 23.x 的 dwarfdump 读 22.x 产物可能读得出、但读得不对，所以主版本不符即拒（`78`），并说明"另一份 22.x 在哪、怎么指过去"。自动搜索会**优先选版本匹配的那份**，而显式 `-DwarfDump` 指定的那份即使不匹配也不会被偷偷换掉 —— 指名一个工具是"就用这个"的意思。
+
+**环境不再依赖调用者的记忆。** 脚本自己走 `tools/lib/miko-env.ps1`（`Get-MikoEnv`），不再要求调用方记得套 `run-in-vs-env.cmd`。在这之前，直接裸跑会得到：
+
+```
+clang: error: unable to make temporary file: permission denied
+miko: linking failed with exit status 1
+exit=1
+```
+
+那是把"环境未就绪"报成"代码错误"。现在同样的裸跑退 `78` 并给出 `ENV_UNREADY(NO_TMP)` 与修复命令。门禁脚本的正确性不能依赖调用者的记忆。
+
+`miko_stdlib_diff` 现在**不再预期失败**：实测 `pass=11/11 real-defects=0`、退出码 `0`，台账里也没有该套件的登记条目（P0-STD-001/003/004 已随 T3 收口，剩下两条 `module_*` 属 `difftest` 那套）。台账始终是唯一事实来源，注释里不重复列清单 —— 两份清单会漂移，然后开始互相矛盾。
 
 ### 三态退出与 ctest 的 `SKIP_RETURN_CODE`
 

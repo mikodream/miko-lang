@@ -255,8 +255,241 @@ function Get-LinkScriptClang {
     }
 }
 
-function New-MikoProcessStartInfo {
+function Get-MikoLlvmSearchDirs {
     <#
+    .SYNOPSIS
+    Directories that may hold LLVM tools, most specific first.
+
+    The configured toolchain comes before PATH on purpose. A dwarfdump from a
+    different LLVM major than the clang that produced the artifact will happily read
+    it and return a confident wrong answer, and PATH is the least controlled place to
+    find one. Nothing here searches the filesystem broadly: every entry is derived
+    from something the caller can point at - an environment variable, the CMake
+    cache, or the clang the link step will actually use.
+
+    Reported with the reason it was included, because "not found" is useless without
+    "and here is everywhere I looked".
+    #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+
+    $result = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $push = {
+        param([string]$Dir, [string]$Via)
+        if ([string]::IsNullOrWhiteSpace($Dir)) { return }
+        $key = $Dir.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { return }
+        $seen[$key] = $true
+        $result.Add([pscustomobject]@{ Dir = $Dir; Via = $Via })
+    }
+
+    if ($env:MIKO_LLVM_DIR) {
+        & $push $env:MIKO_LLVM_DIR 'MIKO_LLVM_DIR'
+        & $push (Join-Path $env:MIKO_LLVM_DIR 'bin') 'MIKO_LLVM_DIR/bin'
+    }
+
+    # LLVM_DIR is what CMake was configured with; it names lib/cmake/llvm, so the
+    # tools sit two levels up in bin. Read from the environment first, then from the
+    # build tree, so a machine that was configured once keeps working without the
+    # variable being exported in every shell.
+    $llvmDir = $env:LLVM_DIR
+    $llvmVia = 'LLVM_DIR'
+    if (-not $llvmDir) {
+        foreach ($cache in @('build-vs-llvm', 'build')) {
+            $cachePath = Join-Path $RepoRoot (Join-Path $cache 'CMakeCache.txt')
+            if (-not (Test-Path $cachePath)) { continue }
+            $hit = Select-String -Path $cachePath -Pattern '^LLVM_DIR:[^=]*=(.+)$' | Select-Object -First 1
+            if ($hit) {
+                $llvmDir = $hit.Matches[0].Groups[1].Value.Trim()
+                $llvmVia = "CMake cache ($cache)"
+                break
+            }
+        }
+    }
+    if ($llvmDir) {
+        $root = ($llvmDir -replace '[\\/]+', '/') -replace '/+lib/cmake/llvm/?$', ''
+        & $push (Join-Path $root 'bin') "$llvmVia -> bin"
+        & $push $root $llvmVia
+    }
+
+    # The clang that links the artifact is the authority on which LLVM major is in
+    # use, so its own directory is a candidate before PATH is.
+    $linkClang = Get-LinkScriptClang -RepoRoot $RepoRoot
+    if ($linkClang.Clang) { & $push (Split-Path -Parent $linkClang.Clang) 'the clang the link step uses' }
+
+    return $result
+}
+
+function Resolve-MikoDwarfDump {
+    <#
+    .SYNOPSIS
+    Find a usable llvm-dwarfdump, or explain every place that was searched.
+
+    Also validates the major version against the expected one. This is not
+    decoration: reading 22.x output with a 23.x dwarfdump can succeed and mislead,
+    and a version gate that lives only in a wiki page is not a gate.
+
+    Returns Path='' when nothing usable was found, with Searched holding one line per
+    location examined. The caller turns that into EX_CONFIG rather than a pass.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [string]$Explicit = '',
+        [int]$ExpectedMajor = 0
+    )
+
+    $searched = New-Object System.Collections.Generic.List[string]
+    $exeSuffixLocal = Get-MikoExeSuffix
+    $names = @("llvm-dwarfdump$exeSuffixLocal")
+    if ($exeSuffixLocal -ne '') { $names += 'llvm-dwarfdump' } else { $names += 'llvm-dwarfdump.exe' }
+
+    # Every existing candidate is collected, then the one whose major matches is
+    # preferred. Stopping at the first file that exists would be wrong in a way that
+    # costs the reader real time: a machine can easily have a 23.x first on PATH and
+    # the pinned 22.x in the configured directory, and the useful answer there is
+    # "use the other one", not "version mismatch".
+    $candidates = New-Object System.Collections.Generic.List[object]
+    $addCandidate = {
+        param([string]$Path, [string]$Via)
+        if ([string]::IsNullOrWhiteSpace($Path)) { return }
+        if (-not (Test-Path $Path)) { return }
+        $full = (Resolve-Path $Path).Path
+        foreach ($existing in $candidates) { if ($existing.Path -eq $full) { return } }
+        $candidates.Add([pscustomobject]@{ Path = $full; Via = $Via })
+    }
+
+    # 1. An explicit path is a statement of intent and is tried first, but it is not
+    #    exempt from the version check, and it does not stop the search.
+    if ($Explicit) {
+        $searched.Add("explicit -DwarfDump: $Explicit")
+        & $addCandidate $Explicit 'explicit -DwarfDump'
+    }
+
+    # 2. Environment override, for machines where the tool lives somewhere unusual.
+    if ($env:MIKO_DWARFDUMP) {
+        $searched.Add("MIKO_DWARFDUMP: $env:MIKO_DWARFDUMP")
+        & $addCandidate $env:MIKO_DWARFDUMP 'MIKO_DWARFDUMP'
+    }
+
+    # 3. The configured LLVM directories, most specific first.
+    foreach ($entry in (Get-MikoLlvmSearchDirs -RepoRoot $RepoRoot)) {
+        foreach ($name in $names) {
+            $candidate = Join-Path $entry.Dir $name
+            $label = "$candidate ($($entry.Via))"
+            if ($searched -notcontains $label) { $searched.Add($label) }
+            & $addCandidate $candidate $entry.Via
+        }
+    }
+
+    # 4. PATH. Reported as a count plus any directory that actually held the tool:
+    #    dumping every entry of a developer PATH buries the part a reader can act on,
+    #    and the LLVM directories above are the actionable ones.
+    foreach ($name in @('llvm-dwarfdump', 'llvm-dwarfdump.exe')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) { & $addCandidate $cmd.Source 'PATH' }
+    }
+    $pathEntries = @($env:PATH -split [IO.Path]::PathSeparator | Where-Object { $_ })
+    $pathHits = 0
+    foreach ($dir in $pathEntries) {
+        foreach ($name in $names) {
+            if (Test-Path (Join-Path $dir $name)) { $pathHits++; break }
+        }
+    }
+    if ($pathHits -gt 0) {
+        $searched.Add("PATH: $pathHits of $($pathEntries.Count) directories hold a copy")
+    } else {
+        $searched.Add("PATH: $($pathEntries.Count) directories scanned, none held llvm-dwarfdump")
+    }
+
+    # 5. The usual install roots, named so the report shows them even when absent.
+    $roots = @()
+    if ($env:OS -eq 'Windows_NT') {
+        $roots += 'C:/Program Files/LLVM/bin'
+        if ($env:ProgramFiles) { $roots += (Join-Path $env:ProgramFiles 'LLVM/bin') }
+    } else {
+        $roots += '/usr/bin', '/usr/local/bin', '/opt/homebrew/opt/llvm/bin', '/usr/lib/llvm-22/bin', '/usr/lib/llvm-21/bin'
+    }
+    $rootSeen = @{}
+    foreach ($root in $roots) {
+        $rootKey = ($root -replace '[\\/]+', '/').ToLowerInvariant()
+        if ($rootSeen.ContainsKey($rootKey)) { continue }
+        $rootSeen[$rootKey] = $true
+        foreach ($name in $names) {
+            $candidate = Join-Path $root $name
+            $searched.Add("$candidate (common install root)")
+            & $addCandidate $candidate 'common install root'
+        }
+    }
+
+    # Version is read for every candidate before any of them is trusted with a
+    # comparison.
+    foreach ($candidate in $candidates) {
+        $candidate | Add-Member -NotePropertyName Version -NotePropertyValue '' -Force
+        $candidate | Add-Member -NotePropertyName Major -NotePropertyValue 0 -Force
+        try {
+            $out = (& $candidate.Path --version 2>&1 | Out-String)
+            if ($out -match '(?i)LLVM version\s+(\d+(?:\.\d+)*)') {
+                $candidate.Version = $Matches[1]
+            } elseif ($out -match '(?i)version\s+(\d+(?:\.\d+)*)') {
+                $candidate.Version = $Matches[1]
+            }
+            if ($candidate.Version) { $candidate.Major = [int]($candidate.Version -split '\.')[0] }
+        } catch {
+            $candidate.Version = ''
+        }
+    }
+
+    # Selection. An explicit path wins outright when it exists: naming a tool is a
+    # statement about which one to use, and silently substituting a different build
+    # would make -DwarfDump mean "a hint, unless I disagree". It is still version
+    # checked, so pointing it at the wrong major fails loudly with the reason.
+    #
+    # For the automatic search the opposite rule applies: prefer the candidate whose
+    # major matches, because a machine can carry several LLVM installs and the useful
+    # answer is to use the right one rather than to report that the first one found
+    # was wrong.
+    $explicitCandidate = $null
+    if ($Explicit) { $explicitCandidate = $candidates | Where-Object { $_.Via -eq 'explicit -DwarfDump' } | Select-Object -First 1 }
+
+    $chosen = $null
+    if ($explicitCandidate) {
+        $chosen = $explicitCandidate
+    } elseif ($ExpectedMajor -gt 0) {
+        $chosen = $candidates | Where-Object { $_.Major -eq $ExpectedMajor } | Select-Object -First 1
+    }
+    # Nothing matched the expected major: keep the first readable one so the caller can
+    # name what it found instead of only saying nothing worked.
+    if (-not $chosen) { $chosen = $candidates | Select-Object -First 1 }
+
+    $mismatch = ($chosen -and $ExpectedMajor -gt 0 -and $chosen.Major -gt 0 -and $chosen.Major -ne $ExpectedMajor)
+
+    # One line per location. The same file can be reached from two directions (the
+    # clang directory and a common install root, say), and repeating it reads as two
+    # separate attempts that both failed.
+    $uniqueSearched = New-Object System.Collections.Generic.List[string]
+    $seenLine = @{}
+    foreach ($line in $searched) {
+        $key = ($line -replace '\s+\([^()]*\)$', '').Trim().ToLowerInvariant()
+        if (-not $key.StartsWith('path:') -and -not $key.StartsWith('explicit') -and -not $key.StartsWith('miko_dwarfdump')) {
+            if ($seenLine.ContainsKey($key)) { continue }
+            $seenLine[$key] = $true
+        }
+        $uniqueSearched.Add($line)
+    }
+
+    return [pscustomobject]@{
+        Path          = if ($chosen) { $chosen.Path } else { '' }
+        Via           = if ($chosen) { $chosen.Via } else { '' }
+        Version       = if ($chosen) { $chosen.Version } else { '' }
+        Major         = if ($chosen) { $chosen.Major } else { 0 }
+        ExpectedMajor = $ExpectedMajor
+        Mismatch      = $mismatch
+        Candidates    = $candidates
+        Searched      = $uniqueSearched
+    }
+}
+
+function New-MikoProcessStartInfo {    <#
     .SYNOPSIS
     Build a ProcessStartInfo with the harness environment applied.
 
