@@ -1,187 +1,380 @@
-# bootstrap.ps1 - proves the self-hosted compiler actually works.
+# bootstrap.ps1 - does the self-hosted compiler converge, and does it work?
 #
-# The existing ctest `miko_llvm_selfhosted_miko_exe` compares the IR text of two
-# generations and stops there. That check stayed green while the compiler it
-# produced crashed on every input and emitted IR with the opcode missing
-# (`%t4 =  i64 %t3, 1`): an IR fixed point says nothing about whether the
-# binary that emits it can compile anything.
+# Two independent questions, both required
+# ----------------------------------------
+# 1. Does it *work*?  Every generation is used to compile the test corpus and the
+#    program output is compared against the case's .expected file. An IR fixed point
+#    says nothing about this: this repo has already had a fixed point while the
+#    compiler it produced crashed on every input and emitted IR with the opcode
+#    missing (`%t4 =  i64 %t3, 1`).
 #
-# This script closes that gap. For each generation it:
-#   1. compiles the compiler with the previous generation,
-#   2. links the IR through dist/miko-link.bat (the same path miko uses),
-#   3. runs the resulting compiler on every tests/diff case and compares the
-#      program output against the case's .expected file.
+# 2. Does it *converge*?  Generation N and generation N+1 must emit byte-identical IR.
 #
-# A generation only counts as good when it compiles programs correctly.
+# Why the assertion is between adjacent generations, and not across all of them
+# ---------------------------------------------------------------------------
+# The old script required every generation to share one hash and reported "IR is not a
+# fixed point" otherwise. On 2026-11-29 that fired with:
+#
+#     gen1 = ACFAD290B45D1665   (3812034 bytes)   stage0 built 10:49
+#     gen2 = C296908356F4C15A   (3810989 bytes)
+#     gen3 = C296908356F4C15A   (3810989 bytes)
+#
+# The compiler was fine. The *starting point* was old: dist/miko.exe had been built
+# from earlier sources, so the first generation faithfully reproduced the old compiler
+# and only the second settled onto the current one. A ladder's first rung is a
+# statement about the ladder's footing, not about the compiler. Requiring gen1 == gen2
+# therefore makes every stale artifact look like a language defect - which is the exact
+# failure this project keeps finding: an environment fact wearing the costume of a code
+# verdict.
+#
+# So: adjacent pairs. With -Generations 3 there are two of them, and convergence does
+# not depend on where the ladder started. The first generation is still reported,
+# labelled as the bootstrap transient when it differs from the second, so a reader can
+# see whether the ladder started from an artifact built by other sources.
+#
+# Freshness is checked rather than remembered (tools/lib/miko-stage0.ps1): if the
+# starting compiler predates the sources or has no recorded provenance, it is rebuilt
+# first, so the transient is usually a single generation wide.
+#
+# Exit codes (shared contract, tools/lib/miko-outcome.ps1):
+#   0    converged, and every generation compiled every case correctly
+#   N    N things went wrong (a list of them is printed)
+#   78   a prerequisite was missing (no stage0, no clang, no developer environment)
 
 [CmdletBinding()]
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-    [string]$StartCompiler,
-    [int]$Generations = 2,
-    [string]$WorkDir,
-    [int]$TimeoutMs = 600000
+    [string]$StartCompiler = '',
+    [int]$Generations = 3,
+    [string]$WorkDir = '',
+    [string]$LedgerPath = '',
+    [int]$TimeoutMs = 600000,
+    [ValidateSet('auto', 'require', 'off')][string]$EnvMode = 'auto',
+    [string]$Vcvars = '',
+    [switch]$NoRebuild,
+    [switch]$SkipCases,
+    [switch]$NoLedger,
+    [switch]$Json,
+    [switch]$Help
 )
 
 $ErrorActionPreference = 'Stop'
-$inv = [System.Globalization.CultureInfo]::InvariantCulture
+. (Join-Path $PSScriptRoot 'lib/miko-outcome.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-stage0.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
 
-# The linker is a .bat on Windows and a .sh everywhere else, and an executable has
-# no suffix on Unix. Without this the script only ran on the one Windows gate, so
-# the fixed point was only ever proven there; running it on the release platforms is
-# what shows the property holds per target rather than on a single machine.
-$onWindows = $true
-if ($env:OS -ne 'Windows_NT') { $onWindows = $false }
-$exeSuffix = ''
-if ($onWindows) { $exeSuffix = '.exe' }
-$linkScript = Join-Path $RepoRoot 'dist/miko-link.bat'
-if (-not $onWindows) { $linkScript = Join-Path $RepoRoot 'dist/miko-link.sh' }
-
-# Runs the linker on an IR file, returning the artifact path it should have written.
-function Invoke-Link {
-    param([string]$Ir, [string]$Prefix, [string]$WorkingDir)
-    $out = "$Prefix$exeSuffix"
-    if ($onWindows) {
-        return Invoke-Tool -Exe 'cmd.exe' -Arguments @('/c', $linkScript, $Ir, $out) -WorkingDir $WorkingDir
-    }
-    return Invoke-Tool -Exe 'bash' -Arguments @($linkScript, $Ir, $out) -WorkingDir $WorkingDir
+if ($Help) {
+    Write-Host 'bootstrap.ps1 - prove the self-hosted compiler converges and compiles correctly.'
+    Write-Host ''
+    Write-Host '  -Generations <n>   ladder length; the fixed point is asserted between adjacent'
+    Write-Host '                     generations, so n>=2 (default 3)'
+    Write-Host '  -NoRebuild         do not rebuild a stale starting compiler; report it and go on'
+    Write-Host '  -SkipCases         skip the behavioural check (convergence only)'
+    Write-Host '  -StartCompiler     starting compiler (default: dist/miko[.exe])'
+    Write-Host '  -EnvMode auto|require|off'
+    Write-Host '                     auto    enter vcvars64 / create a writable TMP (default)'
+    Write-Host '                     require diagnose only, never bootstrap (CI)'
+    Write-Host '                     off     strip INCLUDE/LIB/TMP'
+    Write-Host '  -LedgerPath        fixed-point ledger (default: tools/fixedpoint-ledger.json)'
+    Write-Host '  -NoLedger          verify without touching the ledger (read-only checkouts, CI)'
+    Write-MikoExitContract
+    exit 0
 }
 
-if (-not $StartCompiler) {
-    $StartCompiler = Join-Path $RepoRoot "dist/miko$exeSuffix"
-}
-if (-not $WorkDir) {
-    $WorkDir = Join-Path $RepoRoot 'out/bootstrap-check'
-}
-New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+$RepoRoot = (Resolve-Path $RepoRoot).Path
+$exeSuffix = Get-MikoExeSuffix
+if (-not $LedgerPath) { $LedgerPath = Join-Path $RepoRoot 'tools/fixedpoint-ledger.json' }
+# Private scratch directory per invocation (tools/lib/miko-workdir.ps1): two concurrent
+# ladders would otherwise overwrite each other's gen*.ll and report the mixture as a
+# divergence. Generation artifacts are kept, because a converged hash with no IR to
+# inspect is not evidence.
+$workDirInfo = New-HarnessWorkDir -RepoRoot $RepoRoot -Name 'bootstrap' -Explicit $WorkDir -Keep
+$WorkDir = $workDirInfo.Path
 
+$onWindows = ($env:OS -eq 'Windows_NT')
+$linkScript = if ($onWindows) { Join-Path $RepoRoot 'dist/miko-link.bat' } else { Join-Path $RepoRoot 'dist/miko-link.sh' }
+
+if ($Generations -lt 2) {
+    Write-Host 'bootstrap: -Generations must be at least 2: convergence is asserted between adjacent generations'
+    exit 1
+}
 if (-not (Test-Path $linkScript)) {
-    Write-Host "bootstrap: missing $linkScript"
-    exit 2
-}
-if (-not (Test-Path $StartCompiler)) {
-    Write-Host "bootstrap: missing start compiler $StartCompiler"
-    exit 2
+    Write-Host "bootstrap: ENV_UNREADY(NO_LINKER): missing $linkScript"
+    Write-Host 'bootstrap:   fix: git checkout -- dist/   (the link script is tracked)'
+    exit $script:MikoExitEnvUnready
 }
 
-function Invoke-Tool {
-    param([string]$Exe, [string[]]$Arguments, [string]$WorkingDir)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
-    foreach ($a in $Arguments) { [void]$psi.ArgumentList.Add($a) }
-    $psi.WorkingDirectory = $WorkingDir
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.UseShellExecute = $false
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $outTask = $p.StandardOutput.ReadToEndAsync()
-    $errTask = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($TimeoutMs)) {
-        try { $p.Kill() } catch { }
-        return [pscustomobject]@{ ExitCode = -1; Stdout = ''; Stderr = 'timeout' }
+# ---------------------------------------------------------------- starting point
+# Resolved before the environment probe: the probe runs a real compile through the
+# compiler under test, so it needs to know where that compiler is. Asking for the
+# environment first made a missing artifact look like a missing toolchain.
+if (-not $StartCompiler) { $StartCompiler = Join-Path $RepoRoot "dist/miko$exeSuffix" }
+$hostCompiler = Resolve-MikoExecutable -Candidates @(
+    (Join-Path $RepoRoot "build-vs-llvm/Release/miko$exeSuffix"),
+    (Join-Path $RepoRoot "build/miko$exeSuffix")
+)
+
+$failures = New-Object System.Collections.Generic.List[string]
+$transientNote = ''
+
+$stage0 = Get-MikoStage0Info -RepoRoot $RepoRoot -Stage0Path $StartCompiler -LedgerPath $LedgerPath
+Write-Host ("bootstrap: sources fingerprint {0} ({1} files)" -f `
+    $(if ($stage0.Fingerprint.Hash) { $stage0.Fingerprint.Hash.Substring(0, 16) } else { '<none>' }),
+    $stage0.Fingerprint.FileCount)
+
+if (-not $stage0.Exists) {
+    Write-Host ("bootstrap: starting compiler absent: {0}" -f $StartCompiler)
+} elseif ($stage0.Stale) {
+    Write-Host ("bootstrap: starting compiler is STALE ({0})" -f ($stage0.Reasons -join ', '))
+} else {
+    Write-Host 'bootstrap: starting compiler provenance verified (fingerprint matches the ledger)'
+}
+
+# ---------------------------------------------------------------- environment
+# When the compiler is about to be created, the control probe cannot run yet: it needs
+# a working compiler to compile with. Everything else in the probe still runs, so a
+# missing SDK or clang is still caught before any work starts.
+$needRebuild = (-not $stage0.Exists) -or $stage0.Stale
+$skipControl = (-not (Test-Path $StartCompiler))
+if ($skipControl) {
+    $envState = Get-MikoEnv -RepoRoot $RepoRoot -Mode $EnvMode -Vcvars $Vcvars -SkipControl
+} else {
+    $envState = Get-MikoEnv -RepoRoot $RepoRoot -Mode $EnvMode -Vcvars $Vcvars -SelfCompiler $StartCompiler
+}
+if ($envState.Mode -ne 'Ready') {
+    Write-MikoEnvReport -Env $envState -Prefix 'bootstrap'
+    if ($Json) {
+        [pscustomobject]@{ converged = $false; generations = 0; problems = @($envState.Problems | ForEach-Object { $_.Code }) } |
+            ConvertTo-Json -Depth 3 -Compress
     }
-    $p.WaitForExit()
-    return [pscustomobject]@{ ExitCode = $p.ExitCode; Stdout = $outTask.Result; Stderr = $errTask.Result }
+    exit $script:MikoExitEnvUnready
+}
+
+if ($needRebuild -and -not $NoRebuild) {
+    # A stale starting point does not invalidate the fixed point (it only widens the
+    # transient), but rebuilding makes the ladder reflect the sources under test, which
+    # is what a gate is asking about.
+    Write-Host 'bootstrap: rebuilding the starting compiler from the current sources'
+    if (-not $hostCompiler) {
+        Write-Host 'bootstrap: ENV_UNREADY(NO_COMPILER): no host compiler to rebuild the self-hosted one with'
+        Write-Host 'bootstrap:   fix: cmake -S . -B build-vs-llvm -DMIKO_ENABLE_LLVM=ON && cmake --build build-vs-llvm --config Release --target miko'
+        Write-Host 'bootstrap:   or pass -NoRebuild to bootstrap from the existing artifact'
+        exit $script:MikoExitEnvUnready
+    }
+    $rebuild = Update-MikoStage0 -RepoRoot $RepoRoot -HostCompiler $hostCompiler -Stage0Path $StartCompiler `
+        -EnvInjection $envState.Env -EnvUnset $envState.EnvUnset -TimeoutMs $TimeoutMs
+    if (-not $rebuild.Ok) {
+        Write-Host ("bootstrap: rebuild FAILED ({0}): {1}" -f $rebuild.Kind, $rebuild.Detail)
+        if ($rebuild.Kind -in @('NO_CLANG', 'NO_TMP', 'NO_SDK', 'NO_LINKER', 'NO_COMPILER')) {
+            exit $script:MikoExitEnvUnready
+        }
+        exit 1
+    }
+    Write-Host ("bootstrap: rebuilt starting compiler ({0} bytes)" -f (Get-Item $StartCompiler).Length)
+
+    # The probe that was skipped above can run now, against the binary just produced.
+    # This is the point of rebuilding first: the ladder must not start on a compiler
+    # nobody has ever seen link anything.
+    $verify = Get-MikoEnv -RepoRoot $RepoRoot -Mode $EnvMode -Vcvars $Vcvars -SelfCompiler $StartCompiler
+    if ($verify.Mode -ne 'Ready') {
+        Write-MikoEnvReport -Env $verify -Prefix 'bootstrap'
+        Write-Host 'bootstrap: FAILED the freshly built compiler cannot link its own output'
+        exit 1
+    }
+    $envState = $verify
+} elseif ($needRebuild) {
+    $transientNote = 'starting compiler was stale and -NoRebuild was given, so the first generation reflects older sources'
+    Write-Host ("bootstrap: {0}" -f $transientNote) -ForegroundColor Yellow
+}
+
+if (-not (Test-Path $StartCompiler)) {
+    Write-Host "bootstrap: ENV_UNREADY(NO_COMPILER): no starting compiler at $StartCompiler"
+    Write-Host 'bootstrap:   fix: pwsh -NoProfile -File tools/rebuild-stage0.ps1'
+    exit $script:MikoExitEnvUnready
+}
+
+function Invoke-Tool([string]$Exe, [string[]]$Arguments) {
+    return Invoke-MikoCaptured -Exe $Exe -Arguments $Arguments -WorkingDirectory $RepoRoot `
+        -TimeoutMs $TimeoutMs -EnvInjection $envState.Env -EnvUnset $envState.EnvUnset
+}
+
+function Invoke-Link([string]$Ir, [string]$Prefix) {
+    $out = "$Prefix$exeSuffix"
+    if ($onWindows) { return Invoke-Tool 'cmd.exe' @('/c', $linkScript, $Ir, $out) }
+    return Invoke-Tool 'bash' @($linkScript, $Ir, $out)
 }
 
 function Get-Normalized([string]$text) {
     if ($null -eq $text) { return '' }
-    $t = $text -replace "`r`n", "`n"
-    return $t.TrimEnd("`n")
+    return (($text -replace "`r`n", "`n").TrimEnd("`n"))
 }
 
-# Collect cases: every .miko with a .expected is a program whose output must match.
+# Cases: a program whose output must match. .reject cases are compile-time negatives
+# and are not part of this check (they produce no binary to run); .error cases are,
+# because the binary must exist and must die with a diagnostic.
 $cases = @()
-foreach ($f in (Get-ChildItem (Join-Path $RepoRoot 'tests/diff') -Filter *.miko | Sort-Object Name)) {
-    $expected = [System.IO.Path]::ChangeExtension($f.FullName, '.expected')
-    if (Test-Path $expected) {
-        $isError = Test-Path ([System.IO.Path]::ChangeExtension($f.FullName, '.error'))
+if (-not $SkipCases) {
+    foreach ($file in (Get-ChildItem (Join-Path $RepoRoot 'tests/diff') -Filter *.miko | Sort-Object Name)) {
+        $expected = [System.IO.Path]::ChangeExtension($file.FullName, '.expected')
+        if (-not (Test-Path $expected)) { continue }
         $cases += [pscustomobject]@{
-            Name = $f.BaseName
-            Source = $f.FullName
+            Name     = $file.BaseName
+            Source   = $file.FullName
             Expected = $expected
-            IsError = $isError
+            IsError  = (Test-Path ([System.IO.Path]::ChangeExtension($file.FullName, '.error')))
         }
     }
 }
 
-$hashes = @()
-$failures = @()
+# ---------------------------------------------------------------- the ladder
+$ladder = @()
 $compiler = $StartCompiler
 
 for ($g = 1; $g -le $Generations; $g++) {
     $prefix = Join-Path $WorkDir "gen$g"
-    $self = Invoke-Tool -Exe $compiler -Arguments @('--self', $prefix) -WorkingDir $RepoRoot
+    foreach ($ext in @('.ll', '.ast', '.sema', $exeSuffix)) { Remove-Item ($prefix + $ext) -ErrorAction SilentlyContinue }
+
+    $self = Invoke-Tool $compiler @('--self', $prefix)
     if ($self.ExitCode -ne 0 -or -not (Test-Path "$prefix.ll")) {
-        $failures += "gen${g}: emitting own IR failed (exit $($self.ExitCode))"
+        $failures.Add("gen${g}: emitting own IR failed (exit $($self.ExitCode)) $($self.Stderr.Trim())")
         Write-Host "bootstrap: gen$g emit FAILED (exit $($self.ExitCode))"
         if ($self.Stderr) { Write-Host ("  " + $self.Stderr.Trim()) }
         break
     }
 
-    $hash = (Get-FileHash "$prefix.ll" -Algorithm SHA256).Hash
-    $hashes += [pscustomobject]@{ Gen = $g; Hash = $hash }
+    $hash = (Get-FileHash "$prefix.ll" -Algorithm SHA256).Hash.ToLowerInvariant()
+    $bytes = (Get-Item "$prefix.ll").Length
 
     $exe = "$prefix$exeSuffix"
-    $link = Invoke-Link -Ir "$prefix.ll" -Prefix $prefix -WorkingDir $RepoRoot
+    $link = Invoke-Link "$prefix.ll" $prefix
     if ($link.ExitCode -ne 0 -or -not (Test-Path $exe)) {
-        $failures += "gen${g}: linking own IR failed (exit $($link.ExitCode))"
+        $failures.Add("gen${g}: linking own IR failed (exit $($link.ExitCode)) $($link.Stderr.Trim())")
         Write-Host "bootstrap: gen$g link FAILED (exit $($link.ExitCode))"
+        if ($link.Stderr) { Write-Host ("  " + $link.Stderr.Trim()) }
         break
     }
 
-    # Behavioural check: this generation must compile the cases correctly.
     $passed = 0
     $bad = @()
     foreach ($case in $cases) {
         $stem = Join-Path $WorkDir ("gen{0}_{1}" -f $g, $case.Name)
-        $res = Invoke-Tool -Exe $exe -Arguments @($case.Source, $stem) -WorkingDir $RepoRoot
+        $res = Invoke-Tool $exe @($case.Source, $stem)
         if ($res.ExitCode -ne 0 -or -not (Test-Path "$stem$exeSuffix")) {
             $bad += "$($case.Name): compile exit $($res.ExitCode)"
             continue
         }
-        $run = Invoke-Tool -Exe "$stem$exeSuffix" -Arguments @() -WorkingDir $RepoRoot
+        $run = Invoke-Tool "$stem$exeSuffix" @()
         $want = Get-Normalized (Get-Content $case.Expected -Raw)
         $got = Get-Normalized $run.Stdout
         if ($case.IsError) {
-            # A trap case: the program must die with a diagnostic on stderr and
-            # print nothing. Requiring exit 0 here is what made the first run of
-            # this script report 12/14 while every backend was behaving.
-            if ($run.ExitCode -ne 0 -and $got -eq $want -and $run.Stderr -ne '') {
-                $passed++
-            } else {
-                $bad += "$($case.Name): expected failure, got exit $($run.ExitCode) out [$got]"
-            }
+            if ($run.ExitCode -ne 0 -and $got -eq $want -and $run.Stderr -ne '') { $passed++ }
+            else { $bad += "$($case.Name): expected failure, got exit $($run.ExitCode) out [$got]" }
             continue
         }
-        if ($run.ExitCode -eq 0 -and $got -eq $want) {
-            $passed++
-        } else {
-            $bad += "$($case.Name): want [$want] got [$got]"
-        }
+        if ($run.ExitCode -eq 0 -and $got -eq $want) { $passed++ }
+        else { $bad += "$($case.Name): want [$want] got [$got]" }
     }
 
-    Write-Host ("bootstrap: gen{0}  {1} bytes  {2}/{3} cases  {4}" -f `
-        $g, (Get-Item "$prefix.ll").Length, $passed, $cases.Count, $hash.Substring(0, 16))
+    Write-Host ("bootstrap: gen{0}  {1} bytes  {2}/{3} cases  {4}" -f $g, $bytes, $passed, $cases.Count, $hash.Substring(0, 16))
     foreach ($b in $bad) { Write-Host "  $b" }
-    if ($bad.Count -gt 0) { $failures += "gen${g}: $($bad.Count) case(s) wrong" }
+    if ($bad.Count -gt 0) { $failures.Add("gen${g}: $($bad.Count) case(s) wrong") }
+
+    $ladder += [pscustomobject]@{ Gen = $g; Hash = $hash; Bytes = $bytes; Passed = $passed; Failed = $bad.Count }
     $compiler = $exe
 }
 
-$distinct = ($hashes | ForEach-Object { $_.Hash } | Sort-Object -Unique).Count
-if ($hashes.Count -gt 1) {
-    if ($distinct -eq 1) {
-        Write-Host "bootstrap: IR fixed point holds across $($hashes.Count) generations"
-    } else {
-        Write-Host "bootstrap: IR differs between generations"
-        $failures += 'IR is not a fixed point'
+# ---------------------------------------------------------------- convergence
+# Adjacent pairs only. Gen1 is the ladder's footing, not a claim about the compiler.
+$convergedPair = $null
+for ($i = 0; $i -lt $ladder.Count - 1; $i++) {
+    if ($ladder[$i].Hash -eq $ladder[$i + 1].Hash) {
+        $convergedPair = [pscustomobject]@{
+            First = $ladder[$i].Gen
+            Second = $ladder[$i + 1].Gen
+            Hash = $ladder[$i].Hash
+        }
+        break
     }
+}
+
+$converged = ($null -ne $convergedPair)
+if ($ladder.Count -ge 2) {
+    if ($converged) {
+        Write-Host ("bootstrap: IR fixed point holds: gen{0} == gen{1} == {2}" -f `
+                $convergedPair.First, $convergedPair.Second, $convergedPair.Hash.Substring(0, 16))
+        # A transient generation is one that reached a *different* hash. Selecting by
+        # generation number instead would accuse gen1 of being a transient even when it
+        # already matches, which is the common case after a freshness rebuild.
+        $transient = @($ladder | Where-Object { $_.Hash -ne $convergedPair.Hash })
+        if ($transient.Count -gt 0) {
+            $transientHashes = ($transient | ForEach-Object { "gen$($_.Gen)=$($_.Hash.Substring(0, 16))" }) -join ', '
+            Write-Host ("bootstrap: bootstrap transient before convergence: {0} (expected when the starting compiler came from other sources)" -f $transientHashes) -ForegroundColor Yellow
+        }
+    } else {
+        $seen = ($ladder | ForEach-Object { "gen$($_.Gen)=$($_.Hash.Substring(0, 16))" }) -join ', '
+        Write-Host ("bootstrap: IR does not converge: no two adjacent generations agree ({0})" -f $seen)
+        $failures.Add('IR is not a fixed point between adjacent generations')
+    }
+}
+
+# ---------------------------------------------------------------- ledger
+# Only the convergence section is written here. The binary's identity belongs to whoever
+# built it (tools/rebuild-stage0.ps1), and bootstrap deliberately does not touch it: when
+# the ladder starts from a stale artifact, bootstrap's view of that artifact is a
+# statement about the ladder's footing, not about the artifact's provenance. Writing it
+# here is what produced a torn ledger record on 2026-11-29 (a hash from one run next to a
+# size from another), after which the freshness check called a good binary stale.
+$convergedHash = if ($converged) { $convergedPair.Hash } else { '' }
+if ($NoLedger) {
+    Write-Host 'bootstrap: ledger update skipped (-NoLedger)'
+} elseif ($stage0.Fingerprint.Hash) {
+    $written = Write-MikoLedgerSection -Path $LedgerPath -SourceFingerprint $stage0.Fingerprint.Hash -Section 'convergence' -Fields @{
+        converged            = $converged
+        convergedHash        = $convergedHash
+        convergedPair        = $(if ($converged) { "gen$($convergedPair.First)==gen$($convergedPair.Second)" } else { '' })
+        generations          = $ladder.Count
+        generationHashes     = (@($ladder | ForEach-Object { "gen$($_.Gen):$($_.Hash)" }) -join ' ')
+        # Observations about the starting compiler, namespaced so they can never be
+        # mistaken for identity. Freshness does not read these.
+        observedStage0       = (ConvertTo-MikoRepoRelative -Path $StartCompiler -RepoRoot $RepoRoot)
+        observedStage0Sha256 = (Get-MikoFileSha256 -Path $StartCompiler)
+        observedStage0Stale  = [bool]$stage0.Stale
+        observedStage0Reasons = (@($stage0.Reasons) -join ',')
+        clang                = $envState.LinkScriptClang.ClangVersion
+        sourceFileCount      = $stage0.Fingerprint.FileCount
+        recordedAt           = (Get-Date).ToString('o')
+    }
+    if ($written.Ok) {
+        Write-Host ("bootstrap: ledger entry {0}" -f $written.Key)
+    } else {
+        Write-Host ("bootstrap: warning: could not record the ledger ({0})" -f $written.Detail) -ForegroundColor Yellow
+        Write-Host ("bootstrap:   the verification stands; only the receipt is missing: {0}" -f $LedgerPath)
+    }
+}
+
+if ($Json) {
+    [pscustomobject]@{
+        converged     = $converged
+        convergedHash = $convergedHash
+        generations   = @($ladder | ForEach-Object { [pscustomobject]@{ gen = $_.Gen; hash = $_.Hash; bytes = $_.Bytes; passed = $_.Passed } })
+        failures      = @($failures)
+    } | ConvertTo-Json -Depth 5 -Compress
 }
 
 if ($failures.Count -gt 0) {
     Write-Host ("bootstrap: FAILED ({0})" -f ($failures -join '; '))
+    exit $failures.Count
+}
+
+if (-not $converged) {
+    Write-Host 'bootstrap: FAILED (fewer than two generations completed, so convergence could not be asserted)'
     exit 1
 }
 
-Write-Host "bootstrap: every generation compiled every case correctly"
+if ($SkipCases) {
+    Write-Host 'bootstrap: converged (behavioural check skipped by -SkipCases)'
+} else {
+    Write-Host 'bootstrap: converged, and every generation compiled every case correctly'
+}
 exit 0

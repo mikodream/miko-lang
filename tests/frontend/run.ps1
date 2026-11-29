@@ -44,8 +44,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path $RepoRoot).Path
 $caseDir = Join-Path $PSScriptRoot 'cases'
-$work = Join-Path $root 'out/frontend-regression'
-New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Private per-invocation scratch (tools/lib/miko-workdir.ps1). The fixed
+# out/frontend-regression meant two concurrent runs rebuilt the probe under each other's
+# feet and executed a half-written binary.
+. (Join-Path $PSScriptRoot '../../tools/lib/miko-workdir.ps1')
+$work = (New-HarnessWorkDir -RepoRoot $root -Name 'frontend-regression').Path
 
 $failures = New-Object System.Collections.Generic.List[string]
 function Fail([string]$message) { $script:failures.Add($message) | Out-Null }

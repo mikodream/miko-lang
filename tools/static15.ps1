@@ -30,9 +30,18 @@ $cases = [ordered]@{
 
 $root = $RepoRoot
 if (-not $root) { $root = "." }
-$work = Join-Path $root "out/static15"
-if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-New-Item -ItemType Directory -Path $work -Force | Out-Null
+. (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
+
+# Two directories, and the difference matters:
+#   out/static15      the *cases*. Stable on purpose, because type-matrix.ps1 and
+#                     static15cpp.ps1 both read out/static15/*.miko as their input. It is
+#                     no longer recursively deleted: the generated cases are
+#                     deterministic, so a concurrent run writes identical bytes while a
+#                     blanket delete would destroy the other run's inputs.
+#   a private dir     the artifacts (.out/.err/exe), unique per invocation.
+$casesDir = Join-Path $root "out/static15"
+New-Item -ItemType Directory -Path $casesDir -Force | Out-Null
+$work = (New-HarnessWorkDir -RepoRoot $root -Name 'static15-artifacts').Path
 
 $compiler = $Compiler
 if (-not $compiler) {
@@ -43,7 +52,7 @@ if (-not $compiler) {
 $ok = 0
 $bad = @()
 foreach ($name in $cases.Keys) {
-    $src = Join-Path $work "$name.miko"
+    $src = Join-Path $casesDir "$name.miko"
     Set-Content -Path $src -Value $cases[$name] -Encoding ascii
     # stdout and stderr are captured separately, and only stderr is inspected. The
     # compiler prints "failed" on stdout and the diagnostic on stderr, so merging the

@@ -41,9 +41,11 @@ if ($DwarfDump -eq "") {
 # returning here would skip them on a machine that happens not to have the tool.
 # The exe part checks for it where it is used.
 
-$work = Join-Path $RepoRoot "out/dwarf-check"
-if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-New-Item -ItemType Directory -Path $work -Force | Out-Null
+# Private per-invocation scratch (tools/lib/miko-workdir.ps1): the fixed out/dwarf-check
+# was recursively deleted at startup, so two concurrent runs destroyed each other's
+# sources and object files.
+. (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
+$work = (New-HarnessWorkDir -RepoRoot $RepoRoot -Name 'dwarfcheck').Path
 
 $src = Join-Path $work "linecheck.miko"
 @'

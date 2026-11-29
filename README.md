@@ -1614,6 +1614,32 @@ input:  examples/hello.miko
 expect: 30
 ```
 
+### 18.4 验收仪器的退出码契约
+
+`tools/` 下的验收脚本和 ctest 用同一套退出码。**这不是风格问题：状态和结论必须能分开读。**
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 全部通过（台账里登记的已知缺陷只报告，不计数） |
+| `1..N` | 有 N 个用例**真的失败**了 |
+| `78` | 没有失败，但**至少一个后端跑不起来**（`EX_CONFIG`，见 `sysexits.h`） |
+
+`78` 和 `1` 必须分开的理由：环境不可用不是代码缺陷。这个区分是踩出来的 ——
+早期 `difftest` 把自举端任何非零退出都记成"编译器拒绝了这份源码"，于是在缺工具链的
+机器上，**负例因为链接失败而"通过"、正例因为链接失败而"失败"**，两个数字都是环境假象。
+
+配套约定：
+
+- 同时有失败和环境不可用时，退出码取**失败数** —— 真缺陷优先于环境缺口。
+- ctest 里对应 `SKIP_RETURN_CODE 78`，CI 才能把"跑不起来"和"跑出来是红的"分开。
+- 三态判定只有三种：`PASS` / `FAIL` / `ENV_UNREADY`，实现在 `tools/lib/miko-outcome.ps1`。
+
+```powershell
+pwsh -NoProfile -File tools/env-doctor.ps1     # 环境判定：0 就绪 / 78 不就绪
+pwsh -NoProfile -File tools/difftest.ps1       # 三端差分：0 全过 / N 失败 / 78 环境
+pwsh -NoProfile -File tools/ircheck.ps1 -Ir out\x.ll   # 单个 IR：0 合法 / 1 非法 / 78 无验证器
+```
+
 ## 19. 实现顺序建议
 
 建议按下面顺序推进：

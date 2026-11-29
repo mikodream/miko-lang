@@ -7,9 +7,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path $RepoRoot).Path
-$work = Join-Path $root 'out/type-matrix'
-if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $work | Out-Null
+. (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
+# Private per-invocation scratch. The old fixed out/type-matrix was recursively deleted
+# on startup, which under concurrent runs removed another run's sources mid-compile.
+$work = (New-HarnessWorkDir -RepoRoot $root -Name 'type-matrix').Path
 
 if (-not $CppCompiler) {
     foreach ($candidate in @(

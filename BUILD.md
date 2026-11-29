@@ -148,6 +148,24 @@ ctest --test-dir build --output-on-failure
 100% tests passed
 ```
 
+### 用例的期望怎么声明
+
+`tests/diff/` 和 `examples/` 里的负例用**空标记文件**声明期望，标记文件是权威的：
+
+| 标记 | 含义 |
+|---|---|
+| `<name>.reject` | 前端必须在**编译期**拒绝（不产出 IR） |
+| `<name>.error` | 程序必须**编译通过**，然后在运行期带诊断失败（stderr 有消息、stdout 等于 `.expected`），不允许静默给出错误值 |
+| 都没有，但名字以 `_error` 结尾 | 按命名约定当**编译期拒绝**用例 |
+
+**标记覆盖命名约定**，两者同时存在则直接报错停下：
+
+```text
+difftest: FAILED vec_type_error declares both .reject and .error; exactly one expectation is allowed
+```
+
+这条优先规则不是洁癖。`examples/vec_index_error.miko` 名字以 `_error` 结尾，看起来是"该被拒绝"，但它是个**越界下标**：解释器和 C++ 后端都能编译成功，运行时才失败。加一个 `.error` 标记，它就从"编译期拒绝"改判为"运行期失败"，判定才和程序实际语义一致。
+
 ## 7. 重新干净构建
 
 如果构建目录状态混乱，可以删除旧的 `build` 目录后重新构建：
@@ -379,12 +397,65 @@ gen3: 用 gen2.ll 重建的 miko.exe 再编译一次   → gen3.ll
 
 ```text
 dist/miko.toolchain   → 一行，指向 dist/miko-link.bat
-dist/miko-link.bat    → clang 路径 + 全部 -I / -Xlinker 参数，已正确加引号
+dist/miko-link.bat    → 调用时自己解析 clang：MIKO_CC → PATH 上的 clang.exe
+                        → 常见安装位置（LLVM / llvm-mingw / Program Files）
 ```
+
+链接脚本**不写死**任何机器路径，所以发布包和源码树里用的是同一个脚本。代价是它会接受
+PATH 上的任意 clang，而不校验版本和能力 —— 也就是说，机器上装的是哪一版 clang，
+决定的是运行时行为而不是构建时行为。这一条已登记为 T8（工具链硬门禁）的规格，
+在 `pwsh -NoProfile -File tools/env-doctor.ps1` 的输出里会明确写出来。
 
 `miko.exe` 运行时读这个文件，只往脚本传两个路径参数。它**不自己拼命令行**——路径里带空格时拼接极易出错，而且 cmd 对"以引号开头的命令"有自己的剥引号规则，会把参数打散。
 
 查找顺序：当前目录的 `miko.toolchain` → `dist/` → `build/`。当前目录优先，所以可以不重新编译就切换工具链。找不到就退回 `clang`，这在开发者命令提示符里是可用的。
+
+### 环境要求：vcvars64 与 TMP（为什么探针必须跑真实血缘）
+
+在 Windows 上把 `.miko` 编译成 exe 需要两样东西，缺一样都会失败，而失败信息看起来都不像"环境问题"：
+
+| 缺什么 | 症状 |
+|---|---|
+| Visual Studio 开发者环境（`vcvars64.bat`） | `fatal error: 'stdio.h' file not found` |
+| 一个可写的临时目录（TMP） | `clang: error: unable to make temporary file: permission denied` |
+
+为什么不能只装一个 clang 了事：运行时 `runtime/miko_runtime.c` 是 C 写的，`<stdio.h>` 和 CRT 库来自 Windows SDK，路径由 `vcvars64.bat` 提供。
+
+**四个组合的实测结果**（Windows，clang 22.1.8，2026-11-29 本机）：
+
+| vcvars64 | TMP | 结果 |
+|---|---|---|
+| 无 | 默认 | `fatal error: 'stdio.h' file not found` |
+| 有 | 默认 | `clang: error: unable to make temporary file: permission denied` |
+| 无 | 仓库内 | `fatal error: 'stdio.h' file not found` |
+| 有 | 仓库内 | **success** |
+
+第二行是关键，也是这一节存在的理由：**同一个 clang，在同一个 shell 里直接调用链接成功，经编译器的 `system()` 调用却拿不到临时文件。**
+
+原因在于进程血缘。编译不是 clang 一个人干的：`miko.exe` 通过 `system()`（`runtime/miko_runtime.c` 里就是裸 `system(command)`）拉起 `cmd` → `miko-link.bat` → `clang`。clang 是 shell 的**孙进程**，它继承到的环境、当前目录和临时目录解析路径，都和你在命令行里手敲 `clang` 时不是一回事。
+
+所以：
+
+- **"`clang --version` 能跑"不能证明 harness 能跑。** 任何只检查 clang 在不在的探针都会给出假阳性。
+- 探针必须**在同一条血缘里做阳性对照**：用真正要用的编译器编一个已知程序、跑起来、比对输出。
+
+`tools/env-doctor.ps1` 就是这么做的：
+
+```powershell
+pwsh -NoProfile -File tools/env-doctor.ps1          # 判定 + 每条缺失的修复命令
+pwsh -NoProfile -File tools/env-doctor.ps1 -Json    # 机器可读，CI 用
+pwsh -NoProfile -File tools/env-doctor.ps1 -EnvMode off   # 剥离 INCLUDE/LIB/TMP，复现"无环境"
+```
+
+它进入 `vcvars64.bat`、把子进程的 `TMP`/`TEMP` 指向仓库内的 `out/tmp-env`（可写性当场验证），然后跑一次真实编译+链接+运行。判定结论只有两种：`READY`（退出 0）或 `ENV_UNREADY`（退出 78，并打印可直接执行的修复命令）。
+
+两个设计约束：
+
+- **不静默改你的环境。** 探针只把找到的变量交给子进程，不改当前 shell；要定位问题就跑 `env-doctor`，它会告诉你它看到了什么。
+- **环境不可用不是代码缺陷。** harness 在没有环境时报 `ENV_UNREADY` 并退出 78，不会把链接失败记成"编译器拒绝了这份源码"。这条界线是验收仪器的全部意义所在：以前负例正是因为链接失败而"通过"的。
+
+`vcvars64.bat` 的位置用 `vswhere` 探测，不写死生成器版本（`18\Community` 这种路径换台机器就不存在）。也可以用环境变量 `MIKO_VCVARS` 或 `-Vcvars <path>` 显式指定。
+
 
 仓库里的编译器本身是用 miko 写的，而且有**两条独立的链**：
 
@@ -426,6 +497,79 @@ cmake -DMIKO_EXE=build-vs-llvm/Release/miko.exe `
 ### 为什么断言字节相同而不是"能跑"
 
 "能跑"只说明这一代产物正确。字节相同说明后端是自己输出的**不动点**：经过 LLVM 往返没有信息损失、没有代际漂移。这才是自举。
+
+### 不动点断言在相邻代之间，以及 stage0 的新鲜度
+
+`dist/miko.exe` 不在版本库里（`.gitignore` 忽略 `dist/*.exe`），所以新克隆没有它，而已有的那个可能来自**更早的源码**。这件事会让不动点检查说谎：
+
+```text
+gen1 = ACFAD290B45D1665   (3812034 B)   dist/miko.exe 构建于 10:49
+gen2 = C296908356F4C15A   (3810989 B)   源码改于 21:48
+gen3 = C296908356F4C15A   (3810989 B)
+```
+
+只有 gen2 和 gen3 相同。旧脚本要求"所有代共用一个哈希"，于是在这里报 `IR is not a fixed point` —— 一个关于 (gen1, gen2) 这个**对**成立、关于编译器**不成立**的结论。编译器没问题，起点是旧的。
+
+现在的规则：
+
+| 概念 | 含义 |
+|---|---|
+| **收敛判据** | `genN == genN+1`。只要有一对相邻代字节相同就算收敛，默认 `-Generations 3` 因此有两对 |
+| **bootstrap transient** | 与收敛哈希不同的那些代。它是梯子的落脚点，不是对编译器的断言，报出来但不计为失败 |
+| **stage0 新鲜度** | 由 `compiler/*.miko` 的指纹判定（`tools/lib/miko-stage0.ps1`），陈旧就自动重建后再跑 |
+
+```powershell
+# 只看新鲜度，不重建（陈旧退 1）
+pwsh -NoProfile -File tools/rebuild-stage0.ps1 -Check
+
+# 重建 dist/miko.exe（删了这个二进制之后也可以直接这样恢复）
+pwsh -NoProfile -File tools/rebuild-stage0.ps1
+
+# 三代自举：断言相邻代收敛 + 每代跑 20 个用例
+pwsh -NoProfile -File tools/bootstrap.ps1 -Generations 3
+```
+
+三者共用一个台账 `tools/fixedpoint-ledger.json`，条目键是 **源码指纹 + 平台**，条目内容是**两个互不覆盖的段**：
+
+| 段 | 由谁写 | 内容 |
+|---|---|---|
+| `stage0Identity` | 只有重建 | `path` / `sha256` / `bytes` / `builtFrom` / **`builtFromFingerprint`** / `builtAt` |
+| `convergence` | 只有 bootstrap | `converged` / `convergedHash` / `convergedPair` / `generationHashes` / `generations` / `clang` / `recordedAt`，以及对起点的只读观察 `observedStage0*` |
+
+**段是原子单位，段内不合并。** 这条不是洁癖，是踩出来的：早先按字段合并，于是出现过一条条目里 `stage0Sha256` 来自一次运行、`stage0Bytes` 来自另一次运行 —— 哈希是陈旧二进制的，字节数是新鲜二进制的，读的人无法判断这个产物到底是什么，新鲜度检查随即把一个好二进制判成陈旧。段级替换让"半条记录"根本无法表示。
+
+**新鲜度的判据是 `builtFromFingerprint == 当前源码指纹`，不是二进制哈希。** 同样源码链接两次得到的 exe 哈希不同（PE 头里带时间戳，实测 `799f3c87` / `baf3e028` / `5301e350` 三值），所以哈希相等只能证明"是同一个文件"，永远不能证明"来自这份源码"。哈希的用途只是产出物溯源。**可复现的是 IR，不是 exe。**
+
+`bootstrap` 在起点被判为陈旧时**不写身份段**：那时它对那个二进制的看法是关于梯子落脚点的，不是关于产物来源的；把两者混在一起正是上面那条撕裂记录的成因。
+
+台账是记录，不是前置条件：
+
+```powershell
+# 只读检出 / CI 只想验不想记
+pwsh -NoProfile -File tools/rebuild-stage0.ps1 -Check -NoLedger
+pwsh -NoProfile -File tools/bootstrap.ps1 -Generations 3 -NoLedger
+```
+
+写入失败（台账只读、目录不可写）降级为一条警告，不影响退出码 —— 验证成立就是成立，缺的只是一张收据。跨平台比较只看 `sourceFingerprint` + `converged` + `convergedHash`，**不比较** `sha256`。
+
+指纹跨平台可比，这正是发布时能问"同一份源码在 Linux 和 Windows 上是否收敛到同一个 IR"的依据 —— IR 里没有 target triple 和 datalayout，所以这个比较有意义。
+
+### 并发：仪器不能互相踩
+
+所有 harness 的临时目录按**每次调用唯一**创建（`tools/lib/miko-workdir.ps1`，`out/<name>/<pid>-<时间戳>-<随机>`），结束时只删自己创建的那个。规则只有一句：**一个 harness 只能删它自己造出来的目录**。
+
+旧写法是固定目录 + 启动时清空，于是两个并发运行互相删产物、读到对方编译器的 stdout。实测到过：
+
+```text
+difftest: FAILED 09_escapes [self] DIFF: want [ABC
+3] got [success]                                    exit 1
+```
+
+几十秒后同一个用例单跑就 `ok`。`success` 是 miko 编译成功打的那行 —— harness 把别人的编译器输出当成了程序的输出。**这种假失败长得像编译器回归，会让人去改本来没错的代码**，是这台仪器要消灭的头号故障。
+
+临时目录私有化之后，两个全量 difftest 并行跑两次都是 `42 pass + 3 known + 0 fail`，exit 0。
+
+仍然共享的是**构建产物**：`dist/miko.exe`（difftest 读，rebuild/bootstrap 写）和台账（两者写）。并发读没问题，写是一次一个的操作。
 
 ### 自己写一个 miko 文件来编译编译器
 
@@ -508,16 +652,23 @@ clang out\sc.ll runtime/miko_runtime.c -o out\sc.exe; .\out\sc.exe
 
 ### vec 为什么不行
 
-`runtime/miko_runtime.c` 里没有任何 `vec` 支持函数——没有分配、没有扩容、没有按下标存取。IR 后端因此无法为 `vec_new` / `vec_push` 生成正确的调用。
+注意这里说的是**自举 IR 后端**（`compiler/codegen_ll.miko`），不是 C++ 那套。项目里有那条链的两个 IR 后端，`vec` 的能力不同：
 
-这种情况下后端**明确报错并退出**，而不是生成能跑但算错的代码：
+| 后端 | vec |
+|---|---|
+| C++ `src/backend/NativeCompiler.cpp` | ✅ 支持：生成 `miko.vec_header` 结构体，下标读写带 `vec index out of bounds` 运行时检查 |
+| 自举 `compiler/codegen_ll.miko` | ❌ 不支持，`sema` 层就报 `unknown type 'vec'`（P0-STD-003） |
+
+`runtime/miko_runtime.c` 里确实没有任何 `vec` 支持函数——没有分配、没有扩容、没有按下标存取。C++ 后端把 vec 操作内联展开到 IR 里，自举后端则干脆不实现。
+
+自举后端这种情况下**明确报错并退出**，而不是生成能跑但算错的代码：
 
 ```text
 codegen_ll: `len` applied to a value of type 'i64', which this backend cannot lower
 codegen_ll: vec<T> is not supported by the LLVM IR backend (no runtime support yet)
 ```
 
-编译器自身不用 vec，所以自举链不受影响。
+编译器自身不用 vec，所以自举链不受影响。这条能力缺口登记在 `tools/known-defects.psd1` 的 `vec_index_error` 条目（owner `miko-runtime`，T3）；T3 补上之后该条目会因 STALE-LEDGER 而失效，必须删除。
 
 ### 三条判定原则
 
