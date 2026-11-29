@@ -2530,23 +2530,33 @@ fn imp_alias_of(dotted: string): string {
     return dotted;
 }
 
-// Resolve a dotted module name to a file. Returns "" when no stdlib root could be
-// found at all - that is a different failure from "the root exists but this
-// module is not in it", and the caller reports them differently.
+// What `imp_resolve` found, and what it looked at. `path` is "" when nothing
+// matched. `tried` lists every candidate in the order they were probed, and is
+// "" only when the search never started because no stdlib root exists - the
+// caller uses that difference to tell "this module is not here" apart from
+// "there is no stdlib here at all".
+struct ImpLookup {
+    path: string;
+    tried: string;
+}
+
+// Resolve a dotted module name to a file.
 //
-// Packages are resolved next to the stdlib root rather than against the process
-// cwd: if the root is <repo>/stdlib then packages live in <repo>/packages. Doing
-// it with literal "packages/..." prefixes made package imports cwd-dependent in
-// exactly the way the stdlib root used to be.
-fn imp_resolve(dotted: string, base_dir: string): string {
+// The old version ended with `return direct` - a path it had just failed to
+// find - and the caller treated that return as a successful resolution. Only one
+// candidate was ever named, so a failed `acme.math` import reported
+// `stdlib/acme/math.miko` and never mentioned that the package locations had
+// been probed too, which sent the reader looking in the wrong place.
+fn imp_resolve(dotted: string, base_dir: string): ImpLookup {
     let root = imp_stdlib_root(base_dir);
     if root == "" {
-        return "";
+        return ImpLookup { path: "", tried: "" };
     }
     let direct = imp_dotted_to_path(root, dotted);
     if file_exists(direct) {
-        return direct;
+        return ImpLookup { path: direct, tried: direct };
     }
+    let tried = direct;
     let dot = find_char_in(dotted, 0, '.');
     if dot < len(dotted) {
         let pkg = substring(dotted, 0, dot);
@@ -2554,14 +2564,16 @@ fn imp_resolve(dotted: string, base_dir: string): string {
         let packages = imp_join_path(imp_dir_of(root), "packages");
         let in_src = imp_dotted_to_path(packages + "/" + pkg + "/src", rest);
         if file_exists(in_src) {
-            return in_src;
+            return ImpLookup { path: in_src, tried: tried };
         }
+        tried = tried + ", " + in_src;
         let at_root = imp_dotted_to_path(packages + "/" + pkg, rest);
         if file_exists(at_root) {
-            return at_root;
+            return ImpLookup { path: at_root, tried: tried };
         }
+        tried = tried + ", " + at_root;
     }
-    return direct;
+    return ImpLookup { path: "", tried: tried };
 }
 
 fn imp_loaded(list: string, name: string): bool {
@@ -3106,25 +3118,33 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
         if imp_starts(line, "ImportPath ") {
             let raw = trim_line(substring(line, 11, len(line) - 11));
             let label = imp_alias_of(raw);
-            let path = imp_resolve(raw, base_dir);
+            let lookup = imp_resolve(raw, base_dir);
+            let path = lookup.path;
+            let candidates = lookup.tried;
             if imp_is_quoted(raw) {
                 // A literal path: resolve it against the importing file and keep
                 // it away from imp_dotted_to_path, which would rewrite its dots.
                 let name = imp_strip_quotes(raw);
                 label = imp_path_label(name);
                 path = imp_join_path(base_dir, name);
+                candidates = path;
             }
             if !imp_loaded(marks, label) {
                 marks = marks + label + "\n";
                 if path == "" {
-                    // Only dotted names can get here: a quoted path never comes
-                    // back empty. "" means no stdlib root was found from
-                    // base_dir upward, which is not a statement about this
-                    // module, so it must not be reported as one.
                     if !failed {
                         failed = true;
                         missing = raw;
-                        reason = "stdlib";
+                        tried = candidates;
+                        // `candidates` is empty only when imp_resolve never
+                        // probed anything, which happens when there is no stdlib
+                        // root. Anything else is a statement about this one
+                        // module.
+                        if candidates == "" {
+                            reason = "stdlib";
+                        } else {
+                            reason = "module";
+                        }
                     }
                 } else if file_exists(path) {
                     let sub = parser.parse_program(lexer.lex(read_file(path)));
