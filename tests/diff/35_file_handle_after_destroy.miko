@@ -1,0 +1,20 @@
+// A handle whose file has been destroyed is not a handle. Every operation on it must
+// produce a readable diagnostic and a non-zero exit, never undefined behaviour.
+//
+// The runtime stores the handle as (long long)(intptr_t)file (miko_runtime.c:1240), so
+// after miko_file_destroy frees the MikoFile (:1229-1236) the i64 is a dangling pointer.
+// All five operations then reach miko_file_lock first and call EnterCriticalSection on a
+// CRITICAL_SECTION that destroy_lock already deleted - measured on today's runtime, all
+// five die at the same address 0x24, the offset of a CRITICAL_SECTION field.
+//
+// The prints after the failing call are the point of the case: an engine that returns a
+// silent "" or false instead of reporting will emit them, and stdout then differs from
+// the empty expected value. A case that only checked "exit != 0" would accept a crash.
+fn main() {
+    let path = "out/t6-handle-after-destroy.txt";
+    let handle: i64 = file_open(path, "wb");
+    file_destroy(handle);
+    let text = file_read(handle);
+    print(len(text));
+    print("continued after destroy");
+}

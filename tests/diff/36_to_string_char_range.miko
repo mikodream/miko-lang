@@ -1,0 +1,12 @@
+// to_string_char takes a byte: char is a value 0..255 carried in an i32
+// (docs/TYPE_RULES.md). 256 is outside that domain, and the interpreter already
+// refuses it with "to_string_char code out of range" (Interpreter.cpp:415-417).
+// The native side casts with (char)value and silently truncates instead, which is a
+// wrong value rather than an error - the same family as the defect that made
+// to_string_char return a headerless buffer. Silent wrong values are harder to find
+// than refusals, so all three engines must refuse.
+fn main() {
+    let text = to_string_char(256);
+    print(len(text));
+    print("continued after out-of-range code");
+}

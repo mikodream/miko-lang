@@ -27,8 +27,8 @@ bool Interpreter::run(const Program& program) {
     functions_.clear();
     scopes_.clear();
     enums_.clear();
-    openFiles_.clear();
-    nextFileHandle_ = 1;
+    fileSlots_.clear();
+    fileSlots_.resize(kFileMaxOpen);
 
     for (const auto& enumeration : program.enums()) {
         std::unordered_map<std::string, long long> members;
@@ -228,22 +228,26 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         if (!*file) {
             return Value::integer(0);
         }
-        const long long handle = nextFileHandle_++;
-        openFiles_.emplace(handle, std::move(file));
-        return Value::integer(handle);
+        const unsigned index = allocateFileSlot(std::move(file));
+        if (index == kFileNoSlot) {
+            /* Every slot is taken, or every spare slot has burned through its
+             * generation. A null handle is the answer a failed open already gives, so
+             * the caller cannot tell this from "the OS refused" - both mean no file. */
+            return Value::integer(0);
+        }
+        return Value::integer(makeFileToken(index, fileSlots_[index].gen));
     }
 
     if (builtinName == "file_read") {
         if (arguments.size() != 1) {
             throw std::runtime_error("file_read expects exactly one argument");
         }
-        const long long handle = arguments[0].asInteger();
-        const auto it = openFiles_.find(handle);
-        if (it == openFiles_.end()) {
+        const unsigned index = resolveFileHandle(arguments[0].asInteger(), "file_read");
+        if (index == kFileNoSlot) {
             return Value::string("");
         }
         std::ostringstream buffer;
-        buffer << it->second->rdbuf();
+        buffer << fileSlots_[index].file->rdbuf();
         return Value::string(buffer.str());
     }
 
@@ -251,41 +255,46 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         if (arguments.size() != 2) {
             throw std::runtime_error("file_write expects exactly two arguments");
         }
-        const long long handle = arguments[0].asInteger();
-        const auto it = openFiles_.find(handle);
-        if (it == openFiles_.end()) {
+        const unsigned index = resolveFileHandle(arguments[0].asInteger(), "file_write");
+        if (index == kFileNoSlot) {
             return Value::boolean(false);
         }
-        *it->second << arguments[1].asString();
-        return Value::boolean(static_cast<bool>(*it->second));
+        std::fstream& stream = *fileSlots_[index].file;
+        stream << arguments[1].asString();
+        return Value::boolean(static_cast<bool>(stream));
     }
 
     if (builtinName == "file_close") {
         if (arguments.size() != 1) {
             throw std::runtime_error("file_close expects exactly one argument");
         }
-        const long long handle = arguments[0].asInteger();
-        const auto it = openFiles_.find(handle);
-        if (it == openFiles_.end()) {
+        const unsigned index = resolveFileHandle(arguments[0].asInteger(), "file_close");
+        if (index == kFileNoSlot) {
             return Value::boolean(false);
         }
-        it->second->close();
-        return Value::boolean(!it->second->is_open());
+        /* Closing keeps the handle valid: is_open goes false, and a second close
+         * reports false rather than failing. */
+        std::fstream& stream = *fileSlots_[index].file;
+        stream.close();
+        return Value::boolean(!stream.is_open());
     }
 
     if (builtinName == "file_is_open") {
         if (arguments.size() != 1) {
             throw std::runtime_error("file_is_open expects exactly one argument");
         }
-        const auto it = openFiles_.find(arguments[0].asInteger());
-        return Value::boolean(it != openFiles_.end() && it->second->is_open());
+        const unsigned index = resolveFileHandle(arguments[0].asInteger(), "file_is_open");
+        if (index == kFileNoSlot) {
+            return Value::boolean(false);
+        }
+        return Value::boolean(fileSlots_[index].file->is_open());
     }
 
     if (builtinName == "file_destroy") {
         if (arguments.size() != 1) {
             throw std::runtime_error("file_destroy expects exactly one argument");
         }
-        openFiles_.erase(arguments[0].asInteger());
+        retireFileHandle(arguments[0].asInteger(), "file_destroy");
         return Value::voidValue();
     }
 
@@ -893,6 +902,111 @@ Value Interpreter::lookupVariable(const std::string& name) const {
         }
     }
     throw std::runtime_error("undefined variable '" + name + "'");
+}
+
+namespace {
+
+/* One diagnostic body for every rejected file handle, formatted to match the native
+ * runtime byte for byte: miko_file_handle_fail in runtime/miko_runtime.c builds
+ * "<op>: file handle 0x<hex> <reason>" and miko_runtime_fail prefixes "error: ". This
+ * driver prefixes the same "error: " (src/main.cpp prints "error: " + message), so
+ * throwing the body is enough to produce an identical line. There is no source
+ * location on it yet: the native side has no `where` text to pass, and writing one
+ * here only would make the two engines disagree. */
+void throwFileHandleError(const char* op, long long handle, const char* reason) {
+    std::ostringstream message;
+    message << op << ": file handle 0x" << std::hex
+            << static_cast<unsigned long long>(handle) << ' ' << reason;
+    throw std::runtime_error(message.str());
+}
+
+}  // namespace
+
+long long Interpreter::makeFileToken(unsigned index, unsigned long long gen) {
+    /* Both halves are cast before shifting: a generation past 2^47 sets the i64's sign
+     * bit, and the shifts have to stay defined for that case even though reaching it
+     * takes 2^47 destroys of one slot. */
+    return static_cast<long long>((gen << kFileIndexBits) | static_cast<unsigned long long>(index));
+}
+
+unsigned Interpreter::resolveFileHandle(long long handle, const char* op) {
+    static_assert(kFileIndexBits + kFileGenBits == 64, "token must fill exactly 64 bits");
+    static_assert(kFileMaxOpen < (1ULL << kFileIndexBits),
+                  "index field must exceed MAX_OPEN so out-of-range stays reachable");
+    if (handle == 0) {
+        return kFileNoSlot;
+    }
+    const unsigned long long raw = static_cast<unsigned long long>(handle);
+    const unsigned index = static_cast<unsigned>(raw & ((1ULL << kFileIndexBits) - 1ULL));
+    const unsigned long long gen = raw >> kFileIndexBits;
+    /* Checked before indexing: a forged or corrupt handle must not walk off the table.
+     * Reachable because kFileMaxOpen is smaller than the index field - if the two were
+     * equal this branch could never be taken and would be dead code. */
+    if (index >= kFileMaxOpen) {
+        throwFileHandleError(op, handle, "out of range");
+    }
+    /* run() sizes the table before any builtin can execute, so this cannot fire today.
+     * It is here because the alternative failure mode is indexing an empty vector:
+     * "never allocated" is the correct answer for a slot the table does not have, and
+     * saying that is better than reading memory that is not there. */
+    if (index >= fileSlots_.size()) {
+        throwFileHandleError(op, handle, "never allocated");
+    }
+    const FileSlot& slot = fileSlots_[index];
+    if (slot.gen == 0) {
+        throwFileHandleError(op, handle, "never allocated");
+    }
+    if (slot.gen != gen) {
+        throwFileHandleError(op, handle, "used after destroy");
+    }
+    if (!slot.file) {
+        /* gen matched but the slot is empty. Unreachable while retireFileHandle is the
+         * only writer of gen, since no token is minted for an advanced generation;
+         * kept so a future bug here cannot become a null dereference. */
+        throwFileHandleError(op, handle, "used after destroy");
+    }
+    return index;
+}
+
+unsigned Interpreter::allocateFileSlot(std::unique_ptr<std::fstream> file) {
+    static_assert((kFileMaxOpen & (kFileMaxOpen - 1)) == 0, "kFileMaxOpen must be a power of two");
+    /* Bounded by the table's real size, not by the constant: the token that comes back
+     * has to be resolvable, and resolveFileHandle only accepts indices below
+     * kFileMaxOpen. Sizing the loop from the vector keeps the two in step. */
+    const unsigned slots = static_cast<unsigned>(fileSlots_.size());
+    for (unsigned i = 0; i < slots; ++i) {
+        FileSlot& slot = fileSlots_[i];
+        if (slot.file) {
+            continue;
+        }
+        /* A slot whose generation is exhausted is never handed out again: reviving a
+         * token that has already been seen is silent and wrong, while refusing to open
+         * is visible and recoverable. */
+        if (slot.gen >= kFileMaxGen) {
+            continue;
+        }
+        if (slot.gen == 0) {
+            slot.gen = 1;
+        }
+        slot.file = std::move(file);
+        return i;
+    }
+    return kFileNoSlot;
+}
+
+void Interpreter::retireFileHandle(long long handle, const char* op) {
+    const unsigned index = resolveFileHandle(handle, op);
+    if (index == kFileNoSlot) {
+        return;  /* destroying the null handle stays a no-op, as it always was */
+    }
+    FileSlot& slot = fileSlots_[index];
+    /* Advance first, then release the stream: the token has to stop matching before the
+     * slot can be reused, otherwise a stale handle would resolve to whatever file gets
+     * allocated next. */
+    if (slot.gen < kFileMaxGen) {
+        slot.gen += 1;
+    }
+    slot.file.reset();
 }
 
 void Interpreter::report(const std::string& message) {

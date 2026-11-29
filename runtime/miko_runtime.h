@@ -61,8 +61,39 @@ void miko_runtime_fail(const char* code, const char* message, const char* where)
 
 /* A file remains a valid handle after close so close is idempotent. Operations on
  * one handle are serialized, and miko_file_write_all holds that serialization for
- * the complete buffer. Call miko_file_destroy only after other users have stopped
- * using the handle. */
+ * the complete buffer.
+ *
+ * The two families differ in who owns correctness, and the difference is the point:
+ *
+ *   MikoFile* ...          the caller owns the pointer. Using it after
+ *                          miko_file_destroy is undefined behaviour, because a freed
+ *                          pointer cannot be validated - the allocator is free to
+ *                          hand the same address to the next file. This API is for
+ *                          C tests and the compiler's own use, where the lifetime is
+ *                          visible in one function.
+ *
+ *   long long ... _handle  the runtime owns the slot. A handle is an opaque token,
+ *                          not a pointer and not an index: (generation << 16) | slot,
+ *                          and the low bits are an implementation detail that may
+ *                          change. Using a destroyed, never-allocated or corrupt
+ *                          handle is detected and reported through
+ *                          miko_runtime_fail rather than acted on:
+ *
+ *                            error: <op>: file handle 0x<token> <reason>
+ *
+ *                          with <reason> one of "used after destroy",
+ *                          "never allocated", "out of range". The line carries no
+ *                          source location yet (the `where` field is NULL), and it
+ *                          is a single line with no trailing newline in `message`
+ *                          itself, so a location line can be added later without
+ *                          breaking anything that reads it. After the diagnostic the
+ *                          process exits non-zero: there is no recovery, and no
+ *                          silent "" or false to mistake for data.
+ *
+ *                          miko generated code uses this family always. The handle
+ *                          layout is a contract shared with the interpreter
+ *                          (src/runtime/Interpreter.cpp), which mints the same tokens
+ *                          so that the diagnostic text does not depend on the engine. */
 MikoFile* miko_file_open(const char* path, const char* mode);
 int miko_file_is_open(const MikoFile* file);
 size_t miko_file_read(MikoFile* file, void* buffer, size_t bytes);
@@ -72,6 +103,13 @@ int miko_file_close(MikoFile* file);
 void miko_file_destroy(MikoFile* file);
 long long miko_file_open_handle(const char* path, const char* mode);
 char* miko_file_read_handle(long long handle);
+/* `content` must be a MANAGED miko string - one with a MikoStringHeader in front of
+ * the text - because the length comes from miko_str_len, which reads text-16. Passing
+ * a plain C literal is undefined behaviour: the header read lands in whatever precedes
+ * the literal. Measured with AddressSanitizer, passing "x" reports
+ * global-buffer-overflow in miko_str_len from miko_file_write_handle. This is the same
+ * family as the to_string_char defect: a bare buffer standing in for a string looks
+ * harmless wherever only the bytes are used, and only breaks where a header is read. */
 int miko_file_write_handle(long long handle, const char* content);
 int miko_file_close_handle(long long handle);
 int miko_file_is_open_handle(long long handle);

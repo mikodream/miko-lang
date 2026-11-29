@@ -1235,60 +1235,383 @@ void miko_file_destroy(MikoFile* file) {
     free(file);
 }
 
+/* ---------------------------------------------------------------------------
+ * Handles are opaque tokens over a slot table, not pointers.
+ *
+ * A handle used to be the pointer itself: miko_file_open_handle returned
+ * (long long)(intptr_t)file and every other entry cast it straight back, so after
+ * destroy the i64 was a dangling pointer and every operation was undefined. The
+ * reason it cannot simply be validated is ABA, measured on this runtime: opening,
+ * destroying and reopening returned the same i64 (1993902950560) for two different
+ * files. A stale handle is therefore byte-identical to a live one, and no "keep a
+ * set of freed pointers" check can tell them apart.
+ *
+ * A token carries a slot index plus a generation. The generation is what a
+ * destroyed handle loses, which makes "destroyed" distinguishable from "never
+ * allocated" - the interpreter could not do that either, because it erased the map
+ * entry and both conditions became the same lookup miss.
+ *
+ * Token layout (64 bits; the i64 signature at the ABI is unchanged):
+ *
+ *   63              16 15                 0
+ *  +------------------+--------------------+
+ *  |   generation     |     slot index     |
+ *  |     48 bits      |      16 bits       |
+ *  +------------------+--------------------+
+ *
+ * Token 0 means "no handle", which is what a failed open returns and what miko
+ * source sees as a null handle. Generations start at 1, so gen == 0 unambiguously
+ * means "never allocated" and can never collide with token 0.
+ *
+ * Slot states, from three fields (see the note on `retired` below):
+ *
+ *   file == NULL && gen == 0      never allocated      -> "never allocated"
+ *   file != NULL && !retired      live                 -> serve normally
+ *   file != NULL &&  retired      retiring             -> wait, then tear down
+ *   file == NULL && gen > 0       tombstone, reusable  -> "used after destroy"
+ *
+ * About `retired`: the generation alone decides liveness at resolve time, because
+ * the token is in hand and can be compared. At release time the token is gone -
+ * release only has the slot - so a compare is impossible and a live slot cannot be
+ * told from a destroyed one that still owes a teardown. That is the one fact a
+ * second field has to carry; it is a bit, and it fits the slot at no extra cost.
+ * ------------------------------------------------------------------------- */
+
+#define MIKO_FILE_INDEX_BITS 16
+#define MIKO_FILE_GEN_BITS 48
+#define MIKO_FILE_MAX_OPEN 4096u
+#define MIKO_FILE_MAX_GEN ((1ULL << MIKO_FILE_GEN_BITS) - 1ULL)
+#define MIKO_FILE_NO_TOKEN 0LL
+
+/* Each assertion is here because a specific edit must fail it. An assertion that
+ * cannot fail is worse than none: it looks like a guard while guarding nothing. */
+/* Fails if MAX_OPEN stops being a power of two (say 100000): allocation relies on
+ * the table covering the index space in whole blocks. */
+_Static_assert((MIKO_FILE_MAX_OPEN & (MIKO_FILE_MAX_OPEN - 1u)) == 0,
+               "MAX_OPEN must be a power of two");
+/* Fails if MAX_OPEN is raised past 1 << INDEX_BITS: an index would no longer fit
+ * the token's index field. */
+_Static_assert(MIKO_FILE_MAX_OPEN <= (1ULL << MIKO_FILE_INDEX_BITS),
+               "MAX_OPEN must fit the index field");
+/* Fails if MAX_OPEN is raised to 1 << INDEX_BITS itself. Then every 16-bit index
+ * is below MAX_OPEN, index out of range becomes unreachable, and the "out of
+ * range" diagnostic silently turns into dead code. */
+_Static_assert(MIKO_FILE_MAX_OPEN < (1ULL << MIKO_FILE_INDEX_BITS),
+               "index field must exceed MAX_OPEN so out-of-range stays reachable");
+/* Fails if either width is changed without the other: 18+48 leaves token bits
+ * unused, 16+50 shifts a generation bit out of the i64. */
+_Static_assert(MIKO_FILE_INDEX_BITS + MIKO_FILE_GEN_BITS == 64,
+               "token must fill exactly 64 bits");
+
+struct MikoFileSlot {
+    MikoFile* file;          /* live or retiring; NULL once torn down */
+    unsigned long long gen;  /* 0 = never allocated; advanced by every retire */
+    unsigned refs;           /* operations currently holding this slot */
+    unsigned retired;        /* logical destroy happened; teardown may be pending */
+};
+
+/* Fails if a field is added to the slot: the table is sized on 24 bytes per slot
+ * (4096 * 24 = 96 KB), and a wider slot changes that footprint silently. */
+_Static_assert(sizeof(struct MikoFileSlot) == 24, "slot must stay 24 bytes");
+
+static struct MikoFileSlot miko_file_slots[MIKO_FILE_MAX_OPEN];
+
+#ifdef _WIN32
+static INIT_ONCE miko_file_table_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION miko_file_table_lock;
+
+static BOOL CALLBACK miko_file_table_init(PINIT_ONCE once, PVOID param, PVOID* context) {
+    (void)once;
+    (void)param;
+    (void)context;
+    InitializeCriticalSection(&miko_file_table_lock);
+    return TRUE;
+}
+
+static void miko_file_table_acquire(void) {
+    InitOnceExecuteOnce(&miko_file_table_once, miko_file_table_init, NULL, NULL);
+    EnterCriticalSection(&miko_file_table_lock);
+}
+
+static void miko_file_table_release(void) {
+    LeaveCriticalSection(&miko_file_table_lock);
+}
+#else
+static pthread_mutex_t miko_file_table_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void miko_file_table_acquire(void) {
+    pthread_mutex_lock(&miko_file_table_lock);
+}
+
+static void miko_file_table_release(void) {
+    pthread_mutex_unlock(&miko_file_table_lock);
+}
+#endif
+
+static long long miko_file_token(unsigned index, unsigned long long gen) {
+    return (long long)((gen << MIKO_FILE_INDEX_BITS) | (unsigned long long)index);
+}
+
+static unsigned miko_file_token_index(long long token) {
+    return (unsigned)((unsigned long long)token & ((1ULL << MIKO_FILE_INDEX_BITS) - 1ULL));
+}
+
+static unsigned long long miko_file_token_gen(long long token) {
+    return (unsigned long long)token >> MIKO_FILE_INDEX_BITS;
+}
+
+/* The message carries the operation, the token in hex and a fixed reason phrase.
+ * It has no source location: `where` is the DWARF path and it is not wired yet, so
+ * passing NULL is the honest value rather than a placeholder that never fills in.
+ * The prefix "error: " is fixed and the line never contains a newline, so a later
+ * pass can append " --> file:line:col" without breaking line-oriented readers. */
+static void miko_file_handle_fail(const char* op, long long token, const char* reason) {
+    char message[192];
+    snprintf(message, sizeof(message), "%s: file handle 0x%llx %s", op, (unsigned long long)token, reason);
+    miko_runtime_fail(NULL, message, NULL);
+}
+
+/* Pull the pointer for a teardown out of a slot and release the table lock before
+ * touching the file. fclose must never run while the table lock is held: the lock
+ * order is table-then-file everywhere, and calling a file operation under the table
+ * lock would invert it and deadlock against a reader holding the file lock. */
+static MikoFile* miko_file_detach_locked(struct MikoFileSlot* slot) {
+    MikoFile* file = slot->file;
+    slot->file = NULL;
+    return file;
+}
+
+static void miko_file_teardown(MikoFile* file) {
+    if (file == NULL) {
+        return;
+    }
+    miko_file_close(file);
+    miko_file_destroy_lock(file);
+    free(file);
+}
+
+/* Resolve a token for one operation.
+ *
+ * Returns 1 and fills both outputs when the handle is live; the caller must call
+ * miko_file_release on the slot when it is done. Returns 0 for the two states that
+ * are not errors - token 0 ("no handle") and a live-but-closed file - leaving
+ * *file NULL so the caller returns its own silent sentinel. A destroyed or
+ * impossible token reports a diagnostic and does not return.
+ *
+ * The three rejections happen before any dereference and any file lock, so a
+ * destroyed handle never touches freed memory. */
+static int miko_file_resolve(long long token, const char* op,
+                             struct MikoFileSlot** out_slot, MikoFile** out_file) {
+    *out_slot = NULL;
+    *out_file = NULL;
+    if (token == MIKO_FILE_NO_TOKEN) {
+        return 0;
+    }
+    unsigned index = miko_file_token_index(token);
+    if (index >= MIKO_FILE_MAX_OPEN) {
+        miko_file_handle_fail(op, token, "out of range");
+    }
+    miko_file_table_acquire();
+    struct MikoFileSlot* slot = &miko_file_slots[index];
+    if (slot->gen == 0) {
+        miko_file_table_release();
+        miko_file_handle_fail(op, token, "never allocated");
+    }
+    if (slot->gen != miko_file_token_gen(token)) {
+        miko_file_table_release();
+        miko_file_handle_fail(op, token, "used after destroy");
+    }
+    if (slot->file == NULL) {
+        /* gen matched but the slot is empty. Unreachable while retire() is the only
+         * writer of gen, since no token is minted for an advanced generation; kept
+         * as a rejection so that a future bug here cannot become a NULL deref. */
+        miko_file_table_release();
+        miko_file_handle_fail(op, token, "used after destroy");
+    }
+    slot->refs += 1;
+    *out_slot = slot;
+    *out_file = slot->file;
+    miko_file_table_release();
+    return 1;
+}
+
+/* Drop one reference. The last one out performs the full teardown: close, destroy
+ * the lock, free. Deferring only the free would leave a reader free to lock a
+ * destroyed CRITICAL_SECTION, and close would already have closed the FILE it was
+ * reading - so all three steps wait, not just the free. */
+static void miko_file_release(struct MikoFileSlot* slot) {
+    MikoFile* teardown = NULL;
+    if (slot == NULL) {
+        return;
+    }
+    miko_file_table_acquire();
+    if (slot->refs > 0) {
+        slot->refs -= 1;
+    }
+    if (slot->refs == 0 && slot->retired && slot->file != NULL) {
+        teardown = miko_file_detach_locked(slot);
+    }
+    miko_file_table_release();
+    miko_file_teardown(teardown);
+}
+
+/* Logical destroy: invalidate the token now, tear the resources down now if nobody
+ * is using them and at the last release otherwise. */
+static void miko_file_retire(long long token, const char* op) {
+    MikoFile* teardown = NULL;
+    if (token == MIKO_FILE_NO_TOKEN) {
+        return;
+    }
+    unsigned index = miko_file_token_index(token);
+    if (index >= MIKO_FILE_MAX_OPEN) {
+        miko_file_handle_fail(op, token, "out of range");
+    }
+    miko_file_table_acquire();
+    struct MikoFileSlot* slot = &miko_file_slots[index];
+    if (slot->gen == 0) {
+        miko_file_table_release();
+        miko_file_handle_fail(op, token, "never allocated");
+    }
+    if (slot->gen != miko_file_token_gen(token)) {
+        miko_file_table_release();
+        miko_file_handle_fail(op, token, "used after destroy");
+    }
+    /* Advance the generation so this token and every older one stop matching. The
+     * saturated value is left alone: allocation skips it, so a slot whose
+     * generation is exhausted is never handed out again and no token can come back
+     * to life. Refusing to allocate is visible and recoverable; reviving a stale
+     * token is silent and not. */
+    if (slot->gen < MIKO_FILE_MAX_GEN) {
+        slot->gen += 1;
+    }
+    slot->retired = 1;
+    if (slot->refs == 0) {
+        teardown = miko_file_detach_locked(slot);
+    }
+    miko_file_table_release();
+    miko_file_teardown(teardown);
+}
+
+/* Claim a free slot for a freshly opened file. Tombstones are reusable: a long
+ * running program that opens and destroys far more than MAX_OPEN files must keep
+ * working, so allocation looks for file == NULL rather than tracking a count. */
+static int miko_file_allocate(MikoFile* file, long long* out_token) {
+    *out_token = MIKO_FILE_NO_TOKEN;
+    if (file == NULL) {
+        return 0;
+    }
+    miko_file_table_acquire();
+    for (unsigned i = 0; i < MIKO_FILE_MAX_OPEN; ++i) {
+        struct MikoFileSlot* slot = &miko_file_slots[i];
+        if (slot->file != NULL) {
+            continue;
+        }
+        if (slot->gen >= MIKO_FILE_MAX_GEN) {
+            continue;
+        }
+        if (slot->gen == 0) {
+            slot->gen = 1;
+        }
+        slot->file = file;
+        slot->refs = 0;
+        slot->retired = 0;
+        *out_token = miko_file_token(i, slot->gen);
+        miko_file_table_release();
+        return 1;
+    }
+    miko_file_table_release();
+    return 0;
+}
+
 long long miko_file_open_handle(const char* path, const char* mode) {
     MikoFile* file = miko_file_open(path, mode);
-    return (long long)(intptr_t)file;
+    long long token = MIKO_FILE_NO_TOKEN;
+    if (!miko_file_allocate(file, &token)) {
+        /* No slot, or open failed. Either way the caller sees a null handle, which
+         * is the same answer a failed open has always given. */
+        miko_file_teardown(file);
+        return MIKO_FILE_NO_TOKEN;
+    }
+    return token;
 }
 
 char* miko_file_read_handle(long long handle) {
-    MikoFile* file = (MikoFile*)(intptr_t)handle;
-    if (file == NULL) {
+    struct MikoFileSlot* slot = NULL;
+    MikoFile* file = NULL;
+    char* result = NULL;
+    if (!miko_file_resolve(handle, "file_read", &slot, &file)) {
         return miko_str_alloc(0);
     }
     miko_file_lock(file);
     if (!miko_file_is_open_unlocked(file)) {
-        miko_file_unlock(file);
-        return miko_str_alloc(0);
+        result = miko_str_alloc(0);
+        goto cleanup;
     }
     long start = ftell(file->stream);
     if (start < 0 || fseek(file->stream, 0, SEEK_END) != 0) {
-        miko_file_unlock(file);
-        return miko_str_alloc(0);
+        result = miko_str_alloc(0);
+        goto cleanup;
     }
     long end = ftell(file->stream);
     if (end < start || fseek(file->stream, start, SEEK_SET) != 0) {
-        miko_file_unlock(file);
-        return miko_str_alloc(0);
+        result = miko_str_alloc(0);
+        goto cleanup;
     }
-    size_t length = (size_t)(end - start);
-    char* result = miko_str_alloc(length);
-    size_t read = fread(result, 1, length, file->stream);
-    if (read != length) {
-        result = miko_str_resize(result, read);
+    {
+        size_t length = (size_t)(end - start);
+        result = miko_str_alloc(length);
+        size_t read = fread(result, 1, length, file->stream);
+        if (read != length) {
+            result = miko_str_resize(result, read);
+        }
     }
+cleanup:
     miko_file_unlock(file);
+    miko_file_release(slot);
     return result;
 }
 
 int miko_file_write_handle(long long handle, const char* content) {
-    MikoFile* file = (MikoFile*)(intptr_t)handle;
-    return miko_file_write_all(file, content, (size_t)miko_str_len(content));
+    struct MikoFileSlot* slot = NULL;
+    MikoFile* file = NULL;
+    int result = 0;
+    if (!miko_file_resolve(handle, "file_write", &slot, &file)) {
+        return 0;
+    }
+    result = miko_file_write_all(file, content, (size_t)miko_str_len(content));
+    miko_file_release(slot);
+    return result;
 }
 
 int miko_file_close_handle(long long handle) {
-    MikoFile* file = (MikoFile*)(intptr_t)handle;
-    if (file == NULL) {
+    struct MikoFileSlot* slot = NULL;
+    MikoFile* file = NULL;
+    int result = 0;
+    if (!miko_file_resolve(handle, "file_close", &slot, &file)) {
         return 0;
     }
-    return miko_file_close(file);
+    /* Closing keeps the handle valid: is_open goes false, close is idempotent, and
+     * a second close reports false rather than failing. That is the documented
+     * contract at the header and the behaviour tests/diff/20_file_handle asserts. */
+    result = miko_file_close(file);
+    miko_file_release(slot);
+    return result;
 }
 
 int miko_file_is_open_handle(long long handle) {
-    return miko_file_is_open((MikoFile*)(intptr_t)handle);
+    struct MikoFileSlot* slot = NULL;
+    MikoFile* file = NULL;
+    int result = 0;
+    if (!miko_file_resolve(handle, "file_is_open", &slot, &file)) {
+        return 0;
+    }
+    result = miko_file_is_open(file);
+    miko_file_release(slot);
+    return result;
 }
 
 void miko_file_destroy_handle(long long handle) {
-    miko_file_destroy((MikoFile*)(intptr_t)handle);
+    miko_file_retire(handle, "file_destroy");
 }
 
 // 1 when the path can be opened for reading, 0 otherwise.
@@ -1459,6 +1782,20 @@ char* miko_to_string_bool(int value) {
 }
 
 char* miko_to_string_char(int value) {
+    /* char is a byte carried in an i32: the domain is 0..255 and nothing else
+     * (docs/TYPE_RULES.md). A value outside it is refused rather than truncated,
+     * because (char)value is a silent wrong answer - 256 becomes a NUL byte and -1
+     * becomes 0xFF - and a wrong character is harder to notice than a refusal.
+     *
+     * The interpreter already refuses with this exact message
+     * (src/runtime/Interpreter.cpp, "to_string_char code out of range"), and its
+     * driver prints it behind the same "error: " prefix that miko_runtime_fail
+     * writes, so both engines now produce one identical line. This is the first
+     * caller of miko_runtime_fail, whose `where` argument stays NULL until the
+     * location pass has a source position to pass in. */
+    if (value < 0 || value > 255) {
+        miko_runtime_fail(NULL, "to_string_char code out of range", NULL);
+    }
     char* text = miko_str_alloc(1);
     text[0] = (char)value;
     return text;

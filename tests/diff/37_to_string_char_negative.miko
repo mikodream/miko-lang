@@ -1,0 +1,7 @@
+// The other end of the same domain. The interpreter guards with code < 0 || code > 255,
+// so -1 must be refused for the same reason 256 is; a (char) cast would wrap it to 0xFF.
+fn main() {
+    let text = to_string_char(-1);
+    print(len(text));
+    print("continued after negative code");
+}
