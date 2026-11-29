@@ -1,0 +1,5 @@
+fn main() {
+    let values: vec<i64> = vec_new();
+    vec_push(values, 7);
+    print(len(values));
+}

@@ -1,0 +1,4 @@
+import core.string as string;
+fn main() {
+    print(1);
+}
