@@ -204,16 +204,67 @@ operates on the emitted text is therefore cosmetic and cannot make the file comp
 This is the single most important line in this document: a `sed`-shaped fix looks like it addresses
 3062 occurrences and addresses none of the structural damage.
 
-## A4. Two independent defects, to be fixed and verified separately
+## A4. There is one gate-blocking defect, not two
 
-- **(i) position markers leak and are consumed as operands** — described above.
-- **(ii) miko type names are emitted as C types** — `i32` → needs `long long`, `string` → needs
-  `const char*`, `bool` → needs `stdbool.h`, `unknown` → undecided, and returning the string
-  `"unknown"` from the type mapper (`codegen_c.miko:109`) hides the failure instead of reporting it.
+An earlier version of this document claimed two independent defects: (i) markers leaking, and (ii) miko
+type names not being mapped to C types. **The second one does not exist.** The frontend ran the
+controlled experiment — changing only what `pos_suffix` returns and what `expr_line` appends, nothing
+else:
 
-**After (i) is fixed the C-lane tests will still fail, and that is the expected result of (ii), not
-evidence that (i) was fixed the wrong way.** Stating this in advance so the next reader does not
-revert a correct fix on the strength of a still-red test.
+```
+with @N:     static long long add @1(i32 @1 a, i32 @1 b)
+without @N:  static long long add(long long a, long long b)
+
+with @N:     unknown result @6 = add ( 10 , 20 ) @6;
+without @N:  long long result = add(10, 20);
+```
+
+`codegen_c.miko:300-313` maps `i32` correctly (`return "long long"`); `:313` is `return ty`, which
+passes an unmatched name through unchanged — that is where the literal `i32 @1` in the output comes
+from. `:109`'s `return "unknown"` belongs to `infer_c_expr_type` and fires only when the expression
+text is empty, unrelated to markers. The `unknown` seen in the artifacts is that inference failing
+*under the influence of* the markers.
+
+So the correct statement is:
+
+> **One gate-blocking defect: (i) `@N` leaks and is consumed as an operand, and it also breaks every
+> string-comparison-based type match — `map_type` receives `"i32 @1"`, `infer_c_expr_type` receives
+> text containing `@N`.**
+
+**After (i) is fixed these tests should turn green.** If any remain red, that is a new, unknown cause
+and must be investigated. It must not be attributed to a second known defect, because there is not
+one.
+
+An earlier draft said "the tests will still fail after (i) is fixed, and that is expected". That
+sentence was removed deliberately. Its motive was to stop a correct fix being reverted on the
+strength of a still-red test, but its effect would have been to **pre-approve a failure**: an
+implementer who fixed (i) correctly and then hit a genuine, different defect would have read "this is
+expected" and stopped looking. **A sentence in a design document that says a red result is expected
+grants that result an exemption from checking.**
+
+## A6. Eight of the 23 lane tests check text shape, not compilation; five of those are green on output that cannot compile
+
+Measured per-test in the lane run:
+
+| Test | Regex it asserts | Result |
+|---|---|---|
+| `functions_codegen_c_run` | `long long add.*long long a, long long b` | **Failed** |
+| `control_codegen_c_run` | `while .*i < 5` | **Failed** |
+| `arrays_codegen_c_run` | `long long nums\[\]` | **Failed** |
+| `codegen_c_run` | (fragment) | Passed |
+| `structs_codegen_c_run` | `typedef struct` | Passed |
+| `strings_codegen_c_run` | (fragment) | Passed |
+| `compiler_main_codegen_c_run` | `miko_read_file` | Passed |
+| `compiler_main_args_codegen_c_run` | `(argc - 1) >= 2` | Passed |
+
+These tests do read generated C text — they run `compiler/main.miko --run` and grep its stdout. What
+they do not do is compile it. The three that fail are the ones whose regex requires spacing that the
+markers destroy (`long long a, long long b`). The five that pass are the ones whose fragment survives
+arbitrary corruption (`typedef struct`, `miko_read_file`).
+
+**A green here means "this substring is present in text that clang rejects."** They are not C-compile
+coverage and must not be counted as such; `bootstrap-c` is therefore relabelled so that the number
+quoted for it is the number that actually compiles something.
 
 ## A5. The sentinel, specified
 

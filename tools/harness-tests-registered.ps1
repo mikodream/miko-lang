@@ -67,14 +67,20 @@ $labels = [ordered]@{
     'packaging'        = 4
     'harness-selftest' = 12
     'perf'             = 2
-    'bootstrap-c'      = 23
+    'bootstrap-c'      = 15
+    'bootstrap-c-text' = 8
     'fast'             = 23
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
 
 foreach ($label in $labels.Keys) {
-    $ctestArgs = @('-N', '-L', $label)
+    # Anchored. `ctest -L` is a *regular expression*, so `-L bootstrap-c` also matches a test
+    # labelled `bootstrap-c-text` - a label that merely starts with another label's name silently
+    # enlarges the count, and the floor then passes on a number that includes tests it was not
+    # written for. Measured: with the unanchored form, bootstrap-c reported 23 when 15 carry that
+    # label and the other 8 carry bootstrap-c-text.
+    $ctestArgs = @('-N', '-L', "^$label$")
     if ($Config) { $ctestArgs = @('-C', $Config) + $ctestArgs }
     # Must run *inside* the build directory. ctest discovers tests from the CTestTestfile in its
     # working directory, so from the repository root it reports "Total Tests: 0" for every label,

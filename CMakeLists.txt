@@ -1933,24 +1933,27 @@ include(CPack)
 # tools/harness-tests-registered.ps1: if a test is added to this lane and not named here, the count
 # changes and that assertion fails. A list that can silently lose a member is the same defect as a
 # test that can silently stop running.
+# Two lists, because two different things were sharing one name.
+#
+# A test named "..._codegen_c_run" does not compile C. It runs compiler/main.miko --run and greps the
+# generated text for a fragment. Five of those eight fragments survive arbitrary corruption
+# (`typedef struct`, `miko_read_file`), so they report green on text that clang rejects - measured in
+# docs/T32_C_BOOTSTRAP_DESYNC.md A6. Counting them as C coverage would let anyone say "bootstrap-c is
+# 23 green" when 8 of the 23 never invoked a C compiler.
+#
+# So `bootstrap-c` is the 15 that compile C or check its syntax, and `bootstrap-c-text` is the 8 that
+# only look at text. Both are in `fast`, because the sentinel wants the whole lane; the split is about
+# what the number means, not about what runs.
 set(MIKO_BOOTSTRAP_C_LANE
-    miko_bootstrap_codegen_c_run
-    miko_bootstrap_functions_codegen_c_run
     miko_bootstrap_functions_c_e2e
-    miko_bootstrap_control_codegen_c_run
     miko_bootstrap_control_c_e2e
-    miko_bootstrap_structs_codegen_c_run
     miko_bootstrap_structs_c_e2e
-    miko_bootstrap_arrays_codegen_c_run
     miko_bootstrap_arrays_c_e2e
     miko_bootstrap_array_assign_c_e2e
-    miko_bootstrap_strings_codegen_c_run
     miko_bootstrap_strings_c_e2e
     miko_bootstrap_string_functions_c_e2e
     miko_bootstrap_args_c_e2e
     miko_bootstrap_enum_stage1_c_e2e
-    miko_bootstrap_compiler_main_codegen_c_run
-    miko_bootstrap_compiler_main_args_codegen_c_run
     miko_bootstrap_compiler_main_c_syntax
     miko_bootstrap_lexer_c_syntax
     miko_bootstrap_parser_c_syntax
@@ -1958,6 +1961,19 @@ set(MIKO_BOOTSTRAP_C_LANE
     miko_bootstrap_type_c_syntax
     miko_bootstrap_codegen_c_c_syntax
 )
+set(MIKO_BOOTSTRAP_C_TEXT_LANE
+    miko_bootstrap_codegen_c_run
+    miko_bootstrap_functions_codegen_c_run
+    miko_bootstrap_control_codegen_c_run
+    miko_bootstrap_structs_codegen_c_run
+    miko_bootstrap_arrays_codegen_c_run
+    miko_bootstrap_strings_codegen_c_run
+    miko_bootstrap_compiler_main_codegen_c_run
+    miko_bootstrap_compiler_main_args_codegen_c_run
+)
 foreach(_miko_c_test IN LISTS MIKO_BOOTSTRAP_C_LANE)
     set_tests_properties(${_miko_c_test} PROPERTIES LABELS "bootstrap-c;fast")
+endforeach()
+foreach(_miko_c_test IN LISTS MIKO_BOOTSTRAP_C_TEXT_LANE)
+    set_tests_properties(${_miko_c_test} PROPERTIES LABELS "bootstrap-c-text;fast")
 endforeach()
