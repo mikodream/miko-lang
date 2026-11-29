@@ -1,126 +1,109 @@
-# lane-labels-disjoint-test.ps1 - assert that lane labels partition, rather than swallow each other.
+# lane-labels-disjoint-test.ps1 - assert that no registered lane label is a prefix of another.
 #
-#   pwsh -NoProfile -File tools/lane-labels-disjoint-test.ps1 -BuildDir <build> [-Config Release]
+#   pwsh -NoProfile -File tools/lane-labels-disjoint-test.ps1 -BuildDir build-vs-llvm -Config Release
 #
-# Why this exists. `ctest -L` takes a *regular expression*, not a label name. So `-L bootstrap-c`
-# matches every test labelled `bootstrap-c-text` as well, because the second label contains the
-# first as a prefix. Measured on this tree before the fix: `-L bootstrap-c` reported 23 tests while
-# 15 carry that label and the other 8 carry `bootstrap-c-text`.
+# `ctest -L` matches labels as a regular expression, so `-L bootstrap-c` also selects every test
+# labelled `bootstrap-c-text`. Measured 2026-11-30: the unanchored form reported 23 where the anchored
+# form reported 15.
 #
-# The consequence is not cosmetic. tools/harness-tests-registered.ps1 asserts a floor per label, and
-# with the unanchored form the floor for `bootstrap-c` passed on a count that included eight tests it
-# was not written for - a check reporting success about a set that is not the set it names. That is
-# the same defect shape as a parameter that is validated and never used.
+# This test used to assert a specific two-label partition (bootstrap-c into bootstrap-c + 
+# bootstrap-c-text). That partition no longer exists: the five text-shape assertions were deleted as
+# tautological and the second label went with them (docs/ENVIRONMENT.md section 16). A test built
+# around a partition that has been retired cannot be "updated" without inventing a new one to believe
+# in, and inventing one would make the test describe a plan rather than the tree.
 #
-# So two things are asserted here:
-#   1. the anchored sets are disjoint, and their union is exactly the lane they were split from;
-#   2. the unanchored query is shown to differ - the assertion that anchoring is load-bearing is
-#      part of the test, not a claim in a comment. If a future ctest changes -L to substring
-#      matching with implicit anchors, the second half fails and says so.
+# So it now asserts the property the old test was a special case of: among all labels actually
+# registered, none is a prefix of another. That keeps the hazard checked without depending on any
+# particular label continuing to exist - and a lane split in the future is caught the moment the two
+# names collide, which is exactly when the mistake is cheap to fix.
 #
-# Exit: 0 both halves hold, 1 they do not, 78 EX_CONFIG when there is no build directory or ctest
-# cannot answer. 78 is mapped by tools/ctest-run.ps1 so that it cannot pass silently through ctest.
+# Exit: 0 no prefix collisions, 1 a collision, 78 EX_CONFIG.
 
 [CmdletBinding()]
 param(
+    [string]$RepoRoot = '',
     [string]$BuildDir = '',
-    [string]$Config = '',
-    # The lane and the two labels it was split into. Kept here so the test states the partition it
-    # believes in rather than deriving it from whatever the labels currently say - a partition that
-    # derives itself cannot notice a test moving to the wrong side.
-    [string]$ParentLabel = 'fast',
-    [string]$CompileLabel = 'bootstrap-c',
-    [int]$CompileExpected = 15,
-    [string]$TextLabel = 'bootstrap-c-text',
-    [int]$TextExpected = 8,
+    [string]$Config = 'Release',
+    [string]$Lane = 'bootstrap-c',
+    [int]$LaneExpected = 18,
     [switch]$Help
 )
 
 $ErrorActionPreference = 'Stop'
-
-if ($Help) {
-    Write-Host 'lane-labels-disjoint-test.ps1 - assert lane labels do not swallow each other.'
-    Write-Host ''
-    Write-Host 'Exit: 0 disjoint and anchored, 1 otherwise, 78 no build directory.'
-    exit 0
-}
-
-if (-not $BuildDir -or -not (Test-Path $BuildDir)) {
-    Write-Host "lane-labels-disjoint: EX_CONFIG: no build directory at '$BuildDir'"
-    Write-Host '  configure first: cmake -S . -B <build>'
+if ($Help) { Write-Host 'lane-labels-disjoint-test.ps1 - no lane label may be a prefix of another.'; exit 0 }
+if (-not $RepoRoot) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path }
+if (-not $BuildDir) { $BuildDir = Join-Path $RepoRoot 'build-vs-llvm' }
+$BuildDir = (Resolve-Path $BuildDir -ErrorAction SilentlyContinue)
+if (-not $BuildDir -or -not (Test-Path (Join-Path $BuildDir 'CTestTestfile.cmake'))) {
+    Write-Host "lane-labels-disjoint: EX_CONFIG: no configured build tree at '$BuildDir'"
     exit 78
 }
 
-function Get-LabelledTests {
-    param([string]$Pattern)
-    $args = @('-N', '-L', $Pattern)
-    if ($Config) { $args = @('-C', $Config) + $args }
-    Push-Location $BuildDir
-    try {
-        $out = & ctest @args 2>&1 | Out-String
-        $status = $LASTEXITCODE
-    } finally {
-        Pop-Location
-    }
-    if ($status -ne 0) {
-        Write-Host "lane-labels-disjoint: EX_CONFIG: ctest -N -L '$Pattern' exited $status"
+Push-Location $BuildDir
+try {
+    $json = & ctest -C $Config --show-only=json-v1 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "lane-labels-disjoint: EX_CONFIG: ctest --show-only=json-v1 failed"
+        Write-Host $json
         exit 78
     }
-    $names = [regex]::Matches($out, '(?m)^\s*Test\s+#\d+:\s+(\S+)') | ForEach-Object { $_.Groups[1].Value }
-    return @($names)
+} finally { Pop-Location }
+
+$data = $json | ConvertFrom-Json
+# label -> test names
+$byLabel = @{}
+foreach ($t in $data.tests) {
+    foreach ($prop in @($t.properties)) {
+        if (-not $prop -or $prop.name -ne 'LABELS') { continue }
+        foreach ($lab in @($prop.value)) {
+            if (-not $byLabel.ContainsKey($lab)) { $byLabel[$lab] = New-Object System.Collections.Generic.List[string] }
+            if (-not $byLabel[$lab].Contains($t.name)) { $byLabel[$lab].Add($t.name) }
+        }
+    }
+}
+
+$labels = @($byLabel.Keys | Sort-Object)
+Write-Host ("lane-labels-disjoint: {0} label(s) registered: {1}" -f $labels.Count, ($labels -join ', '))
+if ($labels.Count -eq 0) {
+    Write-Host 'lane-labels-disjoint: EX_CONFIG: no labels at all, so this test would assert nothing'
+    exit 78
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
 
-$compile = Get-LabelledTests "^$CompileLabel$"
-$text = Get-LabelledTests "^$TextLabel$"
-$parent = Get-LabelledTests "^$ParentLabel$"
-
-Write-Host "lane-labels-disjoint: anchored $CompileLabel = $($compile.Count), $TextLabel = $($text.Count), $ParentLabel = $($parent.Count)"
-
-# 1. counts are what the partition claims
-if ($compile.Count -ne $CompileExpected) {
-    $failures.Add("${CompileLabel} has $($compile.Count) test(s), the partition says $CompileExpected")
-}
-if ($text.Count -ne $TextExpected) {
-    $failures.Add("${TextLabel} has $($text.Count) test(s), the partition says $TextExpected")
-}
-
-# 2. disjoint
-$both = @($compile | Where-Object { $text -contains $_ })
-if ($both.Count -gt 0) {
-    $failures.Add("$($both.Count) test(s) carry both labels: $($both -join ', ')")
-}
-
-# 3. the union is the parent lane, with nothing left over on either side
-$union = @($compile + $text | Sort-Object -Unique)
-$missing = @($parent | Where-Object { $union -notcontains $_ })
-$extra = @($union | Where-Object { $parent -notcontains $_ })
-if ($missing.Count -gt 0) { $failures.Add("in ${ParentLabel} but in neither half: $($missing -join ', ')") }
-if ($extra.Count -gt 0) { $failures.Add("in a half but not in ${ParentLabel}: $($extra -join ', ')") }
-
-# 4. the unanchored query must differ. This is the built-in proof that step 1 needed anchors: if
-#    unanchored `-L bootstrap-c` returned the same 15, the anchoring above would be protecting
-#    nothing and a future reader should know that.
-$unanchored = Get-LabelledTests $CompileLabel
-Write-Host "lane-labels-disjoint: unanchored -L $CompileLabel = $($unanchored.Count) (anchored $($compile.Count))"
-if ($unanchored.Count -le $compile.Count) {
-    Write-Host "  note: unanchored matched $($unanchored.Count), so on this ctest the prefix hazard is not"
-    Write-Host '  currently observable. The anchoring is kept because it is correct either way; this'
-    Write-Host '  branch records that the proof-of-hazard did not fire rather than pretending it did.'
-} else {
-    $swallowed = @($unanchored | Where-Object { $compile -notcontains $_ })
-    Write-Host "  prefix hazard present: unanchored swallowed $($swallowed.Count) test(s) belonging to $TextLabel"
-    if (-not ($swallowed.Count -eq $text.Count)) {
-        $failures.Add("unanchored swallowed $($swallowed.Count) test(s), expected exactly the $($text.Count) in $TextLabel")
+# 1. the property: no label is a prefix of another
+$collisions = 0
+for ($i = 0; $i -lt $labels.Count; $i++) {
+    for ($j = 0; $j -lt $labels.Count; $j++) {
+        if ($i -eq $j) { continue }
+        $a = $labels[$i]; $b = $labels[$j]
+        if ($b.StartsWith($a)) {
+            $collisions++
+            $swallowed = @($byLabel[$b])
+            $failures.Add("label '$a' is a prefix of '$b': -L $a also selects $($swallowed.Count) test(s) labelled '$b' ($($swallowed -join ', '))")
+        }
     }
 }
+Write-Host ("  prefix collisions: {0}" -f $collisions)
+
+# 2. and the lane itself still has the anchored count this build was expected to have.
+#    A count asserted without anchoring would follow the same swallowing bug it is meant to catch.
+Push-Location $BuildDir
+try {
+    $anchored = & ctest -C $Config -N -L "^$Lane$" 2>&1 | Out-String
+    $n = ([regex]::Matches($anchored, '(?m)^\s*Test\s+#\d+:')).Count
+} finally { Pop-Location }
+Write-Host ("  anchored ^$Lane`$ = {0} (expected {1})" -f $n, $LaneExpected)
+if ($n -ne $LaneExpected) {
+    $failures.Add("anchored ^$Lane`$ selects $n test(s), expected $LaneExpected")
+}
+
+# 3. a lane whose anchored count is zero makes every assertion above vacuous
+if ($n -eq 0) { $failures.Add("^$Lane`$ selects nothing, so the anchored form proves nothing") }
 
 if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-Host "lane-labels-disjoint: FAILED: $f" }
-    Write-Host 'lane-labels-disjoint: a label that is a prefix of another label enlarges its own count'
     exit 1
 }
-
-Write-Host "lane-labels-disjoint: $CompileLabel and $TextLabel partition $ParentLabel ($($compile.Count) compile + $($text.Count) text)"
+Write-Host 'lane-labels-disjoint: no label is a prefix of another, and the lane count is anchored'
 exit 0

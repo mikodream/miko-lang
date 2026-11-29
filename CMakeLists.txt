@@ -1991,6 +1991,17 @@ set_tests_properties(miko_lane_labels_do_not_swallow_each_other PROPERTIES
 # survives its own failure: the first version took the whole run down with it, and a run that printed
 # no summary is indistinguishable from one that crashed. The injected-failure case is the main
 # assertion for that reason - on a working machine the failure path has no natural trigger.
+# A stale ledger entry and a failing program are different findings, and one counter for both makes
+# "delete a record" look like "the code broke". This asserts the split, and asserts it with a non-zero
+# count - a field only ever checked at zero is passed by a field that is never incremented.
+add_test(NAME miko_ledger_stale_is_not_a_failure
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ledger-stale-multibackend-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_ledger_stale_is_not_a_failure PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    LABELS "harness-selftest"
+)
 add_test(NAME miko_difftest_identity_line
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/difftest-identity-test.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}

@@ -70,8 +70,10 @@ function Invoke-DifftestCase {
     }
 }
 
-# The summary line's shape, matched exactly as an external parser would.
-$summaryPattern = 'difftest: \d+ pass, \d+ known, \d+ fail, \d+ env-unready  \(\d+ cases\)'
+# The summary line's shape, matched exactly as an external parser would. The stale-ledger field is part
+# of it now: a stale entry is an out-of-date ledger, not a defective program, and folding the two into
+# one counter teaches people that some fails are not about the code, after which the counter is noise.
+$summaryPattern = 'difftest: \d+ pass, \d+ known, \d+ fail, \d+ stale-ledger, \d+ env-unready  \(\d+ cases\)'
 
 # --- 1-2: normal run
 $normal = Invoke-DifftestCase
@@ -113,13 +115,16 @@ Add-Row -Name '4b injected failure says unknown' -Ok $saidUnknown -Detail $(if (
 $saidBehindAnyway = $brokenIdentity.Success -and ($brokenIdentity.Groups[1].Value -match 'behind HEAD')
 Add-Row -Name '4c unknown does not claim a distance' -Ok (-not $saidBehindAnyway) -Detail $(if ($saidBehindAnyway) { 'reported a commit distance while the commit was unknown' } else { 'no distance claimed' })
 
-# --- 3b: staleness must be split, not merely counted.
+# --- 3b: staleness must be split, not merely counted, and split per subject.
 #
 # A binary behind only by test registration still describes the product; one behind by sources does
-# not. Without the split the only two behaviours available are rebuilding after every commit or
-# learning to ignore the warning, and the second is worse than the cost it avoids.
-$saidArtifactField = $stale.Output -match 'artifact-relevant: (\d+|unknown)'
-Add-Row -Name '3b artifact-relevant count reported' -Ok $saidArtifactField -Detail $(if ($saidArtifactField) { ([regex]::Match($stale.Output, 'artifact-relevant: \S+')).Value } else { 'no artifact-relevant count on the line' })
+# not. And "artifact-relevant" without a subject is an incomplete claim: difftest measures the driver
+# (src/ include/), the generated program (runtime/), the bootstrap path (compiler/*.miko) and the
+# expectations (tests/). A runtime/ change leaves the driver's identity untouched while making every
+# runtime-dependent reading stale, so one number would be narrower than the sentence it appears in.
+$saidDriverScope = $stale.Output -match 'artifact-relevant: driver \d+ file'
+$saidReadingScope = $stale.Output -match 'artifact-relevant: driver \d+ file\(s\).*readings \d+ file'
+Add-Row -Name '3b artifact-relevant split by subject' -Ok ($saidDriverScope -and $saidReadingScope) -Detail $(if ($saidReadingScope) { ([regex]::Match($stale.Output, 'artifact-relevant:.*$')).Value } else { 'line does not report both the driver and the readings scope' })
 
 # --- 3c: the classifier itself, on synthetic diffs.
 #

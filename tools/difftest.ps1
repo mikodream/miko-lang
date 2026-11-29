@@ -239,7 +239,7 @@ if ($problems.Count -gt 0) {
         Write-Host ("difftest: ENV_UNREADY({0}): {1}" -f $problem.Code, $problem.Message) -ForegroundColor Yellow
         Write-Host ("difftest:   fix: {0}" -f $problem.Fix) -ForegroundColor Yellow
     }
-    Write-Host "difftest: 0 pass, 0 known, 0 fail, 1 env-unready"
+    Write-Host "difftest: 0 pass, 0 known, 0 fail, 0 stale-ledger, 1 env-unready"
     if ($Json) {
         [pscustomobject]@{
             pass = 0; known = 0; fail = 0; envUnready = 1
@@ -609,6 +609,11 @@ $envCount = 0
 $script:declaredSubsets = $false
 $failureNotes = New-Object System.Collections.Generic.List[string]
 $staleNotes = New-Object System.Collections.Generic.List[string]
+# A stale entry means the ledger is out of date, not that the program is wrong. Counted separately:
+# folding it into fail teaches people that some fails are not code, and after that the counter means
+# nothing. The exit code stays non-zero - an out-of-date ledger must still stop the gate - but the
+# message must not borrow the vocabulary of a defect.
+$staleCount = 0
 $backends = @('interp', 'cpp', 'self')
 
 # Engine identifiers are written in one vocabulary wherever a human reads them -
@@ -846,7 +851,7 @@ foreach ($case in $cases) {
 }
 
 foreach ($note in $staleNotes) {
-    $failCount++
+    $staleCount++
     $failureNotes.Add('STALE-LEDGER ' + $note)
 }
 
@@ -858,8 +863,8 @@ if ($script:declaredSubsets) {
 }
 
 $passCount = @($rows | Where-Object { $_.Status -eq 'pass' }).Count
-Write-Host ("difftest: {0} pass, {1} known, {2} fail, {3} env-unready  ({4} cases)" -f `
-    $passCount, $knownCount, $failCount, $envCount, $rows.Count)
+Write-Host ("difftest: {0} pass, {1} known, {2} fail, {3} stale-ledger, {4} env-unready  ({5} cases)" -f `
+    $passCount, $knownCount, $failCount, $staleCount, $envCount, $rows.Count)
 
 # --- identity of what was measured.
 #
@@ -903,12 +908,20 @@ $behind = if ($behindCommit -eq 'unknown') { $null } else { Get-MikoBehindCount 
             # behaviour; if they touched sources or the build, the readings describe a tree that no
             # longer exists. Reporting only the count would force a choice between rebuilding for six
             # minutes after every commit and learning to ignore the warning - and the second is worse.
-            $artifactRelevant = Get-MikoArtifactRelevantCount -RepoRoot $script:RepoRoot -FromCommit $behindCommit
-            if ($null -ne $artifactRelevant) {
-                $verdict = if ($artifactRelevant -eq 0) { 'readings still valid for the product' } else { 'readings describe an older tree' }
-                $idLine = $idLine + (" [behind HEAD by {0} commit(s), artifact-relevant: {1} file(s) - {2}]" -f $behind, $artifactRelevant, $verdict)
+            # Two dependency sets, because this harness measures more than one thing and the claim gets
+            # quoted. src/ and include/ decide what miko.exe does; runtime/ decides what the compiled
+            # program does; compiler/.miko decides the bootstrap path; tests/ decides the expectations.
+            # A runtime/ change leaves the driver's identity untouched while making every
+            # runtime-dependent reading stale, so one number would be narrower than the sentence it
+            # appears in.
+            $forDriver = Get-MikoArtifactRelevantCount -RepoRoot $script:RepoRoot -FromCommit $behindCommit
+            $forReadings = Get-MikoReadingRelevantCount -RepoRoot $script:RepoRoot -FromCommit $behindCommit
+            if ($null -ne $forDriver -and $null -ne $forReadings) {
+                $driverVerdict = if ($forDriver -eq 0) { 'driver describes the product' } else { 'driver is older than the sources' }
+                $readingVerdict = if ($forReadings -eq 0) { 'readings still valid' } else { 'readings describe an older tree' }
+                $idLine = $idLine + (" [behind HEAD by {0} commit(s) . artifact-relevant: driver {1} file(s) - {2}; readings {3} file(s) - {4}]" -f $behind, $forDriver, $driverVerdict, $forReadings, $readingVerdict)
             } else {
-                $idLine = $idLine + (" [behind HEAD by {0} commit(s), artifact-relevant: unknown]" -f $behind)
+                $idLine = $idLine + (" [behind HEAD by {0} commit(s) . artifact-relevant: unknown]" -f $behind)
             }
         }
         Write-Host ("difftest: identity: {0}" -f $idLine) -ForegroundColor DarkGray
@@ -946,4 +959,6 @@ if ($Json) {
 
 Complete-HarnessWorkDir -WorkDir $workDirInfo -Keep:$KeepArtifacts
 
-exit (Get-MikoRunExitCode -FailCount $failCount -EnvUnreadyCount $envCount)
+# Stale entries still fail the run: an out-of-date ledger must stop the gate. They are counted apart
+# so that the message is not in the vocabulary of a defect, not so that they stop mattering.
+exit (Get-MikoRunExitCode -FailCount ($failCount + $staleCount) -EnvUnreadyCount $envCount)

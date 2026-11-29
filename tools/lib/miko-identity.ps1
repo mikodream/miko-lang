@@ -249,3 +249,46 @@ function Get-MikoArtifactRelevantCount {
     }
     return $relevant
 }
+function Get-MikoReadingRelevantCount {
+    <#
+    .SYNOPSIS
+    How many changed files can change what a difftest reading means.
+
+    .DESCRIPTION
+    "artifact-relevant" without a subject is an incomplete claim, and this one gets quoted. difftest
+    measures more than the driver binary:
+
+      the cpp column      depends on src/ and include/ - what miko.exe does
+      the generated program depends on runtime/ - what the program does once compiled
+      the self column     depends on compiler/*.miko and dist/miko.exe - the bootstrap path
+      the expectations    depend on tests/
+
+    So a change to runtime/ leaves miko.exe's identity untouched while making every runtime-dependent
+    reading stale. Reporting the driver's dependency set and calling the readings valid would be
+    narrower than the sentence it appears in.
+    #>
+    param([string]$RepoRoot, [string]$FromCommit)
+
+    if (-not $RepoRoot -or -not $FromCommit -or $FromCommit -eq 'unknown') { return $null }
+    if ($FromCommit -match '-dirty$') { return $null }
+
+    $files = @()
+    try {
+        $files = @(& git -C $RepoRoot diff --name-only "$FromCommit..HEAD" 2>&1 | Where-Object { $_ -and $_ -notmatch '^\s*$' })
+        if ($LASTEXITCODE -ne 0) { return $null }
+    } catch { return $null }
+
+    $relevant = 0
+    foreach ($f in $files) {
+        $path = $f.Trim()
+        if ($path -eq 'CMakeLists.txt') {
+            try {
+                $diff = (& git -C $RepoRoot diff -U0 "$FromCommit..HEAD" -- CMakeLists.txt 2>&1 | Out-String)
+                if ((Get-MikoCmakeBuildLogicChanges -DiffText $diff) -gt 0) { $relevant++ }
+            } catch { $relevant++ }
+            continue
+        }
+        if ($path -match '^(src|include|runtime|compiler|stdlib|cmake|packages|tests|examples)/') { $relevant++ }
+    }
+    return $relevant
+}

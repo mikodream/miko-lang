@@ -103,6 +103,38 @@ foreach ($r in $rows) {
     Write-Host ("{0} | expected {1} | saw {2} | {3}" -f $r.Assertion, $r.Expected, $r.Seen, $r.Result)
 }
 
+# --- the counting half: a stale entry must be counted as a stale ledger, not as a failure.
+#
+# "fail" in this gate means the program under test is wrong. A stale entry means the ledger is out of
+# date - the program is fine and our record of it is old. Folding the two into one number makes "delete
+# a record" look like "the code broke", and a counter that mixes two meanings has to be re-interpreted
+# every time it is read.
+#
+# The count must also be able to be non-zero. A field that is only ever asserted at zero is satisfied by
+# a field that is never incremented, which is the defect this whole session keeps meeting: a check whose
+# silence cannot be told apart from its absence.
+$multiRun = Invoke-Difftest -Script $difftest -Ledger $multi
+$summary = [regex]::Match($multiRun.Output, 'difftest: (\d+) pass, (\d+) known, (\d+) fail, (\d+) stale-ledger, (\d+) env-unready')
+$countingOk = $false
+$detail = 'summary line in the new shape not found'
+if ($summary.Success) {
+    $failSeen = [int]$summary.Groups[3].Value
+    $staleSeen = [int]$summary.Groups[4].Value
+    $countingOk = ($staleSeen -ge 3) -and ($failSeen -eq 0)
+    $detail = "fail=$failSeen stale-ledger=$staleSeen (expected fail=0, stale-ledger>=3)"
+}
+if (-not $countingOk) { $failures.Add("counting: $detail") }
+$rows.Add([pscustomobject]@{ Assertion = 'C stale counted apart and non-zero'; Expected = 'fail=0 stale>=3'; Seen = $detail; Result = $(if ($countingOk) { 'PASS' } else { 'FAIL' }) })
+Write-Host ("C stale counted apart and non-zero | {0} | {1}" -f $detail, $(if ($countingOk) { 'PASS' } else { 'FAIL' }))
+
+# And the exit code must still be non-zero: an out-of-date ledger has to stop the gate. Counted apart
+# so the message is not in the vocabulary of a defect, not so that it stops mattering.
+$exitOk = $multiRun.Exit -ne 0
+if (-not $exitOk) { $failures.Add('exit: a run with stale entries exited 0, so the gate would not stop') }
+$rows.Add([pscustomobject]@{ Assertion = 'D stale still fails the run'; Expected = 'exit != 0'; Seen = "exit=$($multiRun.Exit)"; Result = $(if ($exitOk) { 'PASS' } else { 'FAIL' }) })
+Write-Host ("D stale still fails the run | exit={0} | {1}" -f $multiRun.Exit, $(if ($exitOk) { 'PASS' } else { 'FAIL' }))
+
+
 # Optional: the same assertions against a pre-change copy of difftest.ps1. This is the half that
 # matters - it establishes that the silence was real.
 if ($OldScript) {
