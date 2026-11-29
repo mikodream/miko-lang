@@ -43,8 +43,30 @@ permissions:
   contents: write
 
 env:
-  # The version of this backend, not of LLVM: 23 removed IRBuilder::CreateGlobalStringPtr
-  # and rejects the IR this backend emits, so everything that links LLVM is pinned.
+  # Pinned to one llvm-mingw tag on purpose: everything that links LLVM links a
+  # specific build of it, and an untested one moves the linker underneath us.
+  #
+  # LLVM 23 is refused by cmake/MikoLlvmVersion.cmake for two independent measured
+  # reasons, and they are not the same failure:
+  #
+  #   (a) link time. Building current sources against 23.1.6 on this machine compiles
+  #       every translation unit and then fails to link with twelve LNK2019 symbols,
+  #       all from LLVMSupport.lib(Compression.cpp.obj) - ZSTD_createCCtx,
+  #       ZSTD_compress2, compressBound, uncompress and friends - because 23's Support
+  #       references zstd and zlib where 22's does not. The same sources against 22.1.8
+  #       configure, build and produce a working compiler.
+  #
+  #   (b) verification. A compiler built against 23.1.6 - dist/miko23.exe from a local
+  #       experiment, embedding "LLVM version 23.1.6" - rejected every program tried
+  #       with "Basic Block in function 'main' does not have terminator!" from the
+  #       module verifier.
+  #
+  # Keep (b) in proportion: it is an observation on an older build, and it has NOT been
+  # reproduced from current sources, because (a) blocks building them against 23 on this
+  # machine at all. Current sources under 22 emit IR that llvm-as accepts. So (b) is
+  # recorded as what was seen on that binary, not as a conclusion about the code now.
+  # Stated without that limit it invites someone to hunt for a missing terminator in
+  # src/codegen that may not exist - the wrong place to look for either symptom.
   LLVM_MINGW_TAG: "20261117"
 
 jobs:
