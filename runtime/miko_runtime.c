@@ -243,13 +243,14 @@ typedef struct MikoGcBlock {
     struct MikoGcBlock* prev;
     size_t bytes;
     int marked;
+    MikoGcScanFn scan;
 } MikoGcBlock;
 
 /* The collector metadata sits *before* the string header, so the pointers the IR
  * already uses are unchanged: miko_str_header(text) is still text - header size,
  * and a string literal emitted into .data is still a valid miko string with no
  * metadata. Literals are never registered, so they are never freed. */
-static MikoGcBlock miko_gc_head = { &miko_gc_head, &miko_gc_head, 0, 0 };
+static MikoGcBlock miko_gc_head = { &miko_gc_head, &miko_gc_head, 0, 0, NULL };
 
 static char* miko_gc_stack_low = NULL;    /* exclusive: lowest address to scan */
 static char* miko_gc_stack_high = NULL;   /* inclusive: highest address to scan */
@@ -278,6 +279,7 @@ enum { MIKO_GC_MAX_THREADS = 128 };
 static MikoGcThread miko_gc_threads[MIKO_GC_MAX_THREADS];
 static MikoMutex* miko_gc_coord_lock = NULL;
 static volatile int miko_gc_stop_requested = 0;
+static void miko_gc_step(void);
 
 static void miko_gc_coord_init(void) {
     if (miko_gc_coord_lock == NULL) {
@@ -670,6 +672,44 @@ static void miko_gc_resume_threads(void) {
     miko_mutex_unlock(miko_gc_coord_lock);
 }
 
+static void* miko_gc_payload(MikoGcBlock* block) {
+    if (block->scan != NULL) {
+        return (char*)block + sizeof(MikoGcBlock);
+    }
+    return (char*)block + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE;
+}
+
+static MikoGcBlock* miko_gc_find_object(void* object) {
+    for (MikoGcBlock* block = miko_gc_head.next; block != &miko_gc_head; block = block->next) {
+        if (miko_gc_payload(block) == object) return block;
+    }
+    return NULL;
+}
+
+void miko_gc_mark(void* object) {
+    if (object == NULL) return;
+    MikoGcBlock* block = miko_gc_find_object(object);
+    if (block == NULL || block->marked) return;
+    block->marked = 1;
+    if (block->scan != NULL) {
+        block->scan(miko_gc_payload(block), miko_gc_mark);
+    }
+}
+
+void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
+    miko_gc_step();
+    MikoGcBlock* block = (MikoGcBlock*)calloc(1, sizeof(MikoGcBlock) + bytes);
+    if (block == NULL) return NULL;
+    block->scan = scan;
+    block->bytes = sizeof(MikoGcBlock) + bytes;
+    block->next = miko_gc_head.next;
+    block->prev = &miko_gc_head;
+    miko_gc_head.next->prev = block;
+    miko_gc_head.next = block;
+    miko_gc_live_bytes += block->bytes;
+    return (char*)block + sizeof(MikoGcBlock);
+}
+
 static void miko_gc_mark_stack(char* low, char* high) {
     if (low == NULL || high == NULL || low >= high) return;
     size_t words = ((size_t)(high - low)) / sizeof(void*);
@@ -677,10 +717,7 @@ static void miko_gc_mark_stack(char* low, char* high) {
     for (size_t i = 0; i < words; i++) {
         void* candidate = cursor[i];
         if (candidate == NULL) continue;
-        if (miko_gc_set_has(candidate)) {
-            MikoGcBlock* block = (MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1;
-            block->marked = 1;
-        }
+        miko_gc_mark(candidate);
     }
 }
 
@@ -757,6 +794,7 @@ static char* miko_gc_track(char* raw, size_t capacity) {
     MikoGcBlock* block = (MikoGcBlock*)raw;
     block->marked = 0;
     block->bytes = sizeof(MikoGcBlock) + MIKO_HEADER_SIZE + capacity + 1;
+    block->scan = NULL;
     block->next = miko_gc_head.next;
     block->prev = &miko_gc_head;
     miko_gc_head.next->prev = block;

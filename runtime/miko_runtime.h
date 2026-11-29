@@ -31,6 +31,11 @@ void miko_gc_thread_unregister(void);
 void miko_gc_safepoint(void);
 void miko_gc_collect_now(void);
 long long miko_gc_run_count(void);
+long long miko_gc_freed_count(void);
+typedef void (*MikoGcMarkFn)(void* object);
+typedef void (*MikoGcScanFn)(void* object, MikoGcMarkFn mark);
+void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan);
+void miko_gc_mark(void* object);
 char* miko_str_alloc(size_t length);
 
 /* A file remains a valid handle after close so close is idempotent. Operations on

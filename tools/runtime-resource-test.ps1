@@ -8,7 +8,8 @@ $tests = @(
     (Join-Path $RepoRoot 'tests/runtime_resource_threads.c'),
     (Join-Path $RepoRoot 'tests/runtime_mutex.c'),
     (Join-Path $RepoRoot 'tests/runtime_thread.c'),
-    (Join-Path $RepoRoot 'tests/runtime_gc_threads.c')
+    (Join-Path $RepoRoot 'tests/runtime_gc_threads.c'),
+    (Join-Path $RepoRoot 'tests/runtime_gc_objects.c')
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
