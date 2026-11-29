@@ -42,14 +42,13 @@ int main(void) {
         }
     }
 
-    /* A worker must have finished before join returns. */
+    /* join is the synchronization point: everything a worker wrote before it
+     * returned must be visible once join returns. Workers may also finish
+     * before join is called, which is why nothing here assumes an order. */
     int observed = 0;
     MikoThread* single = miko_thread_create(no_op_worker, &observed);
     if (single == NULL) {
         return 4;
-    }
-    if (observed != 0) {
-        return 5;
     }
     if (miko_thread_join(single) != 0) {
         return 6;
