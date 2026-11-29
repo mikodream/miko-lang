@@ -1,9 +1,128 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 namespace miko {
+
+enum class BuiltinValueCategory {
+    Any,
+    I64,
+    F64,
+    Bool,
+    Char,
+    String,
+    Array,
+    Vec,
+    Void
+};
+
+enum class BuiltinCategory {
+    Console,
+    Collection,
+    String,
+    FileIo,
+    Process,
+    Random,
+    Conversion,
+    Math,
+    Time
+};
+
+enum class BuiltinCapability {
+    Pure,
+    ConsoleIo,
+    FileIo,
+    Process,
+    Random,
+    Time,
+    Collection
+};
+
+enum class BuiltinLowering {
+    InterpreterAndNative,
+    NativeTypedRuntime,
+    NativeAggregate,
+    NativeIntrinsic,
+    NativeHostOperation
+};
+
+struct BuiltinSpec {
+    std::string_view name;
+    std::size_t arity;
+    std::string_view parameterCategories;
+    BuiltinValueCategory returnCategory;
+    BuiltinCategory category;
+    BuiltinCapability capability;
+    BuiltinLowering lowering;
+    std::string_view behaviorContract;
+};
+
+// This is the complete source-level stage0 builtin set. Keep implementation
+// helpers, the `main` entry point, LLVM intrinsics, and C ABI symbols out of
+// this table. Their names are implementation details rather than Miko calls.
+inline constexpr std::array<BuiltinSpec, 43> kBuiltinSpecs = {{
+    {"print", 1, "any-value", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "printable-value rules are backend-specific"},
+    {"len", 1, "string|array|vec", BuiltinValueCategory::I64, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "length is byte-based for strings"},
+    {"input", 0, "", BuiltinValueCategory::String, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeHostOperation, "reads one line from standard input"},
+    {"arg_count", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Process, BuiltinCapability::Process, BuiltinLowering::NativeHostOperation, "program argument view is backend-owned"},
+    {"arg_at", 1, "i64", BuiltinValueCategory::String, BuiltinCategory::Process, BuiltinCapability::Process, BuiltinLowering::NativeHostOperation, "out-of-range argument is a runtime error"},
+    {"char_at", 2, "string,i64", BuiltinValueCategory::Char, BuiltinCategory::String, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "index is byte-based and out of range is an error"},
+    {"substring", 3, "string,i64,i64", BuiltinValueCategory::String, BuiltinCategory::String, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "negative start/length errors; native length clamp is preserved"},
+    {"read_file", 1, "string", BuiltinValueCategory::String, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeHostOperation, "open/read failure is a runtime error"},
+    {"run_command", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Process, BuiltinCapability::Process, BuiltinLowering::NativeHostOperation, "host command status is platform-defined"},
+    {"write_file", 2, "string,string", BuiltinValueCategory::Void, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeHostOperation, "open/write failure is a runtime error"},
+    {"file_open", 2, "string,string", BuiltinValueCategory::I64, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeTypedRuntime, "zero denotes an open failure"},
+    {"file_read", 1, "i64", BuiltinValueCategory::String, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeTypedRuntime, "invalid handle behavior differs by backend and remains descriptive"},
+    {"file_write", 2, "i64,string", BuiltinValueCategory::Bool, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeTypedRuntime, "returns false for an invalid handle"},
+    {"file_close", 1, "i64", BuiltinValueCategory::Bool, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeTypedRuntime, "close result and invalid handle behavior are backend-owned"},
+    {"file_is_open", 1, "i64", BuiltinValueCategory::Bool, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeTypedRuntime, "invalid handle returns false"},
+    {"file_destroy", 1, "i64", BuiltinValueCategory::Void, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeTypedRuntime, "destroy releases the handle; lifecycle is backend-owned"},
+    {"seed_i64", 1, "i64", BuiltinValueCategory::Void, BuiltinCategory::Random, BuiltinCapability::Random, BuiltinLowering::NativeTypedRuntime, "seed state is per backend run"},
+    {"rand_i64", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Random, BuiltinCapability::Random, BuiltinLowering::NativeTypedRuntime, "sequence is backend-defined but deterministic after seeding"},
+    {"vec_new", 0, "", BuiltinValueCategory::Vec, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "element type is inferred by the caller"},
+    {"vec_push", 2, "vec<T>,T", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "element type compatibility is statically checked where available"},
+    {"vec_pop", 1, "vec<T>", BuiltinValueCategory::Any, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "empty-vector behavior is a runtime error"},
+    {"vec_set", 3, "vec<T>,i64,T", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "index and element checks are backend-owned"},
+    {"vec_clear", 1, "vec<T>", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "clears elements while preserving vector identity"},
+    {"vec_reserve", 2, "vec<T>,i64", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "negative capacity is a runtime error"},
+    {"to_string_i64", 1, "i64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "decimal representation"},
+    {"to_string_f64", 1, "f64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "backend formatting precision is preserved"},
+    {"to_string_bool", 1, "bool", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns true or false"},
+    {"to_string_char", 1, "char", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "converts one byte to a string"},
+    {"str_to_i64", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "invalid complete integer text is a runtime error"},
+    {"str_to_f64", 1, "string", BuiltinValueCategory::F64, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "invalid complete number text is a runtime error"},
+    {"str_index_of", 2, "string,string", BuiltinValueCategory::I64, BuiltinCategory::String, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns -1 when absent"},
+    {"str_contains", 2, "string,string", BuiltinValueCategory::Bool, BuiltinCategory::String, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "equivalent to index-of result >= 0"},
+    {"append_str", 2, "string,string", BuiltinValueCategory::String, BuiltinCategory::String, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns concatenated string"},
+    {"sqrt_f64", 1, "f64", BuiltinValueCategory::F64, BuiltinCategory::Math, BuiltinCapability::Pure, BuiltinLowering::NativeIntrinsic, "IEEE/platform math behavior"},
+    {"floor_f64", 1, "f64", BuiltinValueCategory::F64, BuiltinCategory::Math, BuiltinCapability::Pure, BuiltinLowering::NativeIntrinsic, "IEEE/platform math behavior"},
+    {"ceil_f64", 1, "f64", BuiltinValueCategory::F64, BuiltinCategory::Math, BuiltinCapability::Pure, BuiltinLowering::NativeIntrinsic, "IEEE/platform math behavior"},
+    {"round_f64", 1, "f64", BuiltinValueCategory::F64, BuiltinCategory::Math, BuiltinCapability::Pure, BuiltinLowering::NativeIntrinsic, "IEEE/platform math behavior"},
+    {"f64_to_i64", 1, "f64", BuiltinValueCategory::I64, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeIntrinsic, "conversion follows current backend semantics"},
+    {"exit", 1, "i64", BuiltinValueCategory::Void, BuiltinCategory::Process, BuiltinCapability::Process, BuiltinLowering::NativeHostOperation, "terminates the host process"},
+    {"eprint", 1, "string", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "writes to standard error"},
+    {"file_exists", 1, "string", BuiltinValueCategory::Bool, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeHostOperation, "checks host filesystem visibility"},
+    {"clock_ms", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Time, BuiltinCapability::Time, BuiltinLowering::NativeHostOperation, "wall-clock epoch milliseconds"},
+    {"mono_ms", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Time, BuiltinCapability::Time, BuiltinLowering::NativeHostOperation, "monotonic milliseconds"}
+}};
+
+static_assert(kBuiltinSpecs.size() == 43, "stage0 builtin inventory must contain exactly 43 entries");
+
+inline const BuiltinSpec* builtinSpec(std::string_view name) {
+    for (const BuiltinSpec& spec : kBuiltinSpecs) {
+        if (spec.name == name) {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
+inline const std::array<BuiltinSpec, 43>& builtinSpecs() {
+    return kBuiltinSpecs;
+}
 
 inline bool isEntryFunctionName(std::string_view name) {
     return name == "main";
@@ -14,49 +133,7 @@ inline std::string canonicalEntryFunctionName(std::string_view name) {
 }
 
 inline bool isBuiltinFunctionName(std::string_view name) {
-    return name == "print"
-        || name == "len"
-        || name == "input"
-        || name == "arg_count"
-        || name == "arg_at"
-        || name == "char_at"
-        || name == "substring"
-        || name == "read_file"
-        || name == "write_file"
-        || name == "file_open"
-        || name == "file_read"
-        || name == "file_write"
-        || name == "file_close"
-        || name == "file_is_open"
-        || name == "file_destroy"
-        || name == "run_command"
-        || name == "seed_i64"
-        || name == "rand_i64"
-        || name == "vec_new"
-        || name == "vec_push"
-        || name == "vec_pop"
-        || name == "vec_set"
-        || name == "vec_clear"
-        || name == "vec_reserve"
-        || name == "to_string_i64"
-        || name == "to_string_f64"
-        || name == "to_string_bool"
-        || name == "to_string_char"
-        || name == "str_to_i64"
-        || name == "str_to_f64"
-        || name == "str_index_of"
-        || name == "str_contains"
-        || name == "append_str"
-        || name == "sqrt_f64"
-        || name == "floor_f64"
-        || name == "ceil_f64"
-        || name == "round_f64"
-        || name == "f64_to_i64"
-        || name == "exit"
-        || name == "eprint"
-        || name == "file_exists"
-        || name == "clock_ms"
-        || name == "mono_ms";
+    return builtinSpec(name) != nullptr;
 }
 
 inline std::string canonicalBuiltinName(std::string_view name) {
