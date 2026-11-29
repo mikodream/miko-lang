@@ -25,11 +25,16 @@ struct IntMap {
 // currently copies a returned struct with a byte count that sums the declared
 // field widths (bool as 4) instead of using the type's real size, so a struct laid
 // out { bool, i64 } is 16 bytes but only 12 are copied and the i64's upper half
-// arrives uninitialised. The same shape applies to { bool, string }, where it
-// only appears to work because Windows heap addresses fit in 32 bits today.
-// Putting the wide field first means the copy always covers it. This is a
-// workaround, not a layout preference: when the backend copies whole values, the
-// natural order { found, value } should come back, and this note should go.
+// arrives uninitialised. The same shape applies to { bool, string }, which only
+// appears to work because Windows heap addresses fit in 32 bits today - on a
+// 64-bit Linux host it would silently hand back a bad pointer.
+//
+// This is a workaround for T37, not a layout preference. tests/diff/56 builds the
+// { bool, i64 } layout directly so the defect keeps evidence of its own while this
+// file avoids it; a case that asserted through these structs would go green as
+// soon as this reordering landed and would then prove nothing. When the backend
+// copies whole values, restore the natural order { found, value } here and in
+// IntLookup below, and delete this note.
 struct Lookup {
     value: string,
     found: bool,

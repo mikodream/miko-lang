@@ -24,8 +24,9 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `core.math` 全部函数 | ✓ | ✓ | ✓ | interp 有值断言（`examples-gate` 跑 `std_math`）；**cpp/self 只有"能编译"**，见下节 |
 | `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译" |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
-| `core.collections` 全部函数（16） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
+| `core.collections` 全部函数（18） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
 | `core.collections.map_keys` / `int_map_keys` | ✓ | ✓ | ✗ | 返回 `vec<string>`，与上一行同一边界；另两引擎无此限制 |
+| `core.collections.map_lookup` / `int_map_lookup` | ✓ | ✓ | ✗ | 与上一行同一 `vec` 边界。**值断言在 `tests/diff/50–52` 上跑（interp + cpp-llvm）**，不是只断言存在。返回结构体 `Lookup` / `IntLookup` 的字段顺序是 `value` 在前，那是 **T37 的 workaround**（后端按字段宽度求和拷贝，`{bool,i64}` 只拷 12/16 字节），不是布局偏好 |
 | `core.io`（3 个函数） | ✓ | ✓ | ✓ | 三引擎无差异；`print_line`/`read_line` 由 `examples/modules_input` 执行，`eprint_line` **无执行支撑** |
 | `vec<T>` 类型声明 | ✓ | ✓ | ✗ | **P0-STD-003，设计决定不补（路线 c）** |
 | `vec_new/push/pop/get/set/len/clear/reserve` | ✓ | ✓ | ✗ | 同上 |
@@ -44,7 +45,9 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 矩阵里一个 ✓ 表示"我们主张它在那个引擎上可用"。**主张与证据是两件事**，下面说的是证据。
 
 > **一个 ✓ 的可信度等于支撑它的证据的强度，而不是支撑它的证据的数量。**
-> "能编译"与"跑对了"不是同一件事，把它们并列计数会让 57 个 ✓ 里的 48 个看起来和另外 9 个一样。
+> "能编译"与"跑对了"不是同一件事，把它们并列计数会让"能编译"的那些看起来和"跑对了"的一样。
+> 不在这里写"几个里的几个"：那个数只能从下面的实测读数取，写进这句就会在我改动 stdlib 之后变成过期数字
+> （本节 2026-11-30 就吃过一次：`9/57` 一路留住到 T21 落地后仍是 `9`，而真实覆盖早已是 50）。
 
 证据只有三种，各有各的实际断言范围：
 
@@ -58,15 +61,15 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 | 引擎 | 值断言覆盖 | 证据来源 | 该来源实际断言了什么 |
 |---|---|---|---|
-| `interp` | **50 / 57** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
+| `interp` | **52 / 59** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
 | `cpp-llvm` | 少得多 | 仅 `tests/diff` 中声明 cpp 的用例 | 输出相等；`examples-gate` 与 `tests/stdlib` 只证明能编译，**不计入** |
 | `self-llvm` | 最少 | 同上 | 同上；`vec` 一系整体不可用 |
 
-按"被**真实调用**过"统计 57 个导出函数（只算调用，不算注释里提到的名字；来源 = `tests/diff` + `tests/stdlib` + `examples`，2026-11-30 读数）：
+按"被**真实调用**过"统计 59 个导出函数（只算调用，不算注释里提到的名字；来源 = `tests/diff` + `tests/stdlib` + `examples`，2026-11-30 读数）：
 
 ```
-有真实调用：50 / 57
-无真实调用： 7 / 57
+有真实调用：52 / 59
+无真实调用： 7 / 59
   collections.int_map_has、collections.int_map_remove、collections.map_keys
   io.eprint_line、math.is_odd_i64、string.is_space_char、string.string_eq
 ```

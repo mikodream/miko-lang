@@ -1,0 +1,69 @@
+// T37: the cpp-llvm backend copies a returned struct with a byte count that sums
+// the declared field widths instead of using the type's real size.
+//
+// Measured shape. A struct laid out { bool, i64 } occupies 16 bytes: the bool at
+// offset 0, padding, the i64 at offset 8. The emitted IR agrees -
+//
+//   %miko.BoolThenI64 = type { i1, i64 }
+//
+// - and the copy does not:
+//
+//   call void @llvm.memcpy.p0.p0.i64(ptr %r, ptr %struct.literal, i64 12, i1 false)
+//
+// Twelve bytes is 4 + 8: the bool counted as its declared width rather than its
+// stored width. So the i64 at offset 8 arrives with only bytes 8..11 copied and
+// 12..15 left as whatever zeroinitializer put there. A value of 4294967298
+// (0x1_0000_0002) comes back as 2. The earlier sighting was -5 arriving as
+// 4294967291, which is the same failure with the halves the other way around.
+//
+// Why this case builds the layout itself. stdlib/core/collections.miko reorders
+// Lookup and IntLookup to put the wide field first, which sidesteps this defect.
+// If this case asserted through those structs it would have gone green the moment
+// that reordering landed, and the defect would have lost its only evidence. A case
+// for a defect must not be able to be satisfied by avoiding the defect.
+//
+// The second half is a control. The identical value through the identical fields
+// in the opposite order must be right, and is right today. Without it, a failure
+// here could be blamed on struct returns in general rather than on this layout -
+// one variable, two outcomes, and the variable is the field order.
+//
+// Expected values are literals: 4294967298 and 7 are what was stored, not what the
+// implementation happened to return.
+//
+// interp passes, cpp-llvm fails, which is why this is registered in
+// tools/known-defects.psd1 with a pointer to T37 rather than left as a red gate.
+// When the backend copies whole values this entry goes away and the case stays,
+// because what it asserts will then be true for the right reason.
+struct WideLast {
+    flag: bool,
+    number: i64,
+}
+
+struct WideFirst {
+    number: i64,
+    flag: bool,
+}
+
+fn make_wide_last(v: i64): WideLast {
+    let r = WideLast { flag: true, number: v };
+    return r;
+}
+
+fn make_wide_first(v: i64): WideFirst {
+    let r = WideFirst { number: v, flag: true };
+    return r;
+}
+
+fn main() {
+    let a = make_wide_last(4294967298);
+    let b = make_wide_last(7);
+    let c = make_wide_first(4294967298);
+    let d = make_wide_first(7);
+
+    let line = to_string_i64(a.number) + "|"
+        + to_string_i64(b.number) + "|"
+        + to_string_i64(c.number) + "|"
+        + to_string_i64(d.number) + "|"
+        + to_string_bool(a.flag);
+    print(line);
+}

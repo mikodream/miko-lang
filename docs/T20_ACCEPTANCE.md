@@ -198,7 +198,7 @@ utf8_char_count("中文")                -> 2
 
 **处置（按 Lead 的裁定）：把"我们已知的不足"变成一条会被推翻的断言。**
 
-用例 `52_utf8_validate` 里要**显式断言当前行为**：
+用例 `55_utf8_validate` 里要**显式断言当前行为**：
 
 ```
 is_valid_utf8("\xE0\x80\x80")   -> true      # 已知边界：v0 不查 overlong
@@ -273,7 +273,7 @@ d2.ll:57:20: error: use of undefined value '@s__is_valid_utf8'
 判据草案（`out/t20-draft/`）是用 `dist/miko.exe` 跑的，即 **self-llvm 一条路径**。
 `dist/miko.exe` 是自举编译器，一步编译+链接，**没有 `--run`** —— 所以草案**没有**覆盖 interp，也没有覆盖 cpp-llvm。
 
-**正式用例 `50–52` 写进 `tests/diff` 时必须显式声明 `backends=interp,cpp-llvm,self-llvm`**，
+**正式用例 `53–55` 写进 `tests/diff` 时必须显式声明 `backends=interp,cpp-llvm,self-llvm`**，
 并由 `difftest` 三引擎各跑一遍。**草案的三条读数不能当作三引擎证据** —— 它只证明了判据在 self 上有电。
 
 
@@ -319,8 +319,13 @@ harness failures (compile claimed success without producing a binary): 0
 
 ### 6.2 用例落点
 
-**`tests/diff/`**（值断言必须住这里，三引擎都跑）。建议名 `50_reverse_utf8_chars`、`51_reverse_bytes`、`52_utf8_validate`。
+**`tests/diff/`**（值断言必须住这里，三引擎都跑）。建议名 `53_reverse_utf8_chars`、`54_reverse_bytes`、`55_utf8_validate`。
 `[backends=interp,cpp-llvm,self-llvm]` —— §5.2 已实测三路可跑（纯 Miko、vec-free）。
+
+> **编号留痕**：本节原写 `50–52`。`map_lookup` 先落地并占用了 `50–52`
+> （`50_map_lookup_absent_vs_empty`、`51_int_map_lookup_zero`、`52_map_lookup_after_remove`），
+> 且 `map_lookup` 的用例已提交，所以 `reverse` 改用 **`53–55`**、结构体拷贝缺陷用 **`56`**。
+> **不是静默改号**：占用者与被占用者的名字都记在这里，将来若有人问"50 号原本是什么"，有据可查。
 
 ### 6.3 `is_valid_utf8` / `utf8_char_count` 对**非法序列**的行为
 
@@ -339,9 +344,9 @@ harness failures (compile claimed success without producing a binary): 0
 
 | 用例名 | Backend | Kind | Note 必须写明 |
 |---|---|---|---|
-| `50_reverse_utf8_chars` | `interp` | `DIFF` | **单一根因在 `stdlib/core/string.miko`，不在任何后端** |
-| `50_reverse_utf8_chars` | `cpp` | `DIFF` | 同上 |
-| `50_reverse_utf8_chars` | `self` | `DIFF` | 同上 |
+| `53_reverse_utf8_chars` | `interp` | `DIFF` | **单一根因在 `stdlib/core/string.miko`，不在任何后端** |
+| `53_reverse_utf8_chars` | `cpp` | `DIFF` | 同上 |
+| `53_reverse_utf8_chars` | `self` | `DIFF` | 同上 |
 
 **为什么必须写这句**：三条 Backend 会让人读成"三个后端各有一个缺陷"。实际是**一份 Miko 源码被三个引擎忠实地执行了**——三引擎一致地错，恰恰证明三引擎都是对的。修好之后三条**同时** `STALE-LEDGER`，一次清干净。
 
@@ -417,7 +422,7 @@ harness failures (compile claimed success without producing a binary): 0
 | 形式 | 放在哪 | 给谁看 | 特点 |
 |---|---|---|---|
 | **记录** | 本文件的验收清单（上一段那句） | **给人读** | 可以写"变绿不证明语义"，可以带解释 |
-| **用例** | `tests/diff/50–52` | **给门禁跑** | 只能断言值；不许断言编译器错误文本 |
+| **用例** | `tests/diff/53–55` | **给门禁跑** | 只能断言值；不许断言编译器错误文本 |
 
 **两者不许混。** 具体地说：**"`reverse_bytes` 从不存在到存在"不进 `tests/`。**
 理由：断言"函数不存在时会报某某错"的用例，会在我们改进诊断措辞时全部变红 ——
