@@ -139,6 +139,9 @@ Write-Host ''
 $allDirty = Invoke-Git @('status', '--porcelain')
 $allCount = if ($allDirty) { @($allDirty -split "`r?`n" | Where-Object { $_.Trim() }).Count } else { 0 }
 Write-Host '## whole tree'
+Write-Host '  untracked files are counted but not listed. This block is not an
+  inventory of the working directory: a reader who sees only these paths
+  would conclude the tree holds nothing else.'
 Write-Host ("  dirty paths  {0}" -f $allCount)
 if ($allCount -gt 0) {
     Write-Host '  A reading taken with a dirty tree describes that tree, not the commit. Say so when'

@@ -259,3 +259,114 @@ the costume of defects is the single most expensive confusion in this project's 
 was living inside the environment preparer itself.
 
 > A switch that can turn off the only detector is the most easily misused thing in the family.
+---
+
+## 11. A misclassified symptom disables the detector
+
+`tools/snapshot-identity.ps1` used `Trim()` on `git status --porcelain` output. That format encodes
+staged and unstaged state in **two leading columns**, so an unstaged-only change starts with a space:
+
+```
+ M compiler/main_ll.miko
+```
+
+`Trim()` removed that space, the per-path loop skipped three columns to reach the path, and landed
+one character late:
+
+```
+M   ompiler/main_ll.miko   (absent - deleted)
+```
+
+A path that does not exist, reported as a deleted file. **Nothing failed.** It printed an entry that
+looked like data.
+
+The repair is in the classification, not the parser. A failed read now has two names:
+
+| Condition | Message |
+|---|---|
+| status contains `D` | `deleted in the working tree - nothing to hash` |
+| anything else | `UNREADABLE - git reports this path but it cannot be hashed; the snapshot is incomplete` |
+
+> Calling the second one a deletion buries a broken snapshot inside a line that looks normal.
+
+This is the general form: when a detector can produce two different causes and you give them one
+name, the detector stops detecting. The same rule produced separate names for `ENV_UNREADY` and
+`LINK_PROBE_UNSUPPORTED`, and for `ir-invalid` and `ir-unvalidated`.
+
+---
+
+## 12. A discipline is not a detector
+
+Written down because the rule below it was written first, was correct, and did not help.
+
+Three times in one session, work was left uncommitted:
+
+1. `src/main.cpp` committed calling `miko-link --print-cc`; the implementation in `dist/miko-link.*`
+   stayed uncommitted for three days.
+2. §9.1 was then written down: *the missing thing is not in the staging list, so the list cannot show
+   its absence.*
+3. `tools/link-script-print-cc-test.ps1` was written, registered in CMakeLists, run green, and left
+   uncommitted.
+
+Step 2 is a correct rule and step 3 broke it anyway. **The rule did not fail; it was simply not
+running.** What found it was a tool that enumerates state independently of anyone's intentions.
+
+> **A discipline is not a detector. A rule written in a document does not see anything while nobody
+> is looking; the only thing that sees for you is a check you do not have to remember to run.**
+
+Fifty-odd disciplines exist in this project and every one of them depends on somebody looking. The
+three missed commits, the dead metadata, and the registered-but-never-run test all happened while
+nobody was.
+
+### 12.1 The operational corollary
+
+> **Anything that should exist but might be missing needs a check that enumerates one side and
+> verifies the other, without depending on memory.**
+
+| What must exist | Enumerated from | Verified against |
+|---|---|---|
+| a test file referenced by `CMakeLists.txt` | the `add_test` command lines | exists **and is tracked by git** |
+| the key in a `.expected` file | the declaration | something reads it (T30) |
+| a link-script entry point | `src/main.cpp`'s invocation | the script answers it (`miko_link_script_answers_print_cc`) |
+| the working tree's `dist/` | `HEAD` | `sha256` matches |
+
+The first row is **not implemented yet** - it is queued behind the freeze window, and saying otherwise
+here would be the same sin as the three entries above it: a declaration with no consumer. When it
+exists it must verify *tracked*, not merely present, because an untracked file exists in this working
+tree and in no other checkout - which is exactly the state all three missed commits were in.
+---
+
+## 13. Two results from one gate are not comparable unless they measured the same artefact
+
+During the freeze window `miko_difftest` failed inside `ctest` and passed when run directly:
+
+```
+ctest          miko_difftest  ***Failed   47.33 sec
+standalone     difftest: 59 pass, 2 known, 0 fail, 0 env-unready  (61 cases)
+```
+
+Same test, opposite results, because the two invocations ran **different binaries**: `ctest` uses
+`$<TARGET_FILE:miko>` (`build-vs-llvm/Release/miko.exe`), while the direct run used
+`dist/miko.exe`. The two files were eight commits apart at the time.
+
+**Criterion**: the first thing to do with any "green when run directly, red under ctest" difference
+is to compare what each side measured — the `--version` commit stamp and the `sha256` of both
+artefacts, not the test logic. Otherwise the search is for a defect that is not there.
+
+This is the same rule as "absolute numbers are not comparable across rounds", applied across
+**invocation paths** instead of across time. In this instance rebuilding the host did not clear the
+failure, so a second cause exists and is tracked as T33 — the rule did not explain the difference,
+but it did eliminate the wrong explanation first.
+
+---
+
+## 14. `out/` must contain no build or gate dependency
+
+Nothing under `out/` may be required by a build, a gate, or a measurement. `out/` is ignored by
+git, so anything living there exists on exactly one machine, and every reading taken through it is
+unreproducible. This already happened once: environment preparation lived in `out/` and was promoted
+into `tools/run-in-vs-env.ps1` with a single implementation in `tools/lib/miko-env.ps1` (§1).
+
+Scratch files, per-run work directories and logs are what `out/` is for. If a gate needs a file that
+currently lives in `out/`, the file moves to `tools/` and becomes tracked; it does not acquire a
+note saying "run this first".
