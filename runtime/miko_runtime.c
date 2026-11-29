@@ -46,6 +46,58 @@ static void miko_mkdir(const char* path) {
 
 static int miko_argc_storage = 0;
 
+struct MikoMutex {
+#ifdef _WIN32
+    CRITICAL_SECTION lock;
+#else
+    pthread_mutex_t lock;
+#endif
+};
+
+MikoMutex* miko_mutex_create(void) {
+    MikoMutex* mutex = (MikoMutex*)calloc(1, sizeof(MikoMutex));
+    if (mutex == NULL) {
+        return NULL;
+    }
+#ifdef _WIN32
+    InitializeCriticalSection(&mutex->lock);
+#else
+    if (pthread_mutex_init(&mutex->lock, NULL) != 0) {
+        free(mutex);
+        return NULL;
+    }
+#endif
+    return mutex;
+}
+
+void miko_mutex_lock(MikoMutex* mutex) {
+    if (mutex == NULL) return;
+#ifdef _WIN32
+    EnterCriticalSection(&mutex->lock);
+#else
+    pthread_mutex_lock(&mutex->lock);
+#endif
+}
+
+void miko_mutex_unlock(MikoMutex* mutex) {
+    if (mutex == NULL) return;
+#ifdef _WIN32
+    LeaveCriticalSection(&mutex->lock);
+#else
+    pthread_mutex_unlock(&mutex->lock);
+#endif
+}
+
+void miko_mutex_destroy(MikoMutex* mutex) {
+    if (mutex == NULL) return;
+#ifdef _WIN32
+    DeleteCriticalSection(&mutex->lock);
+#else
+    pthread_mutex_destroy(&mutex->lock);
+#endif
+    free(mutex);
+}
+
 /* ---- string representation ------------------------------------------------
  *
  * A miko string is still a `char*`: NUL terminated, usable with printf("%s"),

@@ -8,6 +8,12 @@ extern "C" {
 #endif
 
 typedef struct MikoFile MikoFile;
+typedef struct MikoMutex MikoMutex;
+
+MikoMutex* miko_mutex_create(void);
+void miko_mutex_lock(MikoMutex* mutex);
+void miko_mutex_unlock(MikoMutex* mutex);
+void miko_mutex_destroy(MikoMutex* mutex);
 
 /* A file remains a valid handle after close so close is idempotent. Operations on
  * one handle are serialized, and miko_file_write_all holds that serialization for
