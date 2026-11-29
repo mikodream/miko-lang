@@ -4,6 +4,21 @@
 // The loop is the point of the builtin: with `s = s + piece` this is quadratic,
 // with append_str it is linear. The expected file records the result, not the
 // speed, because a diff test can only pin meaning.
+//
+// WHAT THIS CASE CANNOT SEE, so that a green is not read as more than it is: a backend
+// that implements append_str as a plain `+` passes every line here. Equality of results
+// is exactly what is asserted, and aliasing `+` gives equality of results - so this case
+// says "append_str means what `+` means", which is necessary and not sufficient. The
+// property that makes the builtin worth having is that it does not reallocate the prefix,
+// and nothing in stdout can observe that.
+//
+// T45 is the reminder, and it is why this paragraph exists. The C backend being written
+// in compiler/codegen_c.miko has no append_str reference at all (verified 2026-11-30), so
+// this case will catch a MISSING implementation as soon as that backend joins the gate -
+// and it will not catch one that exists in name only, wired to `+`. Linear behaviour has
+// to be measured as allocation behaviour, not asserted here. Stating the boundary costs a
+// paragraph; leaving it out lets a result-only green be quoted as evidence of the one
+// thing this file cannot observe.
 fn main() {
     let s = "";
     let i: i64 = 0;
