@@ -267,6 +267,7 @@ jobs:
         shell: pwsh
         run: |
           pwsh -NoProfile -File tools/dwarfcheck.ps1 -RepoRoot . -Compiler stage1/miko
+          if ($LASTEXITCODE -eq 78) { throw "dwarf check: the build environment is not ready (EX_CONFIG)" }
           if ($LASTEXITCODE -ne 0) { throw "dwarf check failed" }
 
       # The diagnostics are checked here as well as in the gate because the shipped
@@ -635,6 +636,7 @@ jobs:
           $miko = Join-Path $PWD "work\miko\miko.exe"
           if (-not (Test-Path $miko)) { throw "compiler missing at $miko" }
           pwsh -NoProfile -File tools\dwarfcheck.ps1 -RepoRoot . -Compiler $miko -DwarfDump $dump -IROnly
+          if ($LASTEXITCODE -eq 78) { throw "dwarf check: the build environment is not ready (EX_CONFIG)" }
           if ($LASTEXITCODE -ne 0) { throw "dwarf check failed on windows" }
 
       # The behavioural check: programs cross-linked from IR on Linux, executed here.

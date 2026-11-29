@@ -208,6 +208,28 @@ if ($IROnly) {
     }
 
     $dump = Resolve-MikoDwarfDump -RepoRoot $RepoRoot -Explicit $DwarfDump -ExpectedMajor $expectedMajor
+
+    # A configured source that does not resolve is reported before anything else. It is
+    # a broken statement of intent, and continuing with a different tool would hide it:
+    # pinning one build is exactly why -DwarfDump exists, so a moved or mistyped path
+    # has to be the loudest thing in the output instead of something the search quietly
+    # works around.
+    if ($dump.ConfigErrors.Count -gt 0) {
+        foreach ($configError in $dump.ConfigErrors) {
+            Write-Host ("dwarf-check: ENV_UNREADY(DWARFDUMP_CONFIG): " + $configError)
+        }
+        if ($dump.Path) {
+            Write-Host ("dwarf-check: the automatic search would have used {0} (LLVM {1})." -f $dump.Path, $dump.Version)
+            Write-Host "dwarf-check: it was not used, because it is not what was asked for. This is a"
+            Write-Host "dwarf-check: configuration error, not a missing tool: fix the path above, or"
+            Write-Host "dwarf-check: drop the setting and let the search choose."
+        }
+        Write-Host "dwarf-check: searched these locations:"
+        foreach ($line in $dump.Searched) { Write-Host ("dwarf-check:   - " + $line) }
+        Write-Host "dwarf-check: artifact assertions were NOT made, so this is not a pass (exit 78)"
+        exit 78
+    }
+
     if (-not $dump.Path) {
         Write-Host "dwarf-check: ENV_UNREADY(NO_DWARFDUMP): no usable llvm-dwarfdump was found"
         Write-Host "dwarf-check: searched these locations:"

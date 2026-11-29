@@ -176,7 +176,7 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 | `static15.ps1`（诊断位置与插入符） | ✅ | ✅ | ✅ | |
 | `type-matrix.ps1`（类型规则一致性） | ✅ | ✅ | ✅ | |
 | `tests/frontend/run.ps1`（前端拒绝契约） | ✅ | ✅ | — | 直接对编译器的 lexer/parser 断言，不经过程序输出 |
-| `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | 档位是被**请求**的，不是按平台猜的：`-IROnly` 只验 IR，全量才验产物；见下 |
+| `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | 档位是被**请求**的，不是按平台猜的；Windows 用弱档是因为 runner 的链接器选择尚未被门禁验证（T8），不是因为 Windows 做不到。见下 |
 | `bootstrap.ps1 -Generations 3`（收敛） | ✅ | ✅ | ✅ | |
 | `ctest -L p0-stdlib`（`miko_stdlib_diff`） | ⏸ 未接入 | ⏸ 未接入 | — | 见下「两个 harness 的分工」 |
 
@@ -201,6 +201,15 @@ T3 之后这条理由已经消失：现在实测 `pass=11/11 real-defects=0`，�
 
 **`dwarfcheck` 验到哪一档，以及 78 是什么意思。**
 
+**先说一个容易误会的边界：`dwarfcheck` 默认只验自举编译器。** 它的 `-Compiler` 默认是 `dist/miko<suffix>`，发布任务传 `stage1/miko` —— 两个都是自举产物。所以它**不覆盖 C++ 后端**，尽管名字叫 dwarfcheck、读起来像是把所有后端都验了。两个后端当前的调试信息能力也不一样：
+
+| 后端 | 调试信息 | 谁验 |
+|---|---|---|
+| 自举（`compiler/codegen_ll.miko`） | **生成**，已验到产物级（编译单元指名源文件、子程序俱在、行表映射到 4 个源码行） | `dwarfcheck` 全量档 |
+| C++（`src/backend/NativeCompiler.cpp`） | **完全不生成**：没有调试开关（`--help` 无 `-g`），`--emit-ir` 产物里 DI 元数据全为 0，exe 里连源文件名都没有 | 无人验（立为 **T4f**） |
+
+用 C++ 后端编出的二进制因此**不可调试**。这是能力缺口、不是正确性缺陷（程序能跑），所以排在 T7 之后处理。别把"dwarfcheck 通过"读成"两个后端都带调试信息"。
+
 两个档位，差别在**是否验产物**：
 
 | 档位 | 请求方式 | 断言 |
@@ -219,6 +228,8 @@ dwarf-check: artifact assertions read by C:\Users\Administrator\env\llvm\bin\llv
 ```
 
 `lld-link` 会保留 DWARF（它还会警告 `.debug_str` 段名超过 8 字符、走了非标准字符串表 —— 这正说明段真的进去了）。所以 Windows 上能不能验产物取决于**链接器**，而链接器是可以在同一台机器上换的。把它写死成"Windows = IR 档"，等于用一个环境事实永久降低断言强度；**请求**这个档位则把决定留在调用方手里，并且写在日志里。
+
+**CI 里暂时仍请求 IR 档，这是一笔有到期日的债。** Windows gate 现在传 `-IROnly`，理由不是"Windows 做不到"，而是：**runner 上 `dist/miko-link.bat` 到底选哪个链接器，门禁还没验过**。如果那台机器落到 `link.exe`，全量档会退 78 → 红 → 一个与代码无关的红色。所以先按较弱档位跑，等 **T8**（`miko-link.bat` 的 clang/链接器选择校验）落地、确认 runner 的链接器能保留 DWARF 之后，把 Windows gate 升到全量档。这句话记在这里，是为了让"暂时弱一点"保持为一个有到期日的决定，而不是一个没人再看的既成事实。
 
 **78 = 环境未就绪，不是通过。** 和 `difftest` 的三态契约一致：
 

@@ -358,17 +358,35 @@ function Resolve-MikoDwarfDump {
         $candidates.Add([pscustomobject]@{ Path = $full; Via = $Via })
     }
 
+    # A configured source that does not resolve is an error, not a hint to go looking
+    # elsewhere. Naming a tool is how CI pins one specific build, so a typo or a file
+    # that moved must shout: silently substituting whatever else the search finds is
+    # precisely the failure this resolver exists to stop. The error is recorded rather
+    # than thrown, and the search still runs, so the report can say both what was
+    # asked for and what would have been picked instead.
+    $configErrors = New-Object System.Collections.Generic.List[string]
+
     # 1. An explicit path is a statement of intent and is tried first, but it is not
     #    exempt from the version check, and it does not stop the search.
     if ($Explicit) {
         $searched.Add("explicit -DwarfDump: $Explicit")
-        & $addCandidate $Explicit 'explicit -DwarfDump'
+        if (Test-Path $Explicit) {
+            & $addCandidate $Explicit 'explicit -DwarfDump'
+        } else {
+            $configErrors.Add("the path you named does not exist: $Explicit")
+        }
     }
 
     # 2. Environment override, for machines where the tool lives somewhere unusual.
+    #    Checked as strictly as the explicit path: an environment variable is easier to
+    #    leave stale in CI than a command line, and nobody reads it in the log.
     if ($env:MIKO_DWARFDUMP) {
         $searched.Add("MIKO_DWARFDUMP: $env:MIKO_DWARFDUMP")
-        & $addCandidate $env:MIKO_DWARFDUMP 'MIKO_DWARFDUMP'
+        if (Test-Path $env:MIKO_DWARFDUMP) {
+            & $addCandidate $env:MIKO_DWARFDUMP 'MIKO_DWARFDUMP'
+        } else {
+            $configErrors.Add("MIKO_DWARFDUMP names a path that does not exist: $($env:MIKO_DWARFDUMP)")
+        }
     }
 
     # 3. The configured LLVM directories, most specific first.
@@ -485,6 +503,7 @@ function Resolve-MikoDwarfDump {
         ExpectedMajor = $ExpectedMajor
         Mismatch      = $mismatch
         Candidates    = $candidates
+        ConfigErrors  = $configErrors
         Searched      = $uniqueSearched
     }
 }

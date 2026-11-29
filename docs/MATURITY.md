@@ -10,7 +10,8 @@
 - 自举编译器**相邻代**输出固定点（哈希随源码变，当前值见 `tools/fixedpoint-ledger.json`），每代通过 21/21 用例。
 - 15/15 个典型静态错误提供 `file:line:col` 和插入符。
 - Runtime 已有针对字符串的保守标记清扫 GC。
-- LLVM 后端已经生成 DWARF，发布包可被 `llvm-dwarfdump` 识别。
+- **自举后端**生成 DWARF，且已验到**产物级**：编译出的可执行文件里 `DW_TAG_compile_unit` 指名源文件、两个 `DW_TAG_subprogram` 俱在、行表把代码映射到 4 个不同源码行（`llvm-dwarfdump` 22.1.6，`dwarfcheck.ps1` 全量档）。
+- **C++ 后端目前不生成调试信息**：没有调试开关（`--help` 无 `-g`），`--emit-ir` 产物里 `DICompileUnit`/`DISubprogram`/`DILocation` 全为 0，编出的 exe dump 出来只有一个文件头、不含源文件名。也就是说用 C++ 后端编出来的二进制**不可调试**（程序能跑，属能力缺口而非正确性缺陷，立为 **T4f**）。
 - 发布矩阵覆盖 Linux x64/arm64、macOS x64/arm64、Windows x64/arm64。
 
 这些结果证明了编译器闭环和发布闭环成立。下面三项决定它能否长期维护并承载真实项目。
