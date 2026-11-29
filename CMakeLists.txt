@@ -1615,6 +1615,30 @@ set_tests_properties(miko_examples_gate_goes_red PROPERTIES
     LABELS harness-selftest
 )
 
+# The self column used to accept "exit 0 and a .ll on disk" as its whole verdict, and the self
+# backend writes IR for symbols it never defines while reporting success - measured, clang then
+# refuses that IR with "use of undefined value". So that column could say PASS about IR that does
+# not compile, which is what a fail-open looks like from the outside.
+#
+# The column now validates through Test-MikoIr, the same implementation ircheck.ps1 and
+# difftest.ps1 use. This test is what makes that call more than decoration: it drives the real
+# harness with a stub compiler that exits 0 and writes IR clang rejects, and requires the run to go
+# red with its own ir-invalid count. A wrong flag, a path that never matches, or a status the
+# summary forgets to count all still print "9/9 pass", which is why this exists.
+#
+# Its control half requires the same case to pass when it declares ir=unvalidated, because
+# prune_failopen genuinely tests this behaviour: a declared skip is allowed, a silent one is not.
+add_test(NAME miko_stdlib_diff_reports_failopen
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/stdlib-diff-ir-invalid-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -CppCompiler $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_stdlib_diff_reports_failopen PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)
+
 # ---------------------------------------------------------------- performance invariants
 #
 # bench.ps1 documents three tiers and says of T1, in its own header, "These gate CI". They

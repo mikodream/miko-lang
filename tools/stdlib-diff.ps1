@@ -101,10 +101,17 @@ $root = (Resolve-Path $RepoRoot).Path
 
 . (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-outcome.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-ir.ps1')
 
 $exeSuffix = Get-MikoExeSuffix
 $workParent = if ($WorkDir) { $WorkDir } else { Join-Path $root 'out/stdlib-diff' }
 $work = (New-HarnessWorkDir -RepoRoot $root -Name 'stdlib-diff' -Explicit $workParent).Path
+# IR validation scratch. Test-MikoIr compiles each .ll with clang, so it needs somewhere to put
+# the object file; that directory is created once and reused.
+$script:scratchDir = Join-Path $work 'ir-validate'
+New-Item -ItemType Directory -Force -Path $script:scratchDir | Out-Null
+$script:root = $root
 $logs = Join-Path $work 'logs'
 $stage = Join-Path $work 'stage'
 New-Item -ItemType Directory -Force -Path $logs, $stage | Out-Null
@@ -250,6 +257,7 @@ function Read-Expectation([string]$path) {
     $backends = @()
     $symbols = @()
     $absent = @()
+    $irPolicy = "valid"
     foreach ($line in (Get-Content $path)) {
         if ($line -like "kind=*") { $kind = $line.Substring(5).Trim() }
         if ($line -like "stdout=*") { $stdout = $line.Substring(7) }
@@ -262,6 +270,10 @@ function Read-Expectation([string]$path) {
         if ($line -like "backends=*") {
             $backends = @($line.Substring(9).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         }
+        # `ir=` was written in one case's .expected and read by nothing, so it was decoration: the
+        # case said its IR was not validated and the harness never looked at the declaration. It is
+        # parsed now, and the only accepted value states the case *expects* invalid IR.
+        if ($line -like "ir=*") { $irPolicy = $line.Substring(3).Trim() }
     }
     if ($kind -notin @("pass", "fail")) { throw "invalid expectation kind in $path" }
     if ($backends.Count -eq 0) { $backends = @('interp', 'cpp-llvm', 'self-llvm') }
@@ -270,7 +282,10 @@ function Read-Expectation([string]$path) {
             throw "unknown backend '$backend' in $path (expected interp, cpp-llvm, self-llvm)"
         }
     }
-    return [pscustomobject]@{ Kind = $kind; Stdout = $stdout; Backends = $backends; Symbols = $symbols; Absent = $absent }
+    if ($irPolicy -notin @("valid", "unvalidated")) {
+        throw "invalid ir= in $path (expected valid or unvalidated)"
+    }
+    return [pscustomobject]@{ Kind = $kind; Stdout = $stdout; Backends = $backends; Symbols = $symbols; Absent = $absent; IrPolicy = $irPolicy }
 }
 
 # `symbols=` / `absent=` assert what the module splicing actually kept, by reading the
@@ -300,8 +315,39 @@ function Test-IrProduced([string]$prefix) {
 function Get-BackendStatus($result, [bool]$expectedPass, [string]$irPrefix, [bool]$classifyUnavailable) {
     if ($classifyUnavailable -and (Test-BackendUnavailable $result.Stderr)) { return "ENV_UNREADY" }
     if ($expectedPass) {
-        if ($result.ExitCode -eq 0 -and (Test-IrProduced $irPrefix)) { return "PASS" }
-        return "FAIL"
+        if ($result.ExitCode -ne 0 -or -not (Test-IrProduced $irPrefix)) { return "FAIL" }
+
+        # Exit 0 plus a file on disk used to be the whole verdict, and that is a fail-open: the
+        # self backend writes IR for symbols it never defines and still reports success. Measured
+        # on this tree, with an undefined symbol:
+        #
+        #     miko --emit-ir d_utf8_api.miko d2   ->  success, exit 0
+        #     clang -c d2.ll                      ->  error: use of undefined value '@s__is_valid_utf8'
+        #
+        # So the compiler said yes about IR that does not compile, and this column said PASS.
+        # Validating the IR is what closes it - through the same Test-MikoIr that ircheck.ps1 and
+        # difftest.ps1 use, because a second implementation of "is this IR valid" would eventually
+        # disagree with the first and there would be no way to tell which was wrong.
+        # A case may declare `ir=unvalidated`, meaning it deliberately exercises IR that does not
+        # compile - prune_failopen feeds the compiler a call to a symbol that exists nowhere,
+        # which is how the fail-open behaviour gets recorded. Such a case must not be failed for
+        # producing exactly what it is testing. But it must not be invisible either: the status is
+        # its own value, counted in the summary, so "IR that does not compile went past this
+        # column" is a number somebody can read. Before this, the declaration was unread and the
+        # case reported a plain PASS, which is the fail-open hiding inside the harness that exists
+        # to find it.
+        if ($script:irPolicy -eq 'unvalidated') { return "IR_UNVALIDATED" }
+
+        $irState = Test-MikoIr -Ir "$irPrefix.ll" -ScratchDir $script:scratchDir -WorkingDirectory $script:root
+        if ($irState.State -eq 'ENV_UNREADY') { return "ENV_UNREADY" }
+        if ($irState.State -eq 'INVALID') {
+            # Its own status, not a plain FAIL. "exited 0 but the IR is invalid" is the signature of
+            # fail-open, and it has to be countable on its own: folded into FAIL it would look like
+            # an ordinary defect, and the whole point is that this engine claims success.
+            $script:irInvalidDetail = "$($irState.Kind): $($irState.Detail)"
+            return "IR_INVALID"
+        }
+        return "PASS"
     }
     if ($result.ExitCode -ne 0 -and $result.Stderr -ne "") { return "PASS" }
     return "FAIL"
@@ -313,10 +359,18 @@ if ($cases.Count -eq 0) { Write-Host "FAIL: no stdlib cases"; exit 1 }
 $realDefects = 0
 $environmentUnready = 0
 $unexpectedPass = 0
+# Its own counter: "the engine exited 0 and the IR does not compile" is the fail-open signature.
+$irInvalidCount = 0
+# Cases that declare ir=unvalidated and did skip validation. Counted so the number is visible.
+$irUnvalidatedCount = 0
 $rows = @()
 
 foreach ($case in $cases) {
     $expect = Read-Expectation ([IO.Path]::ChangeExtension($case.FullName, ".expected"))
+    # The per-case declaration Get-BackendStatus needs. Script scope because that function does
+    # not take it as a parameter and threading it through four call sites would invite one of
+    # them to be missed.
+    $script:irPolicy = $expect.IrPolicy
     $name = $case.BaseName
     # The case source is staged *inside* the shadow root. The C++ front end resolves an
     # import by walking up from the importing file's own path looking for a `stdlib`
@@ -365,10 +419,14 @@ foreach ($case in $cases) {
     $failing = @()
     $unexpected = @()
     $unready = @()
+    $irInvalid = @()
+    $irUnvalidated = @()
     foreach ($backend in @('interp', 'cpp-llvm', 'self-llvm')) {
         $status = $observed[$backend]
         if ($declared -contains $backend) {
             if ($status -eq "FAIL") { $failing += $backend }
+            elseif ($status -eq "IR_INVALID") { $irInvalid += $backend }
+            elseif ($status -eq "IR_UNVALIDATED") { $irUnvalidated += $backend }
             elseif ($status -eq "ENV_UNREADY") { $unready += $backend }
         } else {
             # Not declared: PASS is the surprise. ENV_UNREADY is not, because an engine
@@ -377,7 +435,15 @@ foreach ($case in $cases) {
         }
     }
 
-    if ($failing.Count -gt 0) {
+    # "exited 0 but the IR is invalid" is checked before a plain FAIL, because it is the more
+    # specific fact: the engine claimed success. Counted under its own name so the number is
+    # visible on its own - folded into FAIL it would read as an ordinary defect, and the property
+    # worth knowing is that this engine says yes to IR that cannot be compiled.
+    if ($irUnvalidated.Count -gt 0) { $irUnvalidatedCount++ }
+    if ($irInvalid.Count -gt 0) {
+        $status = "IR_INVALID"
+        $irInvalidCount++
+    } elseif ($failing.Count -gt 0) {
         $status = "FAIL"
         $realDefects++
     } elseif ($unexpected.Count -gt 0) {
@@ -432,18 +498,23 @@ $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
 # three equivalent checks. One line per column, stated as the assertion it is.
 Write-Host 'stdlib-diff: column criteria:'
 Write-Host 'stdlib-diff:   interp    = ran the case and its stdout equals .expected'
-Write-Host 'stdlib-diff:   cpp-llvm  = compiled to IR with exit 0; the module was not linked or run'
-Write-Host 'stdlib-diff:   self-llvm = compiled to IR with exit 0; the module was not linked or run'
+Write-Host 'stdlib-diff:   cpp-llvm  = compiled to IR with exit 0, and the IR validates'
+Write-Host 'stdlib-diff:   self-llvm = compiled to IR with exit 0, and the IR validates'
 Write-Host 'stdlib-diff: output equality across all three engines is difftest''s job, not this harness''s.' -ForegroundColor DarkGray
 
 $passed = @($rows | Where-Object { $_.Status -eq 'PASS' }).Count
-Write-Host ("stdlib-diff: pass={0}/{1} real-defects={2} unexpected-pass={3} environment-unready={4}" -f `
-        $passed, $rows.Count, $realDefects, $unexpectedPass, $environmentUnready)
+Write-Host ("stdlib-diff: pass={0}/{1} real-defects={2} unexpected-pass={3} environment-unready={4} ir-invalid={5} ir-unvalidated={6}" -f `
+        $passed, $rows.Count, $realDefects, $unexpectedPass, $environmentUnready, $irInvalidCount, $irUnvalidatedCount)
 foreach ($row in ($rows | Where-Object { $_.Status -eq 'UNEXPECTED-PASS' })) {
     Write-Host ("stdlib-diff: UNEXPECTED-PASS {0} - it passed on an engine its .expected does not declare, so the capability statement is out of date" -f $row.Case)
 }
+foreach ($row in ($rows | Where-Object { $_.Status -eq 'IR_INVALID' })) {
+    Write-Host ("stdlib-diff: IR-INVALID {0} - an engine exited 0 and wrote IR that does not compile; that is fail-open, not a pass" -f $row.Case)
+}
 
-$total = $realDefects + $unexpectedPass
+# ir-invalid counts as a real defect, not as an environment problem: the engine ran, claimed
+# success, and produced something unusable. Nothing was missing from the environment.
+$total = $realDefects + $unexpectedPass + $irInvalidCount
 if ($total -gt 0) { exit $total }
 if ($environmentUnready -gt 0) { exit 78 }
 exit 0
