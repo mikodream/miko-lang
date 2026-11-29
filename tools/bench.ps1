@@ -29,6 +29,11 @@ param(
     [double]$RssRatio = 2.0,
     [int]$Runs = 7,
     [int]$TolerancePct = 10,
+    # Target for GC pause as a fraction of wall time. 0.48 is the T12a figure, left where it was
+    # rather than tightened to the measured value: the measurement reached 0.41 and then 0.36, but
+    # the remainder has not been explained, and a threshold set to the best reading ever seen
+    # turns ordinary variance into a failure. Raised only when the residual is understood.
+    [double]$PauseWallTarget = 0.48,
     [switch]$Record,
     [switch]$SkipRatio,
     [switch]$SkipTiming,
@@ -146,9 +151,61 @@ Write-Host "bench: workload benchmarks/$Workload.miko"
 Write-Host "bench: compiler $Compiler"
 Write-Host "bench: fingerprint $(Get-ConfigFingerprint -Root $RepoRoot -BenchmarkFile $workloadPath)"
 
-$buildOutput = & $Compiler $workloadPath --compile -o $exe 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Host ($buildOutput | Out-String)
+# The compiler writes an intermediate <name>.ll into the system temp directory, and on this host
+# a spawned program cannot write outside the workspace: measured, `miko --compile -o out/x.exe`
+# fails with "failed to write LLVM IR 'C:\...\Temp\x.ll': permission denied" for any output path,
+# while PowerShell itself writes to that same directory. Redirecting TMP and TEMP for the compiler
+# invocation puts that intermediate inside the repository instead - measured: the .ll then appears
+# in the redirected directory and the build proceeds to the C step.
+#
+# The redirect is scoped to the child process. Restoring afterwards matters because every
+# measurement below runs in this same shell, and a temp directory that changes mid-run is the kind
+# of difference that makes two otherwise identical readings incomparable.
+$buildTmp = Join-Path $outDir 'tmp'
+New-Item -ItemType Directory -Force -Path $buildTmp | Out-Null
+$previousTmp = $env:TMP
+$previousTemp = $env:TEMP
+$env:TMP = $buildTmp
+$env:TEMP = $buildTmp
+try {
+    $buildOutput = & $Compiler $workloadPath --compile -o $exe 2>&1
+    $buildExit = $LASTEXITCODE
+} finally {
+    $env:TMP = $previousTmp
+    $env:TEMP = $previousTemp
+}
+
+if ($buildExit -ne 0) {
+    $text = ($buildOutput | Out-String)
+    Write-Host $text
+
+    # Two failures that are not "the workload is broken", both measured on this host, both of which
+    # would otherwise appear as a compile error in the workload:
+    #
+    #   no writable temp      the intermediate .ll cannot be created (mitigated above; if it still
+    #                         happens, TMP/TEMP is pointing somewhere unwritable again)
+    #   no C headers          clang cannot find stdio.h. dist/miko-link.bat documents this: LLVM's
+    #                         own installer needs the Windows SDK present, while llvm-mingw carries
+    #                         its own headers. Measured: the clang on PATH refuses a one-line
+    #                         `#include <stdio.h>` in a bare shell, independently of miko.
+    #
+    # Naming them is the difference between a person spending an afternoon on the workload and a
+    # person running one command. The generic message stays for everything else.
+    if ($text -match 'failed to write LLVM IR') {
+        Write-Host 'bench: ENV_UNREADY: the compiler could not create its intermediate .ll file.'
+        Write-Host '  The system temp directory is not writable by a spawned program here. bench.ps1'
+        Write-Host '  redirects TMP/TEMP to out/bench/tmp for the build; if this still fires, that'
+        Write-Host '  directory is the thing to inspect.'
+        exit 78
+    }
+    if ($text -match "stdio\.h'? file not found|fatal error: '.*' file not found") {
+        Write-Host 'bench: ENV_UNREADY: the C toolchain cannot see the system headers.'
+        Write-Host '  clang found no stdio.h, so the native build cannot run. This is not the workload.'
+        Write-Host '  Fix: run under a shell that has the Windows SDK in its environment, or point'
+        Write-Host '  MIKO_CC at an llvm-mingw clang, which carries its own headers.'
+        Write-Host '  dist/miko-link.bat documents the same constraint for the release build.'
+        exit 78
+    }
     Write-Host 'bench: FAILED the workload did not compile'
     exit 1
 }
@@ -251,6 +308,118 @@ if (-not $SkipRatio) {
                 $interp.TotalMs, $nativeMs, ($interp.TotalMs / $nativeMs))
     } else {
         Write-Host ("  interp/native   not measured (interp exit $($interp.ExitCode), native exit $($nativeDefault.ExitCode))")
+    }
+}
+
+# ---------------------------------------------------------------- T4: pause/wall
+# How much of the wall clock the collector spends paused, as a ratio.
+#
+# One reading of this number is not a measurement. Measured on this host, the same binary with the
+# same input gave 0.504 / 0.537 / 0.577 across three interleaved runs - a 15% spread - so a single
+# reading near the 0.48 target cannot distinguish "at the target" from "noise beside it". Hence
+# three reps, the median of the three, and one automatic retest when the median lands out of
+# range: a retest that also lands out of range is a reading; one that flips is evidence that the
+# window was noisy, which is worth knowing and is recorded rather than hidden.
+#
+# All three raw values go into the ledger. A median alone cannot be audited - it hides whether the
+# three agreed or straddled the threshold - and the whole point of keeping a ledger is that the
+# next person can check the claim instead of trusting it.
+if (-not $SkipTiming) {
+    Write-Host ''
+    Write-Host ('T4 GC pause as a fraction of wall time (target <= {0})' -f $PauseWallTarget)
+
+    # pause_total_us comes from the runtime's own report and TotalMs from the same invocation, so
+    # the ratio is of one run and not of two numbers gathered at different times.
+    function Measure-PauseWall {
+        $run = Invoke-Measured -Exe $exe -ArgumentList @("$Large") -Environment $verboseEnvironment
+        if ($run.ExitCode -ne 0) { return $null }
+        $line = ($run.Stderr -split "`r?`n" | Where-Object { $_ -match '^\[gc\]' } | Select-Object -First 1)
+        if (-not $line) { return $null }
+        $pauseUs = $null
+        foreach ($match in [regex]::Matches($line, '(\w+)=(\d+)')) {
+            if ($match.Groups[1].Value -eq 'pause_total_us') { $pauseUs = [double]$match.Groups[2].Value }
+        }
+        if ($null -eq $pauseUs) { return $null }
+        $wallUs = $run.TotalMs * 1000.0
+        if ($wallUs -le 0) { return $null }
+        return [pscustomobject]@{ PauseUs = $pauseUs; WallUs = $wallUs; Ratio = $pauseUs / $wallUs }
+    }
+
+    $reps = New-Object System.Collections.Generic.List[double]
+    for ($i = 0; $i -lt 3; $i++) {
+        $rep = Measure-PauseWall
+        if ($null -eq $rep) { $failures.Add("pause/wall rep $i could not be measured"); break }
+        $reps.Add($rep.Ratio)
+    }
+
+    if ($reps.Count -eq 3) {
+        function Get-MedianOf3([double[]]$values) {
+            $sorted = $values | Sort-Object
+            return $sorted[1]
+        }
+        $median = Get-MedianOf3 $reps.ToArray()
+        $retested = $false
+        $firstReps = @($reps.ToArray())
+
+        if ($median -gt $PauseWallTarget) {
+            # One retest, exactly one. A loop that retests until the number looks right is how a
+            # threshold stops meaning anything.
+            Write-Host ("  out of range    median {0:N4} > {1}; retesting once" -f $median, $PauseWallTarget)
+            $retest = New-Object System.Collections.Generic.List[double]
+            for ($i = 0; $i -lt 3; $i++) {
+                $rep = Measure-PauseWall
+                if ($null -eq $rep) { break }
+                $retest.Add($rep.Ratio)
+            }
+            if ($retest.Count -eq 3) {
+                $retested = $true
+                $reps = $retest
+                $median = Get-MedianOf3 $reps.ToArray()
+            } else {
+                $failures.Add('the pause/wall retest could not be completed')
+            }
+        }
+
+        $repsText = ($reps.ToArray() | ForEach-Object { '{0:N4}' -f $_ }) -join ', '
+        $verdict = if ($median -le $PauseWallTarget) { 'ok' } else { 'FAIL' }
+        Write-Host ("  pause/wall      median {0:N4}  reps [{1}]  ({2} reps{3})  {4}" -f `
+                $median, $repsText, $reps.Count, $(if ($retested) { ', after one retest' } else { '' }), $verdict)
+        if ($retested) {
+            Write-Host ("  first attempt   [{0}] median {1:N4} - recorded, because a reading that flipped is information" -f `
+                    (($firstReps | ForEach-Object { '{0:N4}' -f $_ }) -join ', '), (Get-MedianOf3 $firstReps))
+        }
+        if ($median -gt $PauseWallTarget) {
+            $failures.Add(("pause/wall median {0:N4} exceeds the {1} target (reps: {2})" -f $median, $PauseWallTarget, $repsText))
+        }
+
+        $ledger = @{ version = 1; entries = @{} }
+        if (Test-Path $ledgerPath) { $ledger = Get-Content $ledgerPath -Raw | ConvertFrom-Json }
+        $pauseKey = "$fingerprint/$platform/$Workload/pause-wall"
+        $entry = [ordered]@{
+            fingerprint    = $fingerprint
+            platform       = $platform
+            workload       = $Workload
+            metric         = 'pause-wall-ratio'
+            reps           = @($reps.ToArray() | ForEach-Object { [math]::Round($_, 4) })
+            median         = [math]::Round($median, 4)
+            target         = $PauseWallTarget
+            retested       = $retested
+            firstAttempt   = @($firstReps | ForEach-Object { [math]::Round($_, 4) })
+            recordedAt     = (Get-Date).ToString('o')
+        }
+        # The stale-workload hygiene check below reads reachable entries and needs the workload
+        # name; this entry carries it, so a deleted workload makes it stale like any other.
+        $entries = [ordered]@{}
+        if ($ledger.entries) {
+            foreach ($property in $ledger.entries.PSObject.Properties) {
+                if ($property.Name -match '^[0-9a-f]{64}/' -and $property.Name -ne $pauseKey) {
+                    $entries[$property.Name] = $property.Value
+                }
+            }
+        }
+        $entries[$pauseKey] = $entry
+        [ordered]@{ version = 1; entries = $entries } | ConvertTo-Json -Depth 8 | Set-Content -Path $ledgerPath -Encoding utf8
+        Write-Host '  recorded        pause/wall reps and median written to tools/bench-ledger.json'
     }
 }
 
