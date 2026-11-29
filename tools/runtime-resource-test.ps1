@@ -6,7 +6,8 @@ $runtime = Join-Path $RepoRoot 'runtime/miko_runtime.c'
 $tests = @(
     (Join-Path $RepoRoot 'tests/runtime_resource.c'),
     (Join-Path $RepoRoot 'tests/runtime_resource_threads.c'),
-    (Join-Path $RepoRoot 'tests/runtime_mutex.c')
+    (Join-Path $RepoRoot 'tests/runtime_mutex.c'),
+    (Join-Path $RepoRoot 'tests/runtime_thread.c')
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }

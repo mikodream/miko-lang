@@ -9,11 +9,22 @@ extern "C" {
 
 typedef struct MikoFile MikoFile;
 typedef struct MikoMutex MikoMutex;
+typedef struct MikoThread MikoThread;
+
+typedef void (*MikoThreadFn)(void* user);
 
 MikoMutex* miko_mutex_create(void);
 void miko_mutex_lock(MikoMutex* mutex);
 void miko_mutex_unlock(MikoMutex* mutex);
 void miko_mutex_destroy(MikoMutex* mutex);
+
+/* create returns NULL when the thread cannot be started. join waits for the
+ * worker to finish and returns 0 only on success, so a caller can tell a real
+ * join from a failed one. destroy releases the handle after join; destroying a
+ * handle that is still running is not defined. */
+MikoThread* miko_thread_create(MikoThreadFn fn, void* user);
+int miko_thread_join(MikoThread* thread);
+void miko_thread_destroy(MikoThread* thread);
 
 /* A file remains a valid handle after close so close is idempotent. Operations on
  * one handle are serialized, and miko_file_write_all holds that serialization for

@@ -98,6 +98,76 @@ void miko_mutex_destroy(MikoMutex* mutex) {
     free(mutex);
 }
 
+struct MikoThread {
+    MikoThreadFn fn;
+    void* user;
+#ifdef _WIN32
+    HANDLE handle;
+#else
+    pthread_t handle;
+#endif
+    int joined;
+};
+
+#ifdef _WIN32
+static DWORD WINAPI miko_thread_trampoline(void* data) {
+    MikoThread* thread = (MikoThread*)data;
+    thread->fn(thread->user);
+    return 0;
+}
+#else
+static void* miko_thread_trampoline(void* data) {
+    MikoThread* thread = (MikoThread*)data;
+    thread->fn(thread->user);
+    return NULL;
+}
+#endif
+
+MikoThread* miko_thread_create(MikoThreadFn fn, void* user) {
+    if (fn == NULL) return NULL;
+    MikoThread* thread = (MikoThread*)calloc(1, sizeof(MikoThread));
+    if (thread == NULL) return NULL;
+    thread->fn = fn;
+    thread->user = user;
+#ifdef _WIN32
+    thread->handle = CreateThread(NULL, 0, miko_thread_trampoline, thread, 0, NULL);
+    if (thread->handle == NULL) {
+        free(thread);
+        return NULL;
+    }
+#else
+    if (pthread_create(&thread->handle, NULL, miko_thread_trampoline, thread) != 0) {
+        free(thread);
+        return NULL;
+    }
+#endif
+    return thread;
+}
+
+int miko_thread_join(MikoThread* thread) {
+    if (thread == NULL) return 0;
+    if (thread->joined) return 0;
+#ifdef _WIN32
+    if (WaitForSingleObject(thread->handle, INFINITE) != WAIT_OBJECT_0) return 1;
+    CloseHandle(thread->handle);
+    thread->handle = NULL;
+#else
+    if (pthread_join(thread->handle, NULL) != 0) return 1;
+#endif
+    thread->joined = 1;
+    return 0;
+}
+
+void miko_thread_destroy(MikoThread* thread) {
+    if (thread == NULL) return;
+#ifdef _WIN32
+    if (thread->handle != NULL) CloseHandle(thread->handle);
+#else
+    if (!thread->joined) pthread_detach(thread->handle);
+#endif
+    free(thread);
+}
+
 /* ---- string representation ------------------------------------------------
  *
  * A miko string is still a `char*`: NUL terminated, usable with printf("%s"),
