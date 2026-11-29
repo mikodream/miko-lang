@@ -53,6 +53,14 @@ if not defined MIKO_CC (
 
 :have_cc
 
+rem --print-cc exists so that `miko doctor` can report the compiler this script would
+rem actually use, instead of reimplementing the search order above and drifting from it.
+rem One order, one place: anything that needs to know asks here.
+if "%~1"=="--print-cc" (
+    echo %MIKO_CC%
+    exit /b 0
+)
+
 rem The runtime source sits beside this script in a release package and at the
 rem repository root in a checkout. Resolve it relative to the script first, then
 rem the working directory, so both layouts link.

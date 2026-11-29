@@ -24,6 +24,15 @@
 #                         size (261632 to 289280 bytes on a small sample program).
 set -e
 
+# --print-cc lets `miko doctor` report the compiler this script would use without
+# reimplementing the resolution. One place decides, anything that needs to know asks.
+# MIKO_CC is the Windows script's variable; CC is the one this script uses, so both are
+# honoured here and the answer matches what the link below would run.
+if [ "$1" = "--print-cc" ]; then
+    echo "${CC:-clang}"
+    exit 0
+fi
+
 if [ "$#" -lt 2 ]; then
     echo "usage: miko-link.sh <input.ll> <output>" >&2
     exit 2
