@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "entries": {
+    "f7efc814ad5a4f313f4668819806e82db33a1cc6d4d375713d36c326d8b5ab81/windows-x64/gc_churn": {
+      "fingerprint": "f7efc814ad5a4f313f4668819806e82db33a1cc6d4d375713d36c326d8b5ab81",
+      "platform": "windows-x64",
+      "workload": "gc_churn",
+      "runs": 7,
+      "medianMs": 653.8,
+      "minMs": 651.8,
+      "tolerancePct": 10,
+      "recordedAt": "2026-11-30T01:17:59.3485801+08:00"
+    }
+  }
+}

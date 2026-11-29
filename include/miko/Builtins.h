@@ -28,7 +28,11 @@ enum class BuiltinCategory {
     Random,
     Conversion,
     Math,
-    Time
+    Time,
+    /* Reading the collector's own accounting. It is not Pure: two calls with the same
+     * arguments can return different numbers, because the program kept allocating. It is
+     * not Process either: nothing outside the program changes the answer. */
+    Gc
 };
 
 enum class BuiltinCapability {
@@ -38,7 +42,8 @@ enum class BuiltinCapability {
     Process,
     Random,
     Time,
-    Collection
+    Collection,
+    Gc
 };
 
 enum class BuiltinLowering {
@@ -63,7 +68,7 @@ struct BuiltinSpec {
 // This is the complete source-level stage0 builtin set. Keep implementation
 // helpers, the `main` entry point, LLVM intrinsics, and C ABI symbols out of
 // this table. Their names are implementation details rather than Miko calls.
-inline constexpr std::array<BuiltinSpec, 43> kBuiltinSpecs = {{
+inline constexpr std::array<BuiltinSpec, 44> kBuiltinSpecs = {{
     {"print", 1, "any-value", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "printable-value rules are backend-specific"},
     {"len", 1, "string|array|vec", BuiltinValueCategory::I64, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "length is byte-based for strings"},
     {"input", 0, "", BuiltinValueCategory::String, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeHostOperation, "reads one line from standard input"},
@@ -106,10 +111,11 @@ inline constexpr std::array<BuiltinSpec, 43> kBuiltinSpecs = {{
     {"eprint", 1, "string", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "writes to standard error"},
     {"file_exists", 1, "string", BuiltinValueCategory::Bool, BuiltinCategory::FileIo, BuiltinCapability::FileIo, BuiltinLowering::NativeHostOperation, "checks host filesystem visibility"},
     {"clock_ms", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Time, BuiltinCapability::Time, BuiltinLowering::NativeHostOperation, "wall-clock epoch milliseconds"},
-    {"mono_ms", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Time, BuiltinCapability::Time, BuiltinLowering::NativeHostOperation, "monotonic milliseconds"}
+    {"mono_ms", 0, "", BuiltinValueCategory::I64, BuiltinCategory::Time, BuiltinCapability::Time, BuiltinLowering::NativeHostOperation, "monotonic milliseconds"},
+    {"gc_stat", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Gc, BuiltinCapability::Gc, BuiltinLowering::NativeTypedRuntime, "the native collector's own counters; an unknown counter name is an error, not a zero; the interpreter has no collector and refuses instead of reporting a value about a different quantity"}
 }};
 
-static_assert(kBuiltinSpecs.size() == 43, "stage0 builtin inventory must contain exactly 43 entries");
+static_assert(kBuiltinSpecs.size() == 44, "stage0 builtin inventory must contain exactly 44 entries");
 
 inline const BuiltinSpec* builtinSpec(std::string_view name) {
     for (const BuiltinSpec& spec : kBuiltinSpecs) {
@@ -120,7 +126,7 @@ inline const BuiltinSpec* builtinSpec(std::string_view name) {
     return nullptr;
 }
 
-inline const std::array<BuiltinSpec, 43>& builtinSpecs() {
+inline const std::array<BuiltinSpec, 44>& builtinSpecs() {
     return kBuiltinSpecs;
 }
 

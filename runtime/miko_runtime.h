@@ -32,6 +32,54 @@ void miko_gc_safepoint(void);
 void miko_gc_collect_now(void);
 long long miko_gc_run_count(void);
 long long miko_gc_freed_count(void);
+
+/* The collector's own accounting, as a readable snapshot.
+ *
+ * Every byte field counts the same quantity - MikoGcBlock.bytes, which is the 40 byte
+ * block header plus the 16 byte string header plus capacity plus the NUL - so the three
+ * of them satisfy an exact identity, not an approximation:
+ *
+ *     alloc_bytes - free_bytes == live_bytes
+ *
+ * That identity is the reason these counters are worth asserting on: it is deterministic
+ * (the same workload produces the same numbers on any machine) and it catches a miscount
+ * on either side. Anything that misses an allocation, misses a free, or double counts
+ * one breaks it.
+ *
+ * live_bytes is the collector's belief about the block list, maintained incrementally and
+ * recomputed during sweep, so it includes garbage that has not been collected yet. It is
+ * not "reachable bytes"; use peak_live_bytes and collections to see when it is reduced.
+ *
+ * peak_live_bytes is the maximum of live_bytes observed immediately after a sweep. It is
+ * deliberately NOT the allocator's historical peak: that depends on malloc's internals and
+ * would not be reproducible, while this is a sum over the block list and is.
+ *
+ * pause_* measure the mark and sweep only, in microseconds, so a program can report what
+ * collection cost without a profiler. collections counts completed cycles.
+ *
+ * The snapshot is read without stopping the world. In a single-threaded program the
+ * identity above holds exactly; if another thread allocates during the read the fields may
+ * describe very slightly different moments. miko's own tests read them single-threaded. */
+typedef struct MikoGcStats {
+    unsigned long long alloc_bytes;
+    unsigned long long free_bytes;
+    unsigned long long live_bytes;
+    unsigned long long peak_live_bytes;
+    unsigned long long collections;
+    unsigned long long pause_total_us;
+    unsigned long long pause_max_us;
+} MikoGcStats;
+
+void miko_gc_stats(MikoGcStats* out);
+/* Counter lookup by name, for the gc_stat() builtin. The accepted names are exactly the
+ * MikoGcStats field names above. Returns 1 and writes the value, or 0 when the name is
+ * not one of them - the caller reports that as an error rather than substituting a zero,
+ * because a zero is indistinguishable from a measurement. */
+int miko_gc_stat_by_name(const char* name, long long* out_value);
+/* The entry point generated code calls for gc_stat("..."): the same lookup, with an
+ * unknown name reported through miko_runtime_fail and a non-zero exit. */
+long long miko_gc_stat(const char* name);
+
 typedef void (*MikoGcMarkFn)(void* object);
 typedef void (*MikoGcScanFn)(void* object, MikoGcMarkFn mark);
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan);

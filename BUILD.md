@@ -179,6 +179,8 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 | `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | 档位是被**请求**的，不是按平台猜的；Windows 用弱档是因为 runner 的链接器选择尚未被门禁验证（T8），不是因为 Windows 做不到。见下 |
 | `bootstrap.ps1 -Generations 3`（收敛） | ✅ | ✅ | ✅ | |
 | `ctest -L p0-stdlib`（`miko_stdlib_diff`） | ⏸ 未接入 | ⏸ 未接入 | — | 见下「两个 harness 的分工」 |
+| `runtime-resource-test.ps1`（C 运行时直测） | ✅ | ✅ | ✅ | 含 `runtime_gc_stats.c`：回收器记账守恒 `alloc − free == live` |
+| `bench.ps1`（性能不变量） | ✅ T1 | ✅ T1 | — | **只跑 T1（确定性不变量）**，不跑绝对耗时。见下「性能门禁」 |
 
 **两个 harness 的分工：一个判"能否编译"，一个判"答案是否相同"。**
 
@@ -198,6 +200,33 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 T3 之后这条理由已经消失：现在实测 `pass=11/11 real-defects=0`，退出码 `0`。**剩下的唯一原因只是接入本身是一次 workflow 改动**，属门禁维护方的改动，不在本轮范围。接入时应当直接跑它，不要引入"期望失败数"这类常量。
 
 那个"让台账承载期望"的形态（断言「退出码 == 台账里该套件的登记条数」）仍然值得保留为原则：它让"修好一条却不删台账"和"冒出新缺陷"都会红。只是目前没有该套件的登记条目，这条断言暂时退化为"退出码 == 0"。
+
+**性能门禁：只判确定量，不判绝对耗时。**
+
+`bench.ps1` 分三层，这个划分是全部要点：
+
+| 层 | 内容 | 进 CI 吗 | 为什么 |
+|---|---|---|---|
+| T1 | 确定性不变量：`alloc − free == live`、`alloc >= n*56 + total`、`peak(4M) ≤ 2 × peak(500k)`、`collections > 0` | **进** | 同样的输入必得同样的答案，与机器速度无关。RSS 判据是**比值**而非耗时，慢机器上比值不变 |
+| T2 | interp/native 耗时比 | 不进，只报告 | 它描述两个后端的差距，不描述今天的提交有没有退化（两边一起变） |
+| T3 | 绝对墙钟，对 `tools/bench-ledger.json` 比 | 不进，只报告 | 见下 |
+
+**CI 里为什么不钉绝对耗时**：一个会抖的性能门禁会在两周内被人用 `-SkipPerf` 绕过，那比没有门禁更坏 —— 它会让人以为性能被守护着。这是"仪器静默变绿"的第三种形态（前两种：`SKIP_RETURN_CODE 78`、`dwarfcheck` 跳过产物断言却退 0）。所以 CI 只判 T1；绝对耗时留给开发者在安静机器上用 `-Compare` 看。
+
+**基线台账与 `tools/fixedpoint-ledger.json` 同构。** 一个性能数字只在"同样的输入"下可比，所以台账键是 `<源码指纹>/<平台>/<workload>`，指纹覆盖 `runtime/**`、`stdlib/**` 与 workload 源文件本身。三条诚实规则照抄 `tools/known-defects.psd1`：
+
+1. **键不匹配 = `unbaselined`，不判红**，只提示 `-Record`。否则每台新机器、每次运行时改动都红，门禁三天内会被关掉。
+2. **键匹配且漂移超容差 = FAIL**，打印新旧值与百分比。
+3. **台账里的 workload 已被删除 = `STALE-PERF`，算失败**。否则台账会变成永久的假覆盖。
+
+**判据本身能被判红吗？** 能，而且这是它唯一值得信任的理由。`bench.ps1 -NoFreeInjection` 会关掉回收器跑同一个负载，必须让 T1 变红：
+
+```
+rss shape       n=500000     40.8 MB   n=4000000   310.4 MB   ratio 7.61 (limit 2.00)  FAIL
+bench: FAILED collections was 0 after n=4000000, so no sweep was exercised and the identity above is untested
+```
+
+注意第二条：回收器被关掉时 `alloc − free == live` 反而**平凡成立**（`free` 恒为 0），如果没有 `collections > 0` 这一条，守恒式会在回收器失效的情况下报绿。同理，**一致性检查抓不住"单位错得处处一致"**：若块大小被统一少算 16 字节，三个计数器彼此自洽、守恒式仍成立。所以还有 `alloc >= n*56 + total` 这条下界 —— 它拿计数器跟**现实**比，而不是跟自己比。两条都需要。
 
 **`dwarfcheck` 验到哪一档，以及 78 是什么意思。**
 

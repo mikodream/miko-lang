@@ -1,0 +1,24 @@
+// collections counts completed collection cycles, and peak_live_bytes is the largest live
+// set seen immediately after a sweep. Both facts here are deterministic:
+//
+//   nothing has been collected at the start of main;
+//   a workload that allocates well past the 8 MB threshold has collected at least once;
+//   and because a sweep did happen, the peak sample exists and is greater than zero.
+//
+// The third line is the one that gives peak_live_bytes meaning. Sampling it at allocation
+// time instead would make it a function of the collection threshold rather than of what
+// survives, so a zero here would mean no sample was ever taken - which is exactly what a
+// stub returning a constant would produce.
+//
+// The threshold is a policy number; "zero before any allocation" and "non-zero after about
+// 64 MB of garbage" are not.
+fn main() {
+    print(gc_stat("collections") == 0);
+    let i: i64 = 0;
+    while i < 1000000 {
+        let s = to_string_i64(i);
+        i = i + 1;
+    }
+    print(gc_stat("collections") > 0);
+    print(gc_stat("peak_live_bytes") > 0);
+}

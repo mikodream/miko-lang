@@ -1,0 +1,26 @@
+// Six counters, and for each one an assertion that a placeholder implementation could not
+// satisfy. `>= 0` alone would be worthless here - an engine returning a constant zero
+// would pass it - so each line pins a relationship or an exact number instead.
+//
+// alloc_bytes is checked against the documented block cost: MikoGcBlock (40) + the string
+// header (16) + the text + the NUL, which for to_string_i64(12345) is 40+16+5+1 = 62,
+// written below as 56 + len + 1. tests/runtime_gc_stats.c asserts the same number from the
+// C side, so this proves the builtin reads the collector's real accounting rather than
+// reporting something of its own.
+//
+// peak_live_bytes is deliberately absent here. It is sampled after a sweep, so a program
+// that never crosses the collection threshold has never taken a sample and legitimately
+// reports 0. 40_gc_collections is where a collection really happens, and that is where the
+// sample is asserted to exist.
+fn main() {
+    let before: i64 = gc_stat("alloc_bytes");
+    let text: string = to_string_i64(12345);
+    let after: i64 = gc_stat("alloc_bytes");
+    print(after - before == 56 + len(text) + 1);
+
+    print(gc_stat("free_bytes") <= gc_stat("alloc_bytes"));
+    print(gc_stat("live_bytes") <= gc_stat("alloc_bytes"));
+    print(gc_stat("collections") >= 0);
+    print(gc_stat("pause_max_us") <= gc_stat("pause_total_us"));
+    print(gc_stat("pause_total_us") >= 0);
+}

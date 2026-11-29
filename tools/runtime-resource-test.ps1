@@ -9,7 +9,11 @@ $tests = @(
     (Join-Path $RepoRoot 'tests/runtime_mutex.c'),
     (Join-Path $RepoRoot 'tests/runtime_thread.c'),
     (Join-Path $RepoRoot 'tests/runtime_gc_threads.c'),
-    (Join-Path $RepoRoot 'tests/runtime_gc_objects.c')
+    (Join-Path $RepoRoot 'tests/runtime_gc_objects.c'),
+    # The collector's byte counters must stay self-consistent: alloc - free == live. This
+    # test asserts the identity from C, so a miscount is caught here rather than surfacing
+    # as a mysterious benchmark number later.
+    (Join-Path $RepoRoot 'tests/runtime_gc_stats.c')
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }

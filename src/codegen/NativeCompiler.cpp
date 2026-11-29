@@ -399,6 +399,9 @@ private:
         clockMs_ = llvm::Function::Create(clockMsType, llvm::Function::ExternalLinkage, "miko_clock_ms", module_.get());
         monoMs_ = llvm::Function::Create(clockMsType, llvm::Function::ExternalLinkage, "miko_mono_ms", module_.get());
 
+        auto* gcStatType = llvm::FunctionType::get(int64Type, {ptrType}, false);
+        gcStat_ = llvm::Function::Create(gcStatType, llvm::Function::ExternalLinkage, "miko_gc_stat", module_.get());
+
         rngState_ = new llvm::GlobalVariable(
             *module_,
             int64Type,
@@ -1531,6 +1534,18 @@ private:
             throw std::runtime_error("len expects a string, array, or vec");
         }
 
+        if (builtinName == "gc_stat") {
+            if (expression.arguments().size() != 1) {
+                throw std::runtime_error("gc_stat expects exactly one argument");
+            }
+
+            ValueInfo argument = emitExpr(*expression.arguments().front());
+            if (argument.type.kind() != TypeKind::String) {
+                throw std::runtime_error("gc_stat expects a counter name");
+            }
+            return {builder_.CreateCall(gcStat_, {argument.value}, "gc.stat"), Type(TypeKind::I64)};
+        }
+
         if (builtinName == "input") {
             if (!expression.arguments().empty()) {
                 throw std::runtime_error("input expects no arguments");
@@ -2234,6 +2249,9 @@ private:
             if (builtinName == "len") {
                 return Type(TypeKind::I64);
             }
+            if (builtinName == "gc_stat") {
+                return Type(TypeKind::I64);
+            }
             if (builtinName == "input") {
                 return Type(TypeKind::String);
             }
@@ -2698,6 +2716,10 @@ private:
     llvm::Function* strContains_ = nullptr;
     llvm::Function* clockMs_ = nullptr;
     llvm::Function* monoMs_ = nullptr;
+    /* gc_stat: the collector's counters. Takes the counter name as a string and returns
+     * the value, so one declaration serves every key and a typo is refused inside the
+     * runtime instead of silently binding to nothing. */
+    llvm::Function* gcStat_ = nullptr;
     llvm::GlobalVariable* programArgc_ = nullptr;
     llvm::GlobalVariable* programArgv_ = nullptr;
     llvm::GlobalVariable* rngState_ = nullptr;

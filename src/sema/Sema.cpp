@@ -1007,6 +1007,22 @@ Type Sema::inferExpr(const Expr& expression) {
             return Type(TypeKind::I64);
         }
 
+        /* The counter name is checked at run time rather than here: it is an ordinary
+         * string expression, so one code path serves a literal and a computed name. An
+         * unknown name is refused there with a diagnostic (see miko_gc_stat), which is
+         * what keeps a typo from reading as a zero. */
+        if (builtinName == "gc_stat") {
+            if (call->arguments().size() != 1) {
+                report(*call, "gc_stat expects exactly one argument");
+                return Type(TypeKind::I64);
+            }
+            Type argumentType = inferExpr(*call->arguments()[0]);
+            if (argumentType.kind() != TypeKind::String) {
+                report(*call->arguments()[0], "gc_stat expects a counter name, got '" + argumentType.name() + "'");
+            }
+            return Type(TypeKind::I64);
+        }
+
         const auto function = functions_.find(call->callee());
         if (function == functions_.end()) {
             report(*call, "unknown function '" + call->callee() + "'");

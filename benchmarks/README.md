@@ -126,3 +126,31 @@ repeated copying but the buffers are never freed, so a long-running program stil
 grows. Measuring that needs a way to report peak RSS, and fixing it needs the
 reclamation half of item 7 in `ROADMAP.md` - `append_str` is the ownership rule,
 not the reclamation strategy.
+
+## gc_churn
+
+`gc_churn.miko` builds one short string per iteration and drops it, so the live set
+stays near zero while total allocation grows with `n`. It is the shape a collector
+exists for, and the shape that used to grow without bound.
+
+It is committed rather than described because the comment at the top of
+`runtime/miko_runtime.c` used to quote a peak-RSS figure with no workload behind it.
+A number whose measurement cannot be repeated is not a measurement, so the paragraph
+was replaced with a table this file can regenerate.
+
+Peak RSS, sampled every 10 ms by `tools/bench.ps1`; "off" means `MIKO_GC_NO_FREE=1`,
+which is the pre-collector behaviour:
+
+| n | collector on | collector off |
+|---|---|---|
+| 500 000 | 17.0 MB | 42.3 MB |
+| 1 000 000 | 17.1 MB | 78.8 MB |
+| 2 000 000 | 17.8 MB | 154.8 MB |
+| 4 000 000 | 17.8 MB | 303.4 MB |
+
+Read the columns against each other: with the collector off, memory roughly doubles
+every time the workload doubles. With it on, memory is flat.
+
+What it guards: `tools/bench.ps1` asserts `peak(4M) <= 2 x peak(500k)`. That is a
+ratio, not a duration, so a slow or loaded machine cannot make it fail - and it is
+the assertion that goes red if the collector ever stops collecting.

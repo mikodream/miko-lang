@@ -106,6 +106,19 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         throw std::runtime_error("len expects a string, array, or vec");
     }
 
+    /* The interpreter has no garbage collector: its strings are std::string with RAII
+     * lifetimes, so there is no such thing here as garbage that has not been collected.
+     * Refusing is the honest answer. Returning 0 or -1 would be worse than refusing,
+     * because a number is swallowed by arithmetic - and a plausible-looking live_bytes
+     * from the interpreter would invite a comparison against the native collector's
+     * live_bytes, two different measurements sharing one name. */
+    if (builtinName == "gc_stat") {
+        if (arguments.size() != 1) {
+            throw std::runtime_error("gc_stat expects exactly one argument");
+        }
+        throw std::runtime_error("gc_stat: the interpreter has no garbage collector");
+    }
+
     if (builtinName == "input") {
         if (!arguments.empty()) {
             throw std::runtime_error("input expects no arguments");

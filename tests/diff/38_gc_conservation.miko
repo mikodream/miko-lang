@@ -1,0 +1,20 @@
+// The collector's three byte counters must agree: everything allocated is either still
+// live or has been freed. This is the flagship T7 assertion because it is deterministic
+// (same workload, same numbers, any machine), and because it catches a miscount on
+// either side - a missed `free` and a missed `alloc` both break it.
+//
+// It holds exactly rather than approximately: alloc_bytes, free_bytes and live_bytes are
+// all sums of the same per-block quantity, MikoGcBlock.bytes (40 byte block + 16 byte
+// header + capacity + 1), so the identity is arithmetic, not an estimate.
+//
+// Native only: the interpreter has no collector, and gc_stat says so instead of
+// returning a number that would mean something else (see 42_gc_stat_interp_refusal).
+fn main() {
+    let i: i64 = 0;
+    while i < 100000 {
+        let s = to_string_i64(i);
+        i = i + 1;
+    }
+    let balanced: bool = gc_stat("alloc_bytes") - gc_stat("free_bytes") == gc_stat("live_bytes");
+    print(balanced);
+}

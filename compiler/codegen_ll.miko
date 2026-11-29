@@ -1717,7 +1717,7 @@ pub fn is_builtin_name(name: string): bool {
         || name == "str_to_i64" || name == "str_index_of" || name == "str_contains"
         || name == "to_string_f64" || name == "str_to_f64" || name == "f64_to_i64"
         || name == "sqrt_f64" || name == "floor_f64" || name == "ceil_f64" || name == "round_f64"
-        || name == "append_str";
+        || name == "append_str" || name == "gc_stat";
 }
 
 fn is_add_op(tok: string): bool {
@@ -2166,6 +2166,19 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         // from the runtime allocator or from intern_string, both of which write
         // that header.
         let s2: GenState = st_emit(t.state, t.name + " = call i64 @miko_str_len(ptr " + first.value + ")");
+        return TokResult { state: s2, pos: 0, value: t.name, ty: "i64" };
+    }
+    if callee == "gc_stat" {
+        // The collector's counters. The counter name is passed through to the runtime,
+        // which owns the vocabulary: an unknown name is refused there with a diagnostic
+        // instead of reading as zero. This backend needs no knowledge of the key list,
+        // so adding a counter does not mean touching the compiler again.
+        if first.ty != "ptr" {
+            eprint("codegen_ll: `gc_stat` expects a counter name");
+            exit(1);
+        }
+        let t: NameResult = st_new_temp(first.state);
+        let s2: GenState = st_emit(t.state, t.name + " = call i64 @miko_gc_stat(ptr " + first.value + ")");
         return TokResult { state: s2, pos: 0, value: t.name, ty: "i64" };
     }
     if callee == "append_str" {
@@ -3140,6 +3153,7 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare i32 @miko_file_exists(ptr)\n");
     out = append_str(out, "declare i64 @miko_mono_ms()\n");
     out = append_str(out, "declare i64 @miko_clock_ms()\n");
+    out = append_str(out, "declare i64 @miko_gc_stat(ptr)\n");
     out = append_str(out, "declare void @miko_seed_i64(i64)\n");
     out = append_str(out, "declare i64 @miko_rand_i64()\n");
     out = append_str(out, "declare ptr @miko_to_string_i64(i64)\n");

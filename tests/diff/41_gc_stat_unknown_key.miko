@@ -1,0 +1,20 @@
+// A misspelt counter name must be refused. Returning 0 would be a silent wrong value -
+// the rule T4b established for out-of-range code points - and it is the more dangerous
+// outcome here, because a benchmark reading 0 would look like a measurement.
+//
+// The first print is not decoration. An .error case is judged on its stdout plus the
+// presence of some diagnostic, and the harness does not compare diagnostic text. Without
+// that line the interpreter would satisfy this case too - it refuses gc_stat for any key,
+// because it has no collector - and this native-only declaration would be a claim the
+// harness reports as UNEXPECTED-PASS. Printing a valid counter first makes the claim
+// visible on stdout: reaching the second call at all produces "true", and the interpreter
+// dies before it can.
+//
+// The prints after the failing call are deliberate too: an engine that invents a number
+// instead of reporting would emit them, and stdout would stop matching.
+fn main() {
+    print(gc_stat("collections") >= 0);
+    let value: i64 = gc_stat("no_such_counter");
+    print(value);
+    print("continued");
+}

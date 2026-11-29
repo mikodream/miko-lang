@@ -1,0 +1,13 @@
+// The interpreter has no garbage collector: its strings are std::string with RAII
+// lifetimes, so "uncollected garbage" does not exist there. gc_stat therefore refuses
+// rather than reporting a number about a different quantity.
+//
+// Returning 0 or -1 would be worse than refusing. A number is swallowed by arithmetic,
+// and a plausible-looking live_bytes from the interpreter would invite a comparison
+// against the native collector's live_bytes - two different measurements sharing a name.
+// This case guards the refusal so it cannot later be relaxed without someone noticing.
+fn main() {
+    let value: i64 = gc_stat("alloc_bytes");
+    print(value);
+    print("continued");
+}

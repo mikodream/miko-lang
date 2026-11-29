@@ -28,9 +28,12 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `vec_new/push/pop/get/set/len/clear/reserve` | ✓ | ✓ | ✗ | 同上 |
 | 函数级模块拼接（只编可达函数） | — | — | ✓ | 自举专属机制，另两引擎整模块编译 |
 | `to_string_char`，入参在 `0..255` | ✓ | ✓ | ✓ | 字节语义既定：`char` 是一个字节 |
-| `to_string_char`，入参越界 | 报错 | 静默截断 | 静默截断 | **尚未对齐（T4b，并入 T6）** |
+| `to_string_char`，入参越界 | 报错 | 报错 | 报错 | **已对齐（T4b，随 T6 落地）** |
+| `gc_stat(name)` | ✗（无 GC，可读错误） | ✓ | ✓ | 能力边界，非缺陷：解释器没有回收器，见下 |
 
-`to_string_char` 越界那一行不是能力边界，是**待修的不一致**：解释器对 `code < 0 || code > 255` 抛 `to_string_char code out of range`（`src/runtime/Interpreter.cpp:416`），两个编译后端按 `(char)value` 静默截断（`runtime/miko_runtime.c:1463`）。三条路径都能编译、都能跑，只是结果不同——所以在它修好之前，**越界码位上的三引擎差分没有定义**，不要把这类差异当成新的回归。细节见 `docs/TYPE_RULES.md`「已知不一致」。
+`to_string_char` 越界那一行**曾经**是一条待修的不一致：解释器抛 `to_string_char code out of range`，两个编译后端按 `(char)value` 静默截断。T4b 已把它对齐 —— 三引擎现在都由 `miko_to_string_char` 报同一条错误（`runtime/miko_runtime.c:1796` 与 `src/runtime/Interpreter.cpp` 的同一守卫），并由 `tests/diff/36_to_string_char_range`、`37_to_string_char_negative` 守护。理由是字节域 `0..255` 之外没有"近似正确"的答案，静默截断会让越界错误变成一个看起来合法的字符。
+
+`gc_stat` 那一行是**能力边界**，不是待修项。解释器的字符串是 `std::string` + RAII，**没有"未回收的垃圾"这个概念**，所以 `live_bytes`/`free_bytes` 在那边没有可对应的量。若给它造一组数字，测到的是"活 Value 持有的字节"，与原生回收器的"未回收块字节"同名而不同义 —— 那比拒绝更坏，因为两个不同的测量会共用一个名字并诱发直接比较。因此解释器**抛可读错误**（`gc_stat: the interpreter has no garbage collector`）而不是返回 0 或 -1：一个数字会被算术静默吞掉。这条边界由 `tests/diff/42_gc_stat_interp_refusal` 守护（该用例断言"拒绝"这件事本身），并由 `[backends=cpp-llvm,self-llvm]` 声明加 `UNEXPECTED-PASS` 保护 —— 将来若解释器有了回收器，声明过期会被判红。
 
 ### vec：为什么是能力边界而不是缺陷
 

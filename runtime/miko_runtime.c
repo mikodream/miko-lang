@@ -206,10 +206,38 @@ typedef struct {
 
 /* ---- garbage collection ---------------------------------------------------
  *
- * Every string used to be allocated and never freed: `free()` was called zero
- * times in this file. A loop building two million small strings reached 99.8 MB
- * of peak RSS for about 16 MB of live data, growing linearly and without bound,
- * so no long-running miko program was viable.
+ * Before this collector existed, every string was allocated and never freed: `free()`
+ * was called zero times in this file, so a long-running program could not survive.
+ *
+ * The numbers below are measured, and the workload that produces them is committed, so
+ * they can be reproduced rather than believed. `benchmarks/gc_churn.miko` builds one short
+ * string per iteration and drops it; peak RSS is the largest working set the process ever
+ * reached, sampled every 10 ms by tools/bench.ps1. "NO_FREE" means the collector was
+ * switched off with MIKO_GC_NO_FREE=1, which is exactly the old behaviour.
+ *
+ *     n            collector on     collector off
+ *     500 000      17.0 MB          42.3 MB
+ *     1 000 000    17.1 MB          78.8 MB
+ *     2 000 000    17.8 MB         154.8 MB
+ *     4 000 000    17.8 MB         303.4 MB
+ *
+ * Read the two columns against each other: with the collector off, memory roughly doubles
+ * every time the workload doubles, which is the "growing linearly and without bound" that
+ * made long-running programs impossible. With it on, memory is flat - the live set does
+ * not grow, so neither does the process.
+ *
+ * This paragraph used to say "two million small strings reached 99.8 MB of peak RSS for
+ * about 16 MB of live data". The mechanism in that sentence was right, but the number was
+ * not reproducible: it named no workload, no string lengths, no measurement method, and
+ * "16 MB of live data" does not describe a loop whose live set stays near zero. Measured
+ * again on the committed workload, two million strings cost 154.8 MB, not 99.8 MB. The
+ * figure was replaced rather than corrected, because a number nobody can re-measure is not
+ * evidence - it was the reason tools/bench.ps1 now asserts the flat column above on every
+ * run.
+ *
+ * The per-block cost that makes the accounting checkable: a small string occupies
+ * sizeof(MikoGcBlock) (40 bytes) + MIKO_HEADER_SIZE (16) + capacity + the terminating NUL,
+ * so its allocation total is predictable from the workload's own output.
  *
  * What is collected: strings, and only strings. Structs live in `alloca` slots on
  * the stack (the backend emits alloca for every aggregate), so the heap holds no
@@ -236,6 +264,11 @@ typedef struct {
  * fails the collector turns itself off and the program keeps the old
  * allocate-and-never-free behaviour. Leaking is recoverable; freeing a live string
  * is not.
+ *
+ * Cost: collection is a full mark and sweep on every cycle, with no generations and no
+ * incremental steps, so it stops the world for the whole cycle. The same four-million
+ * iteration run reports pause_max_us near 12 000 - a pause of about 12 ms per collection.
+ * That is recorded, not solved, here; see docs/PERF_FINDINGS.md.
  */
 
 typedef struct MikoGcBlock {
@@ -262,6 +295,38 @@ static size_t miko_gc_next_collect = 0;
 static int miko_gc_stress = -1;           /* MIKO_GC_STRESS: collect every alloc */
 static long long miko_gc_runs = 0;
 static long long miko_gc_freed_blocks = 0;
+
+/* Byte accounting behind miko_gc_stats. All three byte counters are sums of
+ * MikoGcBlock.bytes, which is what makes alloc_bytes - free_bytes == live_bytes an exact
+ * identity rather than an estimate. miko_gc_live_bytes above is part of that group; it is
+ * maintained here so the identity is readable in one place. */
+static unsigned long long miko_gc_alloc_bytes = 0;
+static unsigned long long miko_gc_free_bytes = 0;
+static unsigned long long miko_gc_peak_live_bytes = 0;
+static unsigned long long miko_gc_pause_total_us = 0;
+static unsigned long long miko_gc_pause_max_us = 0;
+
+/* Monotonic microseconds, for measuring collection pauses. Separate from miko_mono_ms
+ * because millisecond resolution cannot describe a pause that lasts tens of
+ * microseconds, and because this must be cheap enough to call twice per collection. */
+static unsigned long long miko_gc_now_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER counter;
+    LARGE_INTEGER frequency;
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart == 0) {
+        return 0;
+    }
+    QueryPerformanceCounter(&counter);
+    return (unsigned long long)((counter.QuadPart * 1000000ULL) / (unsigned long long)frequency.QuadPart);
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return 0;
+    }
+    return (unsigned long long)now.tv_sec * 1000000ULL + (unsigned long long)(now.tv_nsec / 1000);
+#endif
+}
+
 
 typedef struct {
     int active;
@@ -530,10 +595,24 @@ static void miko_gc_init(void) {
     } else {
         miko_gc_stress = 0;
     }
-    const char* stats = getenv("MIKO_GC_STATS");
-    if (stats != NULL && stats[0] != 0 && stats[0] != '0') {
+    /* Turn the collector off but keep accounting. This is how the pre-collector behaviour
+     * can be reproduced on demand, which is what makes the "before" measurement in the
+     * comment at the top of this file checkable rather than folklore.
+     *
+     * The name is MIKO_GC_NO_FREE because that is what it does: miko_gc_disabled = 2 makes
+     * miko_gc_collect return immediately, so every string is allocated and never freed.
+     *
+     * MIKO_GC_STATS is an older name for the same switch and is kept working. It was a
+     * misleading name - it reads like "print statistics", and statistics are actually
+     * enabled by MIKO_GC_VERBOSE - so new code should use MIKO_GC_NO_FREE. */
+    const char* no_free = getenv("MIKO_GC_NO_FREE");
+    const char* stats_alias = getenv("MIKO_GC_STATS");
+    const int no_free_requested =
+        (no_free != NULL && no_free[0] != 0 && no_free[0] != '0')
+        || (stats_alias != NULL && stats_alias[0] != 0 && stats_alias[0] != '0');
+    if (no_free_requested) {
         miko_gc_ready = 1;
-        miko_gc_disabled = 2;   /* report only; never free */
+        miko_gc_disabled = 2;   /* never free, but keep the counters accurate */
         return;
     }
     miko_gc_threshold = 8u * 1024u * 1024u;
@@ -544,12 +623,25 @@ static void miko_gc_init(void) {
     miko_gc_ready = 1;
 }
 
-/* Prints the collector's counters at exit under MIKO_GC_VERBOSE=1, so a workload
- * can be measured without a profiler. */
+/* Prints the collector's counters at exit under MIKO_GC_VERBOSE=1, so a workload can be
+ * measured without a profiler.
+ *
+ * The names are the ones gc_stat() accepts and the ones the MikoGcStats fields use, so a
+ * line captured here can be compared with a number printed by the program itself without
+ * a translation table. next_collect_bytes is a policy value rather than a counter - it is
+ * the live-set-driven threshold the next collection is waiting for - and it is included
+ * because a threshold explains why collections did or did not happen.
+ *
+ * Written to stderr and off by default: stdout belongs to the program under test, and
+ * difftest compares it byte for byte. */
 static void miko_gc_report_at_exit(void) {
-    fprintf(stderr, "[gc] runs=%lld freed=%lld live=%lldKB next=%lldKB\n",
-            miko_gc_runs, miko_gc_freed_blocks,
-            (long long)(miko_gc_live_bytes / 1024), (long long)(miko_gc_next_collect / 1024));
+    fprintf(stderr,
+            "[gc] alloc_bytes=%llu free_bytes=%llu live_bytes=%llu peak_live_bytes=%llu"
+            " collections=%llu pause_total_us=%llu pause_max_us=%llu next_collect_bytes=%llu\n",
+            miko_gc_alloc_bytes, miko_gc_free_bytes,
+            (unsigned long long)miko_gc_live_bytes, miko_gc_peak_live_bytes,
+            (unsigned long long)miko_gc_runs, miko_gc_pause_total_us, miko_gc_pause_max_us,
+            (unsigned long long)miko_gc_next_collect);
 }
 
 static void miko_gc_install_report(void) {
@@ -748,6 +840,10 @@ static void miko_gc_collect(void) {
     if (setjmp(registers) != 0) {
         return;
     }
+    /* The pause clock covers mark and sweep only, which is what the header comment on
+     * MikoGcStats promises. The setjmp path above returns before this point; it is the
+     * path a longjmp would take and no longjmp is ever performed. */
+    const unsigned long long pause_start_us = miko_gc_now_us();
 
     /* Mark: shallow, because no heap object points at another. */
     /* The committed span of the stack changes as the program runs: pages below
@@ -788,6 +884,7 @@ static void miko_gc_collect(void) {
         } else {
             block->next->prev = block->prev;
             block->prev->next = block->next;
+            miko_gc_free_bytes = miko_gc_free_bytes + (unsigned long long)block->bytes;
             free(block);
             freed = freed + 1;
         }
@@ -795,6 +892,12 @@ static void miko_gc_collect(void) {
     }
 
     miko_gc_live_bytes = live;
+    /* peak_live_bytes is sampled here, after the sweep, so it describes what survived a
+     * collection rather than how much garbage had piled up before one. Sampling it at
+     * allocation time instead would make it a function of the collection threshold. */
+    if ((unsigned long long)live > miko_gc_peak_live_bytes) {
+        miko_gc_peak_live_bytes = (unsigned long long)live;
+    }
     miko_gc_freed_blocks = miko_gc_freed_blocks + freed;
     miko_gc_runs = miko_gc_runs + 1;
     /* Grow the next threshold with the live set so a program holding a lot of
@@ -805,6 +908,12 @@ static void miko_gc_collect(void) {
         next = miko_gc_threshold;
     }
     miko_gc_next_collect = next;
+    const unsigned long long pause_end_us = miko_gc_now_us();
+    const unsigned long long pause_us = (pause_end_us >= pause_start_us) ? (pause_end_us - pause_start_us) : 0;
+    miko_gc_pause_total_us = miko_gc_pause_total_us + pause_us;
+    if (pause_us > miko_gc_pause_max_us) {
+        miko_gc_pause_max_us = pause_us;
+    }
     miko_gc_resume_threads();
 }
 
@@ -819,6 +928,7 @@ static char* miko_gc_track(char* raw, size_t capacity) {
     miko_gc_head.next->prev = block;
     miko_gc_head.next = block;
     miko_gc_live_bytes = miko_gc_live_bytes + block->bytes;
+    miko_gc_alloc_bytes = miko_gc_alloc_bytes + (unsigned long long)block->bytes;
     char* text = raw + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE;
     return text;
 }
@@ -1040,6 +1150,55 @@ long long miko_gc_freed_count(void) {
 
 long long miko_gc_live_longs(void) {
     return (long long)miko_gc_live_bytes;
+}
+
+void miko_gc_stats(MikoGcStats* out) {
+    if (out == NULL) {
+        return;
+    }
+    /* Read without stopping the world: the fields are each a single word written by the
+     * allocating thread, and a single-threaded reader sees a consistent set. A concurrent
+     * reader may straddle an allocation, which is why the identity is documented as exact
+     * only for a single-threaded program. */
+    out->alloc_bytes = miko_gc_alloc_bytes;
+    out->free_bytes = miko_gc_free_bytes;
+    out->live_bytes = (unsigned long long)miko_gc_live_bytes;
+    out->peak_live_bytes = miko_gc_peak_live_bytes;
+    out->collections = (unsigned long long)miko_gc_runs;
+    out->pause_total_us = miko_gc_pause_total_us;
+    out->pause_max_us = miko_gc_pause_max_us;
+}
+
+/* The names here must match the MikoGcStats field names exactly: the miko source asks for
+ * "alloc_bytes" and gets the field alloc_bytes, with no second vocabulary in between. */
+int miko_gc_stat_by_name(const char* name, long long* out_value) {
+    if (name == NULL || out_value == NULL) {
+        return 0;
+    }
+    MikoGcStats stats;
+    miko_gc_stats(&stats);
+    if (strcmp(name, "alloc_bytes") == 0) { *out_value = (long long)stats.alloc_bytes; return 1; }
+    if (strcmp(name, "free_bytes") == 0) { *out_value = (long long)stats.free_bytes; return 1; }
+    if (strcmp(name, "live_bytes") == 0) { *out_value = (long long)stats.live_bytes; return 1; }
+    if (strcmp(name, "peak_live_bytes") == 0) { *out_value = (long long)stats.peak_live_bytes; return 1; }
+    if (strcmp(name, "collections") == 0) { *out_value = (long long)stats.collections; return 1; }
+    if (strcmp(name, "pause_total_us") == 0) { *out_value = (long long)stats.pause_total_us; return 1; }
+    if (strcmp(name, "pause_max_us") == 0) { *out_value = (long long)stats.pause_max_us; return 1; }
+    return 0;
+}
+
+/* What generated code calls for gc_stat("..."). An unknown name is a diagnostic and a
+ * non-zero exit, not a zero: a zero would be a measurement-shaped answer to a question
+ * that was never understood, which is the silent wrong value rule from T4b applied to
+ * observability. */
+long long miko_gc_stat(const char* name) {
+    long long value = 0;
+    if (!miko_gc_stat_by_name(name, &value)) {
+        char message[192];
+        snprintf(message, sizeof(message), "gc_stat: unknown counter '%s'", name != NULL ? name : "");
+        miko_runtime_fail(NULL, message, NULL);
+    }
+    return value;
 }
 
 long long miko_arg_count(void) {

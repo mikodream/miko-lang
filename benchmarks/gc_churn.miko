@@ -1,0 +1,34 @@
+// gc_churn.miko - allocate and discard a lot of small strings, on purpose.
+//
+//   dist\miko.exe benchmarks\gc_churn.miko out\gc_churn
+//   out\gc_churn.exe 500000
+//
+// Every iteration builds one short string and drops it, so the live set stays near zero
+// while total allocation grows with n. That is the shape a collector exists for, and it is
+// the shape that used to grow without bound.
+//
+// It exists as a committed file rather than a paragraph because the comment in
+// runtime/miko_runtime.c used to quote a peak-RSS figure with no workload behind it, and a
+// number whose measurement cannot be repeated is not a measurement. tools/bench.ps1 runs
+// this program at two sizes and asserts the peak stays flat; the same numbers are quoted in
+// that comment.
+//
+// Each block costs a fixed 40 bytes of MikoGcBlock plus 16 bytes of MikoStringHeader plus
+// the digits plus the NUL, so a run's total allocation is predictable from n alone - which
+// is what makes "did the collector keep up" a question with a numeric answer.
+fn main() {
+    let n: i64 = 500000;
+    if arg_count() >= 1 {
+        n = str_to_i64(arg_at(0));
+    }
+    let i: i64 = 0;
+    let total: i64 = 0;
+    while i < n {
+        let text: string = to_string_i64(i);
+        total = total + len(text);
+        i = i + 1;
+    }
+    // The sum is printed so the loop cannot be optimised away, and so a caller comparing
+    // two runs has a value that depends on the work actually having happened.
+    print(total);
+}
