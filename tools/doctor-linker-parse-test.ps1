@@ -16,7 +16,12 @@
 #   pwsh -NoProfile -File tools/doctor-linker-parse-test.ps1
 #   pwsh -NoProfile -File tools/doctor-linker-parse-test.ps1 -Doctor <path to miko>
 #
-# Exit codes: 0 every case as expected, 1 a case disagreed, 78 no miko binary to test.
+# Exit codes: 0 every case as expected, 1 a case disagreed OR no binary to test.
+#
+# No 78: ctest shows it as "Skipped" and exits 0, which is a green run over zero
+# measurements. A missing binary is a failure here and it names the build step; leaving
+# this test out is done on the command line (ctest -LE harness-selftest), where a log
+# records it.
 
 [CmdletBinding()]
 param(
@@ -33,7 +38,7 @@ if ($Help) {
     Write-Host 'Feeds synthetic clang -### text through miko --doctor-parse-linker and checks'
     Write-Host 'the classification, including a path containing spaces and unrecognised input.'
     Write-Host ''
-    Write-Host 'Exit codes: 0 ok, 1 disagreed, 78 no binary (EX_CONFIG).'
+    Write-Host 'Exit codes: 0 ok, 1 disagreed or could not run.'
     exit 0
 }
 
@@ -47,7 +52,8 @@ if (-not $Doctor) {
 }
 if (-not $Doctor -or -not (Test-Path $Doctor)) {
     Write-Host 'doctor-linker-parse-test: EX_CONFIG: no miko binary found to test.'
-    exit 78
+    Write-Host '  build one first: cmake --build <build> --config Release --target miko'
+    exit 1
 }
 
 # Each case is text as clang would print it, and the name expected back. The doubled

@@ -25,8 +25,12 @@
 #   pwsh -NoProfile -File tools/bootstrap-classification-test.ps1
 #   pwsh -NoProfile -File tools/bootstrap-classification-test.ps1 -KeepFixture
 #
-# Exit codes: 0 both states as expected, 1 a check failed, 78 the fixture could not be
-# built (no start compiler, EX_CONFIG).
+# Exit codes: 0 both states as expected, 1 a check failed OR the fixture could not be built.
+#
+# No 78: ctest shows it as "Skipped" and exits 0, a green run over zero measurements, and
+# that rendering is why this project spent several rounds removing 78 from difftest and
+# dwarfcheck. A missing start compiler is a failure that names the step to run; leaving
+# this test out is done on the command line (ctest -LE harness-selftest).
 
 [CmdletBinding()]
 param(
@@ -45,7 +49,7 @@ if ($Help) {
     Write-Host 'that also carries a [backends=self] expectation, then checks that bootstrap'
     Write-Host 'excludes the negative (current order) and goes red if the old order returns.'
     Write-Host ''
-    Write-Host 'Exit codes: 0 ok, 1 failed, 78 fixture could not be built (EX_CONFIG).'
+    Write-Host 'Exit codes: 0 ok, 1 failed or could not run.'
     exit 0
 }
 
@@ -57,8 +61,9 @@ if (-not $StartCompiler) {
     $StartCompiler = ($candidates | Where-Object { Test-Path $_ } | Select-Object -First 1)
 }
 if (-not $StartCompiler -or -not (Test-Path $StartCompiler)) {
-    Write-Host 'bootstrap-classification-test: EX_CONFIG: no dist/miko found; build the self-hosted compiler first.'
-    exit 78
+    Write-Host 'bootstrap-classification-test: EX_CONFIG: no dist/miko found to test.'
+    Write-Host '  build it first: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot .'
+    exit 1
 }
 
 $fixture = Join-Path $RepoRoot 'out/bt-classification-fixture'

@@ -15,8 +15,14 @@
 #   pwsh -NoProfile -File tools/package-check.ps1 -Prefix <installed-dir>
 #   pwsh -NoProfile -File tools/package-check.ps1 -Archive miko-0.2.0-Windows-AMD64.zip
 #
-# Exit codes: 0 complete and self-consistent, 1 a check failed, 78 nothing to check
-# (EX_CONFIG - no prefix, no archive, no binary).
+# Exit codes: 0 complete and self-consistent, 1 a check failed OR could not run.
+#
+# Exit 78 is deliberately not used. ctest renders a 78 as Skipped and exits 0, so a missing
+# prerequisite turns into a green run that measured nothing - the exact failure mode this
+# project spent several rounds removing from difftest and dwarfcheck. A missing prerequisite
+# is a failure here, and it names what to run next. Excluding this test is a decision made
+# on the command line (ctest -LE packaging), which shows up in a log, rather than a return
+# code, which does not.
 
 [CmdletBinding()]
 param(
@@ -45,7 +51,8 @@ $temp = $null
 if ($Archive) {
     if (-not (Test-Path -LiteralPath $Archive)) {
         Write-Host "package-check: EX_CONFIG: no archive at $Archive"
-        exit 78
+        Write-Host '  build one first: cd <build> && cpack -C Release'
+        exit 1
     }
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("miko-pkg-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $temp | Out-Null
@@ -67,11 +74,13 @@ if ($Archive) {
 
 if (-not $Prefix) {
     Write-Host 'package-check: EX_CONFIG: pass -Prefix or -Archive'
-    exit 78
+    Write-Host '  install first: cmake --install <build> --config Release --prefix <dir>'
+    exit 1
 }
 if (-not (Test-Path -LiteralPath $Prefix)) {
     Write-Host "package-check: EX_CONFIG: no directory at $Prefix"
-    exit 78
+    Write-Host "  install first: cmake --install <build> --config Release --prefix $Prefix"
+    exit 1
 }
 
 # ---- the files whose absence makes the binary inert -------------------------------

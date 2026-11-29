@@ -1380,6 +1380,92 @@ set_tests_properties(miko_stdlib_diff PROPERTIES
     SKIP_RETURN_CODE 78
 )
 
+# ---------------------------------------------------------------- harness self-tests
+#
+# Three tests about the instruments, not about the language: the packaging checker, the
+# linker-name parser, and the bootstrap case classifier. They are registered here so that
+# "exists and is run" are the same statement; a test that is only ever run by hand from a
+# shell is a test that is absent while looking present, which is the failure this project
+# keeps rediscovering.
+#
+# No SKIP_RETURN_CODE in this block, deliberately and as a rule. ctest renders exit 78 as
+# "Skipped" and returns 0, so a missing prerequisite becomes a green run over zero
+# measurements. Every script here exits 1 when its prerequisite is absent and prints the
+# command that supplies it. Excluding a test is a decision made on the command line
+# (ctest -LE packaging, ctest -LE harness-selftest), which a log shows, rather than a
+# return code, which is invisible.
+#
+# Two labels rather than one because they fail for unrelated reasons and are worth
+# disabling separately: `packaging` needs only a build tree, `harness-selftest` needs the
+# self-hosted compiler for one of its two members.
+add_test(NAME miko_doctor_linker_parse
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/doctor-linker-parse-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Doctor $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_doctor_linker_parse PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 180
+    LABELS harness-selftest
+)
+
+add_test(NAME miko_bootstrap_classification
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/bootstrap-classification-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -StartCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
+)
+set_tests_properties(miko_bootstrap_classification PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 420
+    LABELS harness-selftest
+)
+
+# The install step is run by the wrapper, not by a prerequisite the caller has to arrange.
+# A packaging check whose input is "a populated prefix" is a check that runs when someone
+# remembers; this one builds the prefix from the build tree it is given.
+add_test(NAME miko_package_install
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/package-install-check.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -BuildDir ${CMAKE_BINARY_DIR}
+        -Config $<CONFIG>
+)
+set_tests_properties(miko_package_install PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS packaging
+)
+
+# The other half of the packaging question, and the reason the label has two members. The
+# test above asks "does a correct prefix pass"; this one asks "does an incorrect prefix
+# fail". Only together do they say the checker discriminates: a checker whose every
+# assertion was inverted would pass the first and be silent about it.
+add_test(NAME miko_package_check_goes_red
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/package-check-red-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -BuildDir ${CMAKE_BINARY_DIR}
+        -Config $<CONFIG>
+)
+set_tests_properties(miko_package_check_goes_red PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS packaging
+)
+
+# The registration itself is asserted, because "registered" is the property that keeps the
+# other three from silently disappearing. Reading it back through ctest -N is the point:
+# the question is what ctest sees, not what this file intends. A test removed from a list
+# and a test that no longer runs are the same thing to everyone downstream.
+add_test(NAME miko_harness_tests_are_registered
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/harness-tests-registered.ps1
+        -BuildDir ${CMAKE_BINARY_DIR}
+        -Config $<CONFIG>
+)
+set_tests_properties(miko_harness_tests_are_registered PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    TIMEOUT 120
+    LABELS harness-selftest
+)
+
 # ---------------------------------------------------------------- installation
 #
 # What a release package contains, defined once.
@@ -1415,14 +1501,44 @@ endif()
 # shape the compiler expects, and tools/package-check.ps1 fails when the two disagree.
 install(TARGETS miko RUNTIME DESTINATION ".")
 
-# The link script and toolchain descriptor live in dist/ in a checkout, which is also
-# what dist/miko.toolchain points at; in a package they sit beside the binary.
+# The link script and toolchain descriptor. In a checkout the descriptor lives in dist/
+# and names dist/miko-link.bat, because the compiler resolves the name it reads relative to
+# the working directory. In a package the script sits beside the binary, so the descriptor
+# has to name the bare file name instead. The two contents differ, so the installed one is
+# generated here rather than copied from the checkout.
+#
+# This was a release blocker until it was generated. dist/miko.toolchain is not tracked by
+# git and nothing produced it, so install(FILES dist/miko.toolchain ...) failed on any
+# clean clone - "file INSTALL cannot find ... dist/miko.toolchain" - and the only reason it
+# ever worked here is that a hand-made copy was sitting in the working tree. Found by
+# tools/package-install-check.ps1 installing into a scratch prefix from a clean worktree,
+# which is the shape of a fresh clone.
 if(WIN32)
+    set(MIKO_TOOLCHAIN_SCRIPT "miko-link.bat")
     install(PROGRAMS dist/miko-link.bat DESTINATION ".")
 else()
+    set(MIKO_TOOLCHAIN_SCRIPT "miko-link.sh")
     install(PROGRAMS dist/miko-link.sh DESTINATION ".")
 endif()
-install(FILES dist/miko.toolchain DESTINATION ".")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/miko.toolchain" "${MIKO_TOOLCHAIN_SCRIPT}\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/miko.toolchain" DESTINATION ".")
+
+# The checkout needs its own copy, with different content, and the difference is the point:
+# the compiler runs the name it reads relative to the working directory, so from a checkout
+# (where the scripts live in dist/ and commands are run from the repo root) the name has to
+# be "dist/miko-link.bat", while in a package the script sits beside the binary and the name
+# is bare. .gitignore has said "dist/ holds ... the generated toolchain pointer" all along;
+# what was missing was the thing that generates it. Without this, a clean clone configures
+# and builds and then cannot link anything: dist/miko.exe reports NO_LINKER, and the only
+# reason it worked here is that a hand-made copy was sitting in the tree untracked.
+#
+# Written unconditionally rather than when absent, so it cannot go stale against the
+# platform or drift from what it is supposed to name.
+if(WIN32)
+    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/dist/miko.toolchain" "dist/miko-link.bat\n")
+else()
+    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/dist/miko.toolchain" "dist/miko-link.sh\n")
+endif()
 install(FILES runtime/miko_runtime.c runtime/miko_runtime.h DESTINATION runtime)
 install(DIRECTORY stdlib/core DESTINATION stdlib)
 
