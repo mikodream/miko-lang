@@ -9,11 +9,16 @@
 #      repository keeps deliberately-untracked documents, so the flag was set on every build and
 #      carried no information.
 #   2  a tracked file whose content changed MUST be dirty
-#      this is the "it can speak at all" direction. A flag that never fires is not a check.
-#   3  a tracked file with unchanged content but a new mtime must NOT be dirty
-#      `git diff-index` reads the stat cache; without `git update-index --refresh` beforehand, a
-#      `git checkout -- <file>` or an editor save that wrote identical bytes is reported as
-#      modified. That would be the original defect in the opposite direction.
+#      the "it can speak at all" direction. A flag that never fires is not a check.
+#   3  a tracked file with unchanged content but a new mtime must NOT be dirty, and the index refresh
+#      is what makes that true.
+#
+# Case 3 is subtle and was got wrong once. Rewriting the file through an operation git performs
+# itself - `git checkout -- <file>` - refreshes the index's stat cache, so the condition being tested
+# never arises: the index is already current and the result says nothing about the refresh. A stale
+# cache needs the mtime moved without git touching the index, which is what `touch` does. 4b and 4c
+# below are the load-bearing pair: the same unchanged-content file reads dirty without the refresh
+# and clean with it.
 #
 # The work happens in a scratch repository under out/, so the shared tree - which at any moment may
 # hold another seat's work in progress - is never touched and never has to be clean for this to run.
@@ -53,51 +58,70 @@ endfunction()
 
 set(_failures 0)
 
-# 1 - untracked only
+# --- 1: untracked only
 file(WRITE "${_scratch}/untracked.txt" "not tracked\n")
 is_dirty(_s)
 if(_s STREQUAL "")
-    message(STATUS "1 untracked only                      -> clean   (correct)")
+    message(STATUS "1  untracked only                     -> clean   correct")
 else()
-    message(STATUS "1 untracked only                      -> DIRTY   (WRONG: untracked files must not count)")
+    message(STATUS "1  untracked only                     -> DIRTY   WRONG: untracked files must not count")
     math(EXPR _failures "${_failures}+1")
 endif()
 file(REMOVE "${_scratch}/untracked.txt")
 
-# 2 - tracked file really changed
+# --- 2: tracked content really changed
 file(WRITE "${_scratch}/tracked.txt" "changed content\n")
 is_dirty(_s)
 if(_s STREQUAL "dirty")
-    message(STATUS "2 tracked content changed             -> DIRTY   (correct)")
+    message(STATUS "2  tracked content changed            -> DIRTY   correct")
 else()
-    message(STATUS "2 tracked content changed             -> clean   (WRONG: the flag cannot speak)")
+    message(STATUS "2  tracked content changed            -> clean   WRONG: the flag cannot speak")
     math(EXPR _failures "${_failures}+1")
 endif()
 git_run(checkout -- tracked.txt)
 
-# 3 - tracked file rewritten with identical bytes, so only the mtime moved
+# --- 3: tracked file rewritten with identical bytes through a git-aware operation
 file(WRITE "${_scratch}/tracked.txt" "original content\n")
 is_dirty(_s)
 if(_s STREQUAL "")
-    message(STATUS "3 tracked touched, content identical  -> clean   (correct)")
+    message(STATUS "3  rewritten, identical bytes         -> clean   correct")
 else()
-    message(STATUS "3 tracked touched, content identical  -> DIRTY   (WRONG: stat cache not refreshed)")
+    message(STATUS "3  rewritten, identical bytes         -> DIRTY   WRONG")
     math(EXPR _failures "${_failures}+1")
 endif()
 
-# 4 - and the refresh is load-bearing: the same case without it must be dirty
-file(WRITE "${_scratch}/tracked.txt" "original content\n")
+# --- 4: the refresh is load-bearing. Move the mtime only; do not let git touch the index.
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 2)   # guarantee the mtime differs by more than 1s
+execute_process(COMMAND "${CMAKE_COMMAND}" -E touch "${_scratch}/tracked.txt")
+
+# 4b: without the refresh the touched file reads dirty - the false positive the refresh removes
 execute_process(COMMAND git diff-index --quiet HEAD -- WORKING_DIRECTORY "${_scratch}"
     RESULT_VARIABLE _rc_no_refresh OUTPUT_QUIET ERROR_QUIET)
 if(NOT ${_rc_no_refresh} EQUAL 0)
-    message(STATUS "4 same case without update-index       -> DIRTY   (expected; this is why the refresh is required)")
+    message(STATUS "4b touch, no refresh                 -> DIRTY   correct: false positive present")
 else()
-    message(STATUS "4 same case without update-index       -> clean   (refresh may be unnecessary on this git; kept anyway)")
+    message(STATUS "4b touch, no refresh                 -> clean   NOT PROVEN: refresh not load-bearing here")
+    math(EXPR _failures "${_failures}+1")
 endif()
+
+# 4c: with the refresh the same touched file reads clean
+execute_process(COMMAND git update-index -q --refresh WORKING_DIRECTORY "${_scratch}"
+    OUTPUT_QUIET ERROR_QUIET)
+execute_process(COMMAND git diff-index --quiet HEAD -- WORKING_DIRECTORY "${_scratch}"
+    RESULT_VARIABLE _rc_refreshed OUTPUT_QUIET ERROR_QUIET)
+if(${_rc_refreshed} EQUAL 0)
+    message(STATUS "4c same touch, after refresh         -> clean   correct: refresh is load-bearing")
+else()
+    message(STATUS "4c same touch, after refresh         -> DIRTY   WRONG: refresh did not clear it")
+    math(EXPR _failures "${_failures}+1")
+endif()
+
+execute_process(COMMAND git --version OUTPUT_VARIABLE _gitver OUTPUT_STRIP_TRAILING_WHITESPACE)
+message(STATUS "   git ${_gitver}")
 
 execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_scratch}")
 
 if(_failures GREATER 0)
     message(FATAL_ERROR "dirty-flag-test: ${_failures} case(s) wrong")
 endif()
-message(STATUS "dirty-flag-test: the flag fires for real changes and stays quiet for untracked or touched-but-identical files")
+message(STATUS "dirty-flag-test: fires for real changes, quiet for untracked and touched-but-identical files")
