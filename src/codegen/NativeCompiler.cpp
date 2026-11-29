@@ -10,6 +10,7 @@
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DataLayout.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -118,6 +119,43 @@ void setModuleTriple(ModuleT& module, const StringT& triple, int) {
     setModuleTripleImpl(module, triple, 0);
 }
 
+// Sets the module's DataLayout by asking LLVM for the target's own layout.
+//
+// The module used to carry a triple and no layout, which is not a neutral omission. Every place
+// this backend asks "how big is this type" - the five aggregate copies, the alignment on every
+// store, the struct field offsets - reads through Module::getDataLayout(), and with nothing set
+// that is an empty layout in which i64 is four-byte aligned. The visible consequence was that a
+// returned struct declared { i1, i64 } was copied with a byte count of 12 instead of 16, so the
+// i64 arrived with its upper half left as whatever zeroinitializer had put there and 4294967298
+// read back as 2. The same empty layout is why the emitted IR carried `store i64 %v, ptr %v1,
+// align 4`: the alignment and the copy length are one defect reported twice.
+//
+// The layout is taken from a TargetMachine rather than written out as a string. A literal would be
+// a second, hand-maintained copy of a contract LLVM already owns, and it would be wrong for every
+// target it was not copied from - which is the shape of the failure being fixed here, one level up.
+//
+// A triple whose target is not registered throws instead of falling back to no layout. There is no
+// honest fallback: continuing would emit IR whose idea of the target's layout disagrees with the
+// clang that compiles it, and the disagreement is silent - it shows up as a value with a zeroed
+// half, not as an error. Only the host target is registered (InitializeNativeTarget above), so the
+// ordinary path, where the triple is the host's, is unaffected.
+llvm::DataLayout targetDataLayout(const std::string& triple) {
+    const llvm::Triple parsed(triple);
+    std::string error;
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(parsed, error);
+    if (target == nullptr) {
+        throw std::runtime_error("no registered target for triple '" + triple + "': " + error
+                                 + " (the IR would be emitted with a layout that disagrees with the target, which miscompiles aggregate copies silently)");
+    }
+    llvm::TargetOptions targetOptions;
+    std::unique_ptr<llvm::TargetMachine> machine(
+        target->createTargetMachine(parsed, std::string(), std::string(), targetOptions, std::nullopt));
+    if (machine == nullptr) {
+        throw std::runtime_error("target '" + triple + "' failed to create a TargetMachine, so its data layout is unknown");
+    }
+    return machine->createDataLayout();
+}
+
 class LlvmNativeCompiler {
 public:
     explicit LlvmNativeCompiler(const NativeCompileOptions& options)
@@ -133,6 +171,7 @@ public:
         // for both. Rather than hard-code a version boundary that has to be kept
         // honest, ask the compiler which overload exists.
         setModuleTriple(*module_, triple, 0);
+        module_->setDataLayout(targetDataLayout(triple));
     }
 
     NativeCompileResult compile(const Program& program) {
