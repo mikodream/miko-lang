@@ -227,6 +227,33 @@ if(MIKO_ENABLE_LLVM)
     message(STATUS "LLVM_DIR: ${LLVM_DIR}")
     message(STATUS "LLVM include dirs: ${LLVM_INCLUDE_DIRS}")
 
+    # Policy, not capability. A version number cannot predict whether this installation
+    # links - that is what the probe below is for - but it can say whether this major is
+    # one anybody has run the suite against. Refusing here means a future user on LLVM
+    # 23 learns the reason from a message instead of from twelve linker errors that read
+    # like a miko bug.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MikoLlvmVersion.cmake)
+    miko_llvm_supported_major(${LLVM_VERSION_MAJOR} _miko_llvm_verdict)
+    if(NOT _miko_llvm_verdict STREQUAL "SUPPORTED")
+        miko_llvm_policy_text(_miko_llvm_policy)
+        if(MIKO_ALLOW_UNTESTED_LLVM)
+            # The escape hatch exists so that trying an unsupported version does not
+            # require editing this file. It is deliberately loud, and it is not
+            # silent in the artefact either: the flag below travels into BUILDINFO and
+            # into --version, so a binary built this way says so on its own. A build
+            # log does not follow a binary to whoever runs it.
+            set(MIKO_LLVM_UNSUPPORTED ON)
+            message(WARNING
+                "LLVM ${LLVM_PACKAGE_VERSION} is outside the supported range, and "
+                "MIKO_ALLOW_UNTESTED_LLVM=ON was given, so the build continues.\n"
+                "${_miko_llvm_policy}")
+        else()
+            message(FATAL_ERROR
+                "LLVM ${LLVM_PACKAGE_VERSION} is outside the supported range "
+                "(${_miko_llvm_verdict}).\n\n${_miko_llvm_policy}")
+        endif()
+    endif()
+
     target_include_directories(miko PRIVATE ${LLVM_INCLUDE_DIRS})
     target_compile_definitions(miko PRIVATE ${LLVM_DEFINITIONS} MIKO_ENABLE_LLVM=1)
 
@@ -306,6 +333,75 @@ if(MIKO_ENABLE_LLVM)
     if(NOT WIN32)
         message(STATUS "appended to the end of the link line: ${_tail_libs}")
     endif()
+
+    # Capability, not policy. The version gate above cannot see whether this
+    # *installation* actually links, and that is the failure users hit: LLVM 23.1.6 on a
+    # machine without zlib/zstd configures cleanly here, compiles every TU, and then the
+    # link dies with twelve unresolved ZSTD_/uncompress symbols from
+    # LLVMSupport.lib(Compression.cpp.obj). Nothing about the version number predicts
+    # that, and the error names miko's output file, so it reads like a miko defect.
+    #
+    # This probe compiles and links a real translation unit that calls into LLVMSupport,
+    # with the same libraries the target will use. If it cannot link, the build stops
+    # here with the linker's own first lines attached, instead of thirty seconds and a
+    # thousand lines of build output later.
+    #
+    # LLVMSupport is what gets exercised on purpose: it is the component whose
+    # compression dependency differs between LLVM versions, and the one whose absence
+    # produces the misleading message.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_INCLUDES ${LLVM_INCLUDE_DIRS})
+    set(CMAKE_REQUIRED_DEFINITIONS ${LLVM_DEFINITIONS})
+    set(CMAKE_REQUIRED_LIBRARIES ${LLVM_LIBS})
+    if(NOT WIN32 AND _tail_libs)
+        # Same tail the real link uses; without it the probe would fail on a Linux
+        # distribution whose LLVMSupport expects the system zstd, and report a broken
+        # installation that builds fine.
+        list(APPEND CMAKE_REQUIRED_LIBRARIES ${_tail_libs})
+    endif()
+    # The call matters. A first version of this probe only constructed an LLVMContext
+    # and wrote to llvm::outs(); it linked against LLVM 23 on a machine where the real
+    # build then died on twelve ZSTD_/compress2 symbols, because nothing in it pulled
+    # Support's Compression object in. A probe that cannot fail is worse than none: it
+    # reports "ok" in exactly the situation it exists to catch. `compression::zstd::
+    # isAvailable` is defined in Compression.cpp.obj, so referencing it forces that
+    # object onto the link line - measured: LLVM 22 links, LLVM 23 produces the same
+    # LNK2019 set the real build does.
+    check_cxx_source_compiles("
+        #include <llvm/IR/LLVMContext.h>
+        #include <llvm/Support/Compression.h>
+        #include <llvm/Support/raw_ostream.h>
+        int main() {
+            llvm::LLVMContext context;
+            (void)context;
+            llvm::outs() << 12345;
+            llvm::outs().flush();
+            return llvm::compression::zstd::isAvailable() ? 0 : 1;
+        }
+    " MIKO_LLVM_LINK_PROBE)
+    if(NOT MIKO_LLVM_LINK_PROBE)
+        message(FATAL_ERROR
+            "The LLVM installation at ${LLVM_DIR} (version ${LLVM_PACKAGE_VERSION}) \
+configured and compiled, but a program calling into LLVMSupport does not link.\n\
+\n\
+This is a property of the installation, not of miko. An LLVM export file names the \
+optional dependencies it was built against (ZLIB, zstd, DIA SDK, terminfo), and a given \
+installation may not provide them. LLVM 23 references zstd from LLVMSupport where 22 \
+does not, so an archive that works with 22 can fail with 23 on the same machine - \
+measured, not assumed.\n\
+\n\
+What to do: install the optional dependencies (zlib, zstd) for this LLVM, use a release \
+archive that bundles them, or point LLVM_DIR at another installation.\n\
+\n\
+The link step's own error is in one of:\n\
+  ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log\n\
+  ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml\n\
+Look for the first undefined symbol; it names the missing library. If that log shows a \
+compile error rather than a link error, this probe's own source did not apply to this \
+LLVM and the probe went blind - report that as a miko defect rather than installing \
+libraries, because a probe that cannot fail reports ok exactly when it matters.")
+    endif()
+    message(STATUS "LLVM link probe: ok (a TU calling LLVMSupport links)")
 else()
     target_compile_definitions(miko PRIVATE MIKO_ENABLE_LLVM=0)
 endif()
@@ -327,6 +423,14 @@ if(WIN32)
 endif()
 
 set(MIKO_BOOTSTRAP_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/bootstrap")
+
+# The version policy has its own test, and it does not need a compiler or an LLVM
+# installation: the policy is a pure function over a major number, so `cmake -P` drives
+# it. It lives in ctest because a gate nobody runs is a comment.
+add_test(NAME miko_llvm_version_gate
+    COMMAND ${CMAKE_COMMAND} -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/MikoLlvmVersionTest.cmake
+)
 
 add_test(NAME miko_version
     COMMAND miko --version
