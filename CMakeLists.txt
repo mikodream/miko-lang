@@ -1488,6 +1488,28 @@ set_tests_properties(miko_install_manifest PROPERTIES
     LABELS packaging
 )
 
+# The release job publishes SHA256SUMS beside the archives and calls it a provenance record.
+# A record nobody checks is decoration, so the property is asserted instead of trusted: a
+# one-byte change to one archive is detected and named, the untouched archive in the same set
+# still verifies, and a listed-but-absent file fails rather than being skipped.
+#
+# Deliberately platform-neutral. The release job uses sha256sum on ubuntu-latest, which prints
+# "<hash>  <name>"; Get-FileHash prints a table with a Hash column. Comparing either tool's
+# output would test the tools and break on the other platform, so this parses the file into
+# (hash, name) pairs and recomputes with the framework's SHA256 - same algorithm, same digest,
+# no format dependency.
+#
+# On `packaging` because both lanes run that label. A new label nothing runs would reproduce
+# the exact defect this round was about: present in the list, absent from the evidence.
+add_test(NAME miko_checksums_detect_tampering
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/checksums-tamper-test.ps1
+)
+set_tests_properties(miko_checksums_detect_tampering PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 120
+    LABELS packaging
+)
+
 # The registration itself is asserted, because "registered" is the property that keeps the
 # other three from silently disappearing. Reading it back through ctest -N is the point:
 # the question is what ctest sees, not what this file intends. A test removed from a list
@@ -1523,6 +1545,28 @@ add_test(NAME miko_env_unready_is_not_a_skip
 set_tests_properties(miko_env_unready_is_not_a_skip PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     TIMEOUT 300
+    LABELS harness-selftest
+)
+
+# The lane's own red proof: a real defect - a fixture whose function body is never closed,
+# plus a case that imports it - has to arrive at ctest as Failed with the module named in the
+# compiler's diagnostic. Two layers, and the second is why it exists: the harness reporting a
+# defect has been covered for months, while "a failing column becomes a non-zero exit rather
+# than a Skipped one" is what this round found untested.
+#
+# Both compilers point at the target's binary. The question is what the lane does with a
+# failure, not whether the self-hosted compiler is current, so this must not wait on a stage0
+# rebuild - the assertion would then be about the wrong thing and would go red whenever the
+# self-hosted artefact is merely stale.
+add_test(NAME miko_stdlib_diff_lane_goes_red
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/stdlib-diff-lane-red-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -CppCompiler $<TARGET_FILE:miko>
+        -SelfCompiler $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_stdlib_diff_lane_goes_red PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 600
     LABELS harness-selftest
 )
 

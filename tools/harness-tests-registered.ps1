@@ -14,11 +14,21 @@
 # missing would leave this green having counted nothing, and a counting test that cannot
 # count is the exact defect it exists to catch.
 #
-# The thresholds are >= 2 rather than an exact number on purpose. An exact count has to be
-# edited whenever a test is added, and the edit is made by whoever is adding a test, so it
-# decays in the direction of whatever they did. A floor of two per label catches the
-# realistic failure - one test silently dropped, or a label typo'd so its member lands
-# nowhere - without needing maintenance.
+# The thresholds are the current counts, not a token floor.
+#
+# Until this round they were 2 per label, on the argument that an exact count has to be edited
+# whenever a test is added, by whoever is adding one, so it decays toward whatever they did. The
+# first half of that is true and the second half is the reason to do it anyway: a floor of 2
+# cannot notice two of four tests disappearing, which is precisely the shape of defect this
+# file exists to catch. The argument for the low floor was an argument for a guard that cannot
+# fire.
+#
+# What an exact count costs is one edited digit when a test is added. What it buys is that the
+# number in this file has to be restated by whoever changes it - registration is a fact worth
+# re-asserting at the moment it changes, not a threshold to slide under.
+#
+# `perf` is listed here for the same reason it exists in CMakeLists at all: a label that no
+# assertion names is a label that can empty itself out and still look populated.
 
 [CmdletBinding()]
 param(
@@ -48,9 +58,15 @@ if (-not $BuildDir -or -not (Test-Path $BuildDir)) {
 
 # The labels and their floors. Keeping them in one place means adding a label is a one-line
 # change here rather than a second copy of the policy in the assertion below.
+#
+# The floors are the current counts, not the historical minimum. A floor of 2 cannot notice
+# two of four tests disappearing, which is the same "guard that cannot fire" shape this file
+# exists to catch. Raising them costs a line each time a test is added, and that line is the
+# point: registration is a fact worth re-stating whenever it changes.
 $labels = [ordered]@{
-    'packaging'       = 2
-    'harness-selftest' = 2
+    'packaging'        = 4
+    'harness-selftest' = 5
+    'perf'             = 2
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
