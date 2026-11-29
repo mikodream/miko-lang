@@ -861,6 +861,53 @@ $passCount = @($rows | Where-Object { $_.Status -eq 'pass' }).Count
 Write-Host ("difftest: {0} pass, {1} known, {2} fail, {3} env-unready  ({4} cases)" -f `
     $passCount, $knownCount, $failCount, $envCount, $rows.Count)
 
+# --- identity of what was measured.
+#
+# identity must never be able to take the result down with it.
+#
+# That is not a style preference about output order, it is the failure-isolation layer. The first
+# version of this block was placed *before* the summary line and used a path variable that was still
+# null at that point; Split-Path threw under $ErrorActionPreference='Stop', and difftest printed no
+# summary at all. The result did not say "I do not know what I measured" - the result ceased to exist,
+# and a run that had actually completed became indistinguishable from one that crashed.
+#
+# So: printed after the summary, computed by a library that returns 'unknown' instead of throwing, and
+# with the summary already on the wire before any of it runs.
+#
+# Why the line exists at all: a verdict is only valid for the artifact it ran on. The commit is
+# captured at configure time and `cmake --build` never refreshes it (measured, T34), so a binary can
+# be many commits behind HEAD while BUILDINFO and --version agree with each other perfectly. Both
+# deriving from the same CMake variable, they are equal whether or not both are stale - which is why
+# the comparison is against HEAD here, and not against each other.
+try {
+    $identityLib = Join-Path $script:RepoRoot 'tools/lib/miko-identity.ps1'
+    if (Test-Path -LiteralPath $identityLib) {
+        . $identityLib
+        $headOverride = $env:MIKO_DIFFTEST_HEAD_OVERRIDE
+        # Test seam: lets tools/difftest-identity-test.ps1 point the identity computation at a path
+        # that cannot be read, so the try/catch below is exercised. Without a seam, the failure path
+        # is unreachable on any working machine, and "the diagnostic cannot take the result down with
+        # it" would be a claim read off the source instead of a measured property.
+        $idExe = if ($env:MIKO_DIFFTEST_IDENTITY_EXE) { $env:MIKO_DIFFTEST_IDENTITY_EXE } else { $cpp }
+        $idLine = Get-MikoIdentityLine -CppExe $idExe -RepoRoot $script:RepoRoot `
+            -BuildInfoPath (Join-Path $script:RepoRoot 'build-vs-llvm/BUILDINFO') `
+            -SelfExe $self -IrValidator $script:clang -HeadOverride $headOverride
+        # The count is only meaningful when the binary's own commit is known. Reporting "behind HEAD by 2"
+# beside "commit: unknown" would be two answers to one question, and the confident-looking one would
+# win. This was caught by the injected-failure case, which is why that case is the main assertion.
+$behindCommit = Get-MikoCommitFromVersion -Exe $idExe
+$behind = if ($behindCommit -eq 'unknown') { $null } else { Get-MikoBehindCount -RepoRoot $script:RepoRoot -Commit $behindCommit }
+        if ($null -ne $behind -and $behind -gt 0) {
+            $idLine = $idLine + (" [behind HEAD by {0} commit(s)]" -f $behind)
+        }
+        Write-Host ("difftest: identity: {0}" -f $idLine) -ForegroundColor DarkGray
+    } else {
+        Write-Host "difftest: identity: unknown (no tools/lib/miko-identity.ps1)" -ForegroundColor DarkGray
+    }
+} catch {
+    # A diagnostic that fails must say so and leave the result alone.
+    Write-Host ("difftest: identity: unknown ({0})" -f $_.Exception.Message) -ForegroundColor DarkGray
+}
 if ($knownCount -gt 0) {
     Write-Host 'difftest: "known" cells are logged defects (tools/known-defects.psd1), not passes: they do not make this run green, and a ledgered case that starts passing fails the run.' -ForegroundColor Yellow
 }

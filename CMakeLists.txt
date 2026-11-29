@@ -1987,6 +1987,18 @@ set_tests_properties(miko_lane_labels_do_not_swallow_each_other PROPERTIES
 # A gate must not dirty the tree by re-recording what it already recorded. The ledger writer already
 # skips when the evidence is unchanged; this keeps that property from decaying silently, because the
 # failure mode is invisible - the tree is dirty, and the reason looks like a code change.
+# The identity line tells a reader which binary a difftest verdict came from. It is only useful if it
+# survives its own failure: the first version took the whole run down with it, and a run that printed
+# no summary is indistinguishable from one that crashed. The injected-failure case is the main
+# assertion for that reason - on a working machine the failure path has no natural trigger.
+add_test(NAME miko_difftest_identity_line
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/difftest-identity-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_difftest_identity_line PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    LABELS "harness-selftest"
+)
 add_test(NAME miko_ledger_write_is_idempotent
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ledger-idempotence-test.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
