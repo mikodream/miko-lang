@@ -433,6 +433,38 @@ $env:PATH = "C:\path\to\miko;" + $env:PATH     # 对，根目录
 
 `tools/package-check.ps1` 会断言这条布局：二进制不在根上、或者出现在 `bin/` 里，都会报红。
 
+### `miko.toolchain` 由 CMake 生成，不进 git
+
+上面那份清单里的 `miko.toolchain` **不在仓库里**，也没有手写的副本：它在 `cmake` 配置阶段被写出来（`file(WRITE ...)`），`.gitignore` 里一直写着 `dist/` 持有"生成的 toolchain 指针"。
+
+**两处生成的写法故意不同**，因为两个消费者站在不同的位置：
+
+| 位置 | 内容 | 为什么 |
+|---|---|---|
+| 安装树（与二进制并列） | `miko-link.bat` | 脚本就在二进制旁边 |
+| checkout（仓库根运行命令） | `dist/miko-link.bat` | 脚本在 `dist/` 下 |
+
+编译器执行的是它读到的那个名字，且**按当前工作目录解析**。所以两份内容不可互换 —— 用同一份去"顺手统一"，会把另一处留成坏的。
+
+**为什么这很重要**：文件缺失时编译器找不到链接步骤，`--doctor` 报
+
+```
+link:     miko.toolchain not found beside this binary
+```
+
+随后链接以 `NO_LINKER` 失败。也就是说，缺了它的树不是"少跑一项检查"，而是**一个程序都编不出来**。这套生成步骤此前根本不存在，于是干净 clone 能配置、能构建、然后链不了任何东西 —— 而它在开发机上一直工作，只因为工作区里躺着一份手抄的、未跟踪的副本。诊断"新 clone 链不了东西"时，先看 `miko.toolchain`。
+
+### 包装检查与自测
+
+两条 ctest 标签，CI 两侧都跑：
+
+| 标签 | 内容 |
+|---|---|
+| `packaging` | `miko_package_install`（装到临时前缀再校验）、`miko_package_check_goes_red`（把前缀破坏三处，每处都必须报红） |
+| `harness-selftest` | 链接器名解析、bootstrap 分类、注册计数、`ENV_UNREADY` 不许变成 skip |
+
+两个标签都**不带 `SKIP_RETURN_CODE`**。harness 的 `78`（环境未就绪）经 `tools/ctest-run.ps1` 变成**退出 1**，同时保留 `ENV_UNREADY:` 与 `next:` 两行 —— ctest 默认红，而读者仍能分辨"环境不全"与"语言有错"。
+
 目前 `miko.exe` 已支持：
 
 - 读取 `.miko` 源码文件

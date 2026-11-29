@@ -21,6 +21,25 @@ This matters twice over. The compiler resolves `runtime/miko_runtime.c` and
 install would be inert. And it means **putting `<prefix>/bin` on `PATH` does not find
 miko** — put `<prefix>` itself on `PATH`.
 
+One of those files is generated rather than shipped in the repository, which is worth knowing
+before you go looking for it in git. `miko.toolchain` is written by CMake at configure time
+and is not tracked; it holds one line naming the link script the compiler should drive. **In a
+package that line is the bare file name** (`miko-link.bat`), because the script sits beside
+the binary. **In a checkout it is `dist/miko-link.bat`**, because the scripts live in `dist/`
+and commands are run from the repository root. The compiler runs the name it reads relative to
+the working directory, so the two contents are not interchangeable.
+
+Why it matters: without this file the compiler cannot find the link step at all. `--doctor`
+prints
+
+```
+link:     miko.toolchain not found beside this binary
+```
+
+and linking then fails with `NO_LINKER`. A tree missing this file is not one that merely skips
+a check — it cannot build a program. If a fresh checkout cannot link anything, look for
+`miko.toolchain` before looking anywhere else.
+
 There is no uninstaller. That is a limitation of the packaging tool rather than a
 decision, and it is written here instead of being worked around badly.
 
