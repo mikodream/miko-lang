@@ -9,6 +9,7 @@
 #endif
 
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -58,6 +59,8 @@ Examples:
 struct Options {
     bool showHelp = false;
     bool showVersion = false;
+    bool showDoctor = false;
+    std::string doctorParseLinkerFile;
     bool debugTokens = false;
     bool debugAst = false;
     bool debugTypes = false;
@@ -118,6 +121,17 @@ Options parseArgs(const std::vector<std::string>& args) {
             options.showHelp = true;
         } else if (arg == "--version") {
             options.showVersion = true;
+        } else if (arg == "--doctor") {
+            // Both spellings work: `miko doctor` reads like a command and `--doctor` like
+            // a flag. The bare word is caught with the positional arguments below.
+            options.showDoctor = true;
+        } else if (arg == "--doctor-parse-linker") {
+            // Hidden seam for the test: classify the linker name in a captured
+            // `clang -###` dump instead of running clang.
+            options.showDoctor = true;
+            if (i + 1 < args.size()) {
+                options.doctorParseLinkerFile = args[++i];
+            }
         } else if (arg == "--debug-tokens") {
             options.debugTokens = true;
         } else if (arg == "--debug-ast") {
@@ -162,7 +176,15 @@ Options parseArgs(const std::vector<std::string>& args) {
         } else if (!arg.empty() && arg[0] == '-') {
             throw std::runtime_error("unknown option: " + arg);
         } else if (options.inputFile.empty()) {
-            options.inputFile = arg;
+            // `miko doctor` - a bare word that is a command, not a file. Checked here so
+            // that both spellings work and a file literally named "doctor" is the only
+            // thing that would be ambiguous, which is a trade worth making for a command
+            // people will type.
+            if (arg == "doctor") {
+                options.showDoctor = true;
+            } else {
+                options.inputFile = arg;
+            }
         } else {
             throw std::runtime_error("unexpected argument: " + arg);
         }
@@ -404,6 +426,52 @@ std::string defaultAliasForImport(const miko::ImportDecl& import, const std::str
     return path.filename().string();
 }
 
+// Is this directory the standard library root, or just a directory called stdlib?
+//
+// A directory name is not an identity. Searching upward for anything named `stdlib` finds
+// a project's own src/stdlib, vendor/stdlib, or a tests/stdlib fixture - and then every
+// `import core.string` in that project resolves against the wrong tree with no diagnostic
+// at all. This repository is not immune: tests/stdlib exists and shadows the real one for
+// cases under tests/diff, which is why the search used to walk past the real root in
+// exactly the place the test corpus lives.
+//
+// Every sentinel must be present, as a regular file. Two details here were settled by
+// measurement, not by preference:
+//
+//   * "any one of them" does not work. The first version of this accepted any single
+//     sentinel, and the decoy it was written to stop still won: a project with
+//     src/stdlib/core/string.miko satisfies a core/string.miko sentinel by definition,
+//     which is exactly the shape of the defect. A sentinel that the decoy naturally
+//     provides cannot tell the decoy apart. Requiring the whole set means a directory is
+//     accepted only if it looks like a *complete* core/, not a fragment of one.
+//
+//   * is_regular_file, not exists. A directory named collections.miko satisfies exists()
+//     and then every import that reaches it fails on a path that cannot be opened - the
+//     check would be decoration.
+//
+// The cost of requiring the set is brittleness, paid down deliberately: dropping one of
+// these files from the real stdlib now breaks every import at once. That is loud and
+// immediate - it fails the build and the whole test corpus, naming the missing file - as
+// opposed to the silent wrong-answer this function exists to prevent. Adding a required
+// sentinel is a deliberate act for the same reason.
+//
+// Limit, stated because the guard should be read for what it is: a project that ships a
+// complete replica of core/ passes this check. No filename test can separate that from the
+// real thing; telling them apart needs an identity marker inside the stdlib itself.
+bool looksLikeStdlibRoot(const std::filesystem::path& candidate) {
+    static const char* const sentinels[] = {
+        "core/collections.miko",
+        "core/string.miko",
+    };
+    for (const char* sentinel : sentinels) {
+        std::error_code ignored;
+        if (!std::filesystem::is_regular_file(candidate / sentinel, ignored)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::filesystem::path findStdlibRoot(const std::filesystem::path& start) {
     std::filesystem::path cursor = start;
     if (!std::filesystem::is_directory(cursor)) {
@@ -412,8 +480,9 @@ std::filesystem::path findStdlibRoot(const std::filesystem::path& start) {
 
     while (!cursor.empty()) {
         std::error_code ignored;
-        if (std::filesystem::is_directory(cursor / "stdlib", ignored)) {
-            return cursor / "stdlib";
+        const std::filesystem::path candidate = cursor / "stdlib";
+        if (std::filesystem::is_directory(candidate, ignored) && looksLikeStdlibRoot(candidate)) {
+            return candidate;
         }
 
         const std::filesystem::path parent = cursor.parent_path();
@@ -423,7 +492,13 @@ std::filesystem::path findStdlibRoot(const std::filesystem::path& start) {
         cursor = parent;
     }
 
-    return std::filesystem::current_path() / "stdlib";
+    // No fallback to current_path() / "stdlib". That guess returns a path that usually
+    // does not exist, so the failure surfaced much later as "cannot open <some deep file>"
+    // and named a symptom three steps away from the cause. Whoever hit it had to reason
+    // backwards from an unrelated path to learn that no stdlib had been found.
+    throw std::runtime_error(
+        "stdlib not found: miko needs a directory containing core/collections.miko and "
+        "core/string.miko (searched upward from " + start.string() + ")");
 }
 
 std::string resolveImportPath(const miko::ImportDecl& import, const std::filesystem::path& importerPath) {
@@ -1043,10 +1118,311 @@ std::string defaultOutputPath(const std::string& inputFile, const Options& optio
     return p.string();
 }
 
+// ---------------------------------------------------------------- miko --doctor
+//
+// Answers "what will this binary actually do on this machine", so a user can tell a
+// misconfigured toolchain from a language problem without reading the build system.
+//
+// Exit codes follow the same contract as the rest of the project: 0 means the report was
+// produced, 78 means a prerequisite is missing (EX_CONFIG), and 1 is never returned -
+// this answers a question about the machine, not a verdict about a program.
+
+namespace {
+
+// Classify a linker from `clang -###` output.
+//
+// Kept as a free function over a string, with no process spawning, so it can be driven by
+// synthetic input in a test. That matters: the real thing is a child process whose output
+// this machine may produce differently, and a classifier only ever exercised against
+// live output is untested on the inputs that break it.
+//
+// The output needs care before matching. clang prints the path with backslashes doubled
+// (`"C:\\Program Files\\LLVM\\bin\\lld-link"`), and the executable arrives without its
+// extension. Matching naively finds neither, which is how the first version of this
+// reported "unknown" on a machine whose linker was lld-link.
+std::string classifyLinker(std::string text) {
+    // Undo the doubled backslashes so a path can be matched as written.
+    std::string flat;
+    flat.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        flat.push_back(text[i]);
+        if (text[i] == '\\' && i + 1 < text.size() && text[i + 1] == '\\') {
+            ++i;  // skip the duplicate, keep one
+        }
+    }
+    // Order matters: lld-link contains "link", so the specific names are tested first.
+    // Every name below is matched as a whole word against a path separator or quote,
+    // because "link.exe" as a bare substring also matches "lld-link.exe".
+    struct Candidate {
+        const char* name;
+        const char* label;
+    };
+    static const Candidate candidates[] = {
+        {"lld-link", "lld-link"},
+        {"ld64.lld", "ld64.lld"},
+        {"ld.lld", "ld.lld"},
+        {"wasm-ld", "wasm-ld"},
+        {"link.exe", "link.exe (MSVC)"},
+    };
+    for (const auto& candidate : candidates) {
+        std::size_t at = flat.find(candidate.name);
+        while (at != std::string::npos) {
+            // Accept only when the character before is a path separator or a quote, so a
+            // name inside a longer file name does not count.
+            bool boundary = true;
+            if (at > 0) {
+                const char before = flat[at - 1];
+                boundary = (before == '\\' || before == '/' || before == '"' || before == ' ');
+            }
+            if (boundary) {
+                return candidate.label;
+            }
+            at = flat.find(candidate.name, at + 1);
+        }
+    }
+    return "unknown";
+}
+
+// Run a command and capture its combined stdout and stderr. Small on purpose: the project
+// spawns processes in two other places and neither captures output, so this exists rather
+// than being borrowed.
+std::string runCaptured(const std::string& command, int& exitCode) {
+    std::string output;
+    exitCode = -1;
+#ifdef _WIN32
+    FILE* pipe = _popen(command.c_str(), "r");
+#else
+    FILE* pipe = popen(command.c_str(), "r");
+#endif
+    if (pipe == nullptr) {
+        return output;
+    }
+    char buffer[512];
+    while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        output += buffer;
+    }
+#ifdef _WIN32
+    exitCode = _pclose(pipe);
+#else
+    int status = pclose(pipe);
+    exitCode = (status == -1) ? -1 : (status / 256);
+#endif
+    return output;
+}
+
+// What the runtime says about its own collector.
+//
+// Deliberately read from the shipped runtime header rather than compiled in. The compiler
+// and the runtime are separate artefacts: a constant in the compiler would keep claiming
+// whatever was true when it was built, and the first thing that changes here is the
+// runtime. When the header does not answer, the report says so instead of guessing.
+std::string describeGc(std::string& detail) {
+    namespace fs = std::filesystem;
+    const char* candidates[] = {
+        "runtime/miko_runtime.h",
+        "../runtime/miko_runtime.h",
+    };
+    fs::path found;
+    for (const char* candidate : candidates) {
+        if (fs::exists(candidate)) {
+            found = candidate;
+            break;
+        }
+    }
+    if (found.empty()) {
+        detail = "runtime/miko_runtime.h was not found beside this binary";
+        return "unknown";
+    }
+    std::ifstream header(found);
+    if (!header) {
+        detail = "runtime/miko_runtime.h could not be read";
+        return "unknown";
+    }
+    // Look for an explicit capability declaration. None exists yet, which is why the
+    // answer below is derived from what the file contains rather than assumed.
+    std::string line;
+    while (std::getline(header, line)) {
+        if (line.find("MIKO_GC_HAS_OBJECT_GRAPH") != std::string::npos) {
+            detail = "declared by " + found.string();
+            if (line.find("1") != std::string::npos) {
+                return "object graph present";
+            }
+            return "no object graph (stack-only marking)";
+        }
+    }
+    // No declaration. The honest answer names the file consulted and what its absence
+    // means, and points at the work that will change it, rather than asserting a fact
+    // about the implementation from a binary that cannot see it.
+    detail = found.string() + " does not declare MIKO_GC_HAS_OBJECT_GRAPH";
+    return "not declared by the runtime (current implementation marks only thread stacks)";
+}
+
+}  // namespace
+
+int runDoctor(const Options& options) {
+    // A seam for the classifier, so it can be driven by text instead of by whatever
+    // linker this machine happens to have. Needed in practice, not only in theory: the
+    // first version of this reported "unknown" on a machine whose linker was lld-link,
+    // and being able to feed it the exact captured output is what located the fault.
+    if (!options.doctorParseLinkerFile.empty()) {
+        std::ifstream input(options.doctorParseLinkerFile);
+        if (!input) {
+            std::cout << "doctor: cannot read " << options.doctorParseLinkerFile << '\n';
+            return 78;
+        }
+        std::stringstream buffer;
+        buffer << input.rdbuf();
+        std::cout << classifyLinker(buffer.str()) << '\n';
+        return 0;
+    }
+
+    std::cout << "miko doctor\n";
+    std::cout << "  version:  " << MIKO_VERSION << '\n';
+    std::cout << "  target:   " << MIKO_BUILD_TARGET << "  (built for)\n";
+    std::cout << "  llvm:     " << MIKO_BUILD_LLVM << "  (linked against)\n";
+    std::cout << "  cxx:      " << MIKO_BUILD_CXX << '\n';
+    std::cout << "  commit:   " << MIKO_BUILD_COMMIT << '\n';
+
+    // The link step's compiler. Ask the link script instead of re-implementing its search
+    // order: two copies of "MIKO_CC, then PATH, then these directories" would drift, and
+    // the one that drifted would be the one the user is asking about.
+    std::string toolchain = "miko.toolchain";
+    std::string linkScript;
+    {
+        namespace fs = std::filesystem;
+        std::ifstream descriptor(toolchain);
+        if (!descriptor) {
+            descriptor.open("../miko.toolchain");
+        }
+        if (descriptor) {
+            std::getline(descriptor, linkScript);
+            while (!linkScript.empty() &&
+                   (linkScript.back() == '\r' || linkScript.back() == '\n' || linkScript.back() == ' ')) {
+                linkScript.pop_back();
+            }
+        }
+    }
+
+    std::string clangPath;
+    int status = 0;
+    if (linkScript.empty()) {
+        std::cout << "  link:     miko.toolchain not found beside this binary\n";
+    } else {
+        std::string quoted = "\"" + linkScript + "\" --print-cc";
+#ifdef _WIN32
+        // A .bat needs cmd to run it, and the redirection of stderr is what makes a
+        // missing script visible instead of silent.
+        quoted = "cmd /c " + quoted + " 2>&1";
+#endif
+        std::string printed = runCaptured(quoted, status);
+        while (!printed.empty() && (printed.back() == '\n' || printed.back() == '\r')) {
+            printed.pop_back();
+        }
+        if (status == 0 && !printed.empty()) {
+            clangPath = printed;
+        }
+        std::cout << "  link:     " << linkScript << " -> "
+                  << (clangPath.empty() ? std::string("no compiler found") : clangPath) << '\n';
+    }
+
+    if (!clangPath.empty()) {
+        int versionStatus = 0;
+        std::string versionText = runCaptured("\"" + clangPath + "\" --version 2>&1", versionStatus);
+        std::size_t newline = versionText.find('\n');
+        std::string firstLine = versionText.substr(0, newline == std::string::npos ? versionText.size() : newline);
+        if (!firstLine.empty() && firstLine.back() == '\r') {
+            firstLine.pop_back();
+        }
+        std::cout << "  clang:    " << firstLine << '\n';
+
+        // Which linker will clang drive. Asked, not guessed: miko-link.bat does not pick
+        // one, so the answer belongs to whatever clang this machine resolved.
+        //
+        // clang -### writes its command lines to stderr, and _popen with mode "r" captures
+        // stdout. Appending 2>&1 was not enough - measured: the classifier returned
+        // "unknown" on a machine whose linker is lld-link, while the same text fed to it
+        // directly classified correctly. So the output goes to a file and is read back,
+        // which does not depend on shell redirection surviving a quoted command line.
+        namespace fs = std::filesystem;
+        const fs::path probe = fs::temp_directory_path() / "miko-doctor-probe.c";
+        const fs::path probeOut = fs::temp_directory_path() / "miko-doctor-probe.out";
+        const fs::path probeLog = fs::temp_directory_path() / "miko-doctor-probe.log";
+        {
+            std::ofstream source(probe);
+            source << "int main(void) { return 0; }\n";
+        }
+        int dryStatus = 0;
+        runCaptured("\"" + clangPath + "\" -### \"" + probe.string() + "\" -o \"" +
+                        probeOut.string() + "\" > \"" + probeLog.string() + "\" 2>&1",
+                    dryStatus);
+        std::string dryRun;
+        {
+            std::ifstream log(probeLog);
+            if (log) {
+                std::stringstream buffer;
+                buffer << log.rdbuf();
+                dryRun = buffer.str();
+            }
+        }
+        std::error_code removeError;
+        fs::remove(probe, removeError);
+        fs::remove(probeLog, removeError);
+        const std::string linker = classifyLinker(dryRun);
+        std::cout << "  linker:   " << linker;
+        if (linker == "unknown") {
+            std::cout << "  (clang -### named no linker this build recognises)";
+        }
+        std::cout << '\n';
+    }
+
+    // Available backends. The interpreter always exists; the two LLVM backends depend on
+    // what was built.
+#if MIKO_ENABLE_LLVM
+    std::cout << "  backends: interp, cpp-llvm";
+#else
+    std::cout << "  backends: interp  (built without LLVM: no cpp-llvm or self-llvm)";
+#endif
+    {
+        namespace fs = std::filesystem;
+        const bool haveSources = fs::exists("compiler") || fs::exists("../compiler");
+        const bool haveSelf = fs::exists("dist/miko") || fs::exists("dist/miko.exe") ||
+                              fs::exists("../dist/miko") || fs::exists("../dist/miko.exe");
+#if MIKO_ENABLE_LLVM
+        if (haveSources) {
+            std::cout << ", self-llvm (sources present)";
+        } else if (haveSelf) {
+            std::cout << ", self-llvm (dist/miko present)";
+        } else {
+            std::cout << "\n            no self-llvm: neither compiler/ sources nor dist/miko found";
+        }
+#endif
+    }
+    std::cout << '\n';
+
+    std::string gcDetail;
+    const std::string gc = describeGc(gcDetail);
+    std::cout << "  gc:       " << gc << '\n';
+    std::cout << "            from " << gcDetail << '\n';
+
+    // 78 when the thing the user would hit first is missing, 0 otherwise. Never 1: this
+    // reports, it does not judge.
+    if (clangPath.empty()) {
+        std::cout << "\nEX_CONFIG: no C compiler for the link step was found.\n";
+        std::cout << "  set MIKO_CC to a clang, or put one on PATH.\n";
+        return 78;
+    }
+    std::cout << "\nready: a C compiler for the link step is available.\n";
+    return 0;
+}
+
 int run(const Options& options) {
     if (options.showHelp) {
         std::cout << kUsage;
         return 0;
+    }
+
+    if (options.showDoctor) {
+        return runDoctor(options);
     }
 
     if (options.showVersion) {
