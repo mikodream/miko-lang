@@ -149,7 +149,31 @@ Program
 
 ### 还没做的
 
-`vec<T>` 的 6 个内建虽然记在 #2 名下，但它依赖类型系统的泛型支持（#12）。当前状态是：解释器与 C++ 后端**完整支持**（`vec_new`/`push`/`pop`/`set`/`clear`/`reserve` + `len(v)` + `v[i]`，7 项输出一致），自举端**明确拒绝**并给出诊断——不是静默误编译：
+`vec<T>` 的 6 个内建虽然记在 #2 名下，但它依赖类型系统的泛型支持（#12）。当前状态**按元素类型分岔**，一句"支持/不支持"说不清 —— 而用户会撞上的正是这个分岔：
+
+| 元素类型 | interp | cpp-llvm | self-llvm |
+|---|---|---|---|
+| 无指针元素（`i64`/`f64`/`bool`/`char`） | ✓ | ✓ | ✗ |
+| `string` | ✓ | ✓ | ✗ |
+| `struct`（含 `string` 字段） | ✓ | **拒绝** | ✗ |
+| `[string; N]` | ✓ | **拒绝** | ✗ |
+| `vec<T>`（嵌套） | ✓ | **拒绝** | ✗ |
+
+`vec_new`/`push`/`pop`/`set`/`clear`/`reserve` + `len(v)` + `v[i]` 这七个操作本身在 `interp` 与 `cpp-llvm` 上输出一致（7 项一致），差别只在**元素类型**：C++ 后端只接受无指针元素与 `string` 元素。
+
+（表里 `interp` 一列的后三行按机制应当成立——解释器用 `std::string` + RAII，没有回收器，也就没有"元素被提前释放"这件事——但 `[string; N]` 与嵌套 `vec` 目前**没有用例覆盖**，`docs/STDLIB_API.md` 里已标"暂无执行支撑"。）
+
+**为什么后三类被拒绝而不是"先接受着"**：vec 的元素要成为 GC 根，每个**含托管指针**的元素类型都需要一个按布局走的 `scan` 回调来标记指针。T16 只把 `string` 与无指针元素这两类接上了；`struct` 的字段布局由代码生成决定、嵌套 vec 的头本身是堆上分配的（`[string; N]` 则是"一个元素位置上有 N 个指针"），三者都需要 per-type 回调，尚未接。**接受它们不会报错，只会静默返回错误数据** —— 实测读数与复现方法见 `docs/T16_PLAN.md` §9。C++ 后端拒绝时的诊断原文：
+
+```
+error: vec<Item> is not GC-safe yet: an element that holds managed pointers needs a
+per-type scan callback, and only string elements and pointer-free elements are wired up
+so far. Use a pointer-free element type, or keep the values outside the vec.
+```
+
+（`vec<...>` 里的类型名随实际元素类型变化，上面以 `Item` 为例。）
+
+自举端则**整体拒绝 `vec<T>`**（不论元素类型）并给出诊断——不是静默误编译：
 
 ```
 codegen_ll: vec<T> is not supported by the LLVM IR backend (no runtime support yet)
