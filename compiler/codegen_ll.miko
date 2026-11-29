@@ -2589,12 +2589,13 @@ fn parse_struct_literal(state: GenState, toks: string, pos: i64, name: string): 
     let s: GenState = st_alloc(slot.state, slot.name + " = alloca %struct." + name);
     let cursor = tok_next(toks, pos);
     let guard: i64 = 0;
-    while guard < 100000 {
+    let done: bool = false;
+    while guard < 100000 && !done {
         guard = guard + 1;
         let tok = tok_peek(toks, cursor);
         if tok == "" || tok == "}" {
             cursor = tok_next(toks, cursor);
-            guard = 100000;
+            done = true;
         } else {
             let field = tok;
             let after_field = tok_next(toks, cursor);
@@ -2616,10 +2617,20 @@ fn parse_struct_literal(state: GenState, toks: string, pos: i64, name: string): 
             s = st_emit(s, "store " + fty + " " + coerced.value + ", ptr " + gep.name);
             let next_cursor = tok_next(toks, value_end);
             let sep = tok_peek(toks, value_end);
-            if sep == "," || sep == "}" {
+            // The closing '}' ends the literal. Advancing past it without stopping let the loop read
+            // the token AFTER the literal as if it were another field name: in an array of structs
+            // that token is the ',' between elements, so struct_field_index returned -1 and the
+            // backend emitted `getelementptr %struct.Wide, ptr %t0, i32 0, i32 ` with no index at
+            // all. The IR was rejected by clang, one element later than the cause.
+            if sep == "," {
                 cursor = tok_next(toks, value_end);
             } else {
-                cursor = next_cursor;
+                if sep == "}" {
+                    cursor = tok_next(toks, value_end);
+                    done = true;
+                } else {
+                    cursor = next_cursor;
+                }
             }
         }
     }

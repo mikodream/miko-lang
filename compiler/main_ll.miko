@@ -469,17 +469,73 @@ fn all_digits(text: string): bool {
     return true;
 }
 
+// Index of the bracket that closes the one at `open`, or len(text) when it does not close. Tracks
+// nesting, so `[[i64; 2]; 2]` pairs the outer '[' with the final ']' rather than with the first ']'
+// it meets. Reaching for the first ']' instead is the mistake this compiler has now made in four
+// different places: a linear scan is not a structural parse, and every one of those places had a
+// nesting case that the scan silently answered wrong.
+fn paired_close_in(text: string, open: i64): i64 {
+    let n = len(text);
+    let open_ch = char_at(text, open);
+    let close_ch = ']';
+    if open_ch == '[' {
+        close_ch = ']';
+    } else {
+        if open_ch == '{' {
+            close_ch = '}';
+        } else {
+            if open_ch == '(' {
+                close_ch = ')';
+            }
+        }
+    }
+    let depth: i64 = 0;
+    let i = open;
+    while i < n {
+        let ch = char_at(text, i);
+        if ch == open_ch {
+            depth = depth + 1;
+        } else {
+            if ch == close_ch {
+                depth = depth - 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
 // Number of comma separated items inside the brackets of a list literal body.
+//
+// Separators are counted only at nesting depth zero. An element that is itself a struct literal or
+// an array literal carries commas of its own, and counting those turned
+// `[Wide { a: 0, b: 0 }, Wide { a: 0, b: 0 }, Wide { a: 0, b: 0 }]` into six items instead of three,
+// which the length check then reported as "array of length 3 initialised with 6 element(s)" - a
+// rejection whose wording pointed at the array, and whose cause was the element's interior.
+//
+// This implements the contract the comment above already stated: items, not commas. It has exactly
+// one caller, check_array_lengths, so nothing else depended on the shallower reading.
 fn count_list_items(inner: string): i64 {
     let text = trim_line(inner);
     if len(text) == 0 {
         return 0;
     }
     let items: i64 = 1;
+    let depth: i64 = 0;
     let i: i64 = 0;
     let n = len(text);
     while i < n {
-        if char_at(text, i) == ',' {
+        let ch = char_at(text, i);
+        if ch == '{' || ch == '[' || ch == '(' {
+            depth = depth + 1;
+        }
+        if ch == '}' || ch == ']' || ch == ')' {
+            depth = depth - 1;
+        }
+        if ch == ',' && depth == 0 {
             items = items + 1;
         }
         i = i + 1;
@@ -489,29 +545,54 @@ fn count_list_items(inner: string): i64 {
 
 // `let nums: [i32; 4] = [1, 2, 3]` declares four slots and supplies three. The
 // fourth stayed uninitialised and the program printed whatever was there.
+//
+// Both brackets here are matched, not searched for. `find_char_in(line, semi + 1, ']')` returns the
+// first ']' after the ';', which for a nested declaration `[[i64; 2]; 2]` is the INNER one, so the
+// count came out as `2]` trimmed to something that was not the outer length, and for a literal list
+// the first ']' closed the first element rather than the list. Taking the first separator is how a
+// linear scan stands in for a structural parse; with nesting present it answers a different question
+// than the one asked.
 fn check_array_lengths(tree: string): string {
     let i: i64 = 0;
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
         if imp_starts(line, "Type [") {
-            let semi = find_char_in(line, 0, ';');
-            if semi < len(line) {
-                let close = find_char_in(line, semi + 1, ']');
-                if close < len(line) {
-                    let count_text = trim_line(substring(line, semi + 1, close - semi - 1));
-                    if all_digits(count_text) {
-                        let next = imp_line_at(tree, imp_next_line(tree, i));
-                        if imp_starts(next, "Expr [") {
-                            let lit_open = find_char_in(next, 0, '[');
-                            let lit_close = find_char_in(next, lit_open + 1, ']');
-                            let body = trim_line(substring(next, lit_open + 1, lit_close - lit_open - 1));
-                            let supplied = count_list_items(body);
-                            let declared = str_to_i64(count_text);
-                            if supplied != declared {
-                                return at_node("array of length " + count_text + " initialised with "
-                                    + digits_of(supplied) + " element(s)", tree, i);
-                            }
+            // The ';' that separates element type from count is the one at depth one - an inner
+            // array's ';' belongs to the element type, not to this declaration.
+            let open = find_char_in(line, 0, '[');
+            let close = paired_close_in(line, open);
+            let semi: i64 = -1;
+            if close < len(line) {
+                let depth: i64 = 0;
+                let j = open;
+                while j < close {
+                    let ch = char_at(line, j);
+                    if ch == '[' || ch == '{' || ch == '(' {
+                        depth = depth + 1;
+                    }
+                    if ch == ']' || ch == '}' || ch == ')' {
+                        depth = depth - 1;
+                    }
+                    if ch == ';' && depth == 1 {
+                        semi = j;
+                    }
+                    j = j + 1;
+                }
+            }
+            if semi > 0 {
+                let count_text = trim_line(substring(line, semi + 1, close - semi - 1));
+                if all_digits(count_text) {
+                    let next = imp_line_at(tree, imp_next_line(tree, i));
+                    if imp_starts(next, "Expr [") {
+                        let lit_open = find_char_in(next, 0, '[');
+                        let lit_close = paired_close_in(next, lit_open);
+                        let body = trim_line(substring(next, lit_open + 1, lit_close - lit_open - 1));
+                        let supplied = count_list_items(body);
+                        let declared = str_to_i64(count_text);
+                        if supplied != declared {
+                            return at_node("array of length " + count_text + " initialised with "
+                                + digits_of(supplied) + " element(s)", tree, i);
                         }
                     }
                 }
@@ -610,8 +691,58 @@ fn count_char_from(text: string, from: i64, target: char): i64 {
     return hits;
 }
 
+// Number of `target` characters between `from` and `to` that sit at exactly `want` nesting depth,
+// counting brackets of all three kinds. Depth 0 is the outermost level of the range.
+//
+// Counting at a depth rather than inside a matched range is what handles nesting. For
+// `Outer { inner: Inner { a: 1, b: 2 }, c: 3 }` the outer braces DO contain the inner ones, so a
+// range-bounded count finds four colons and would still report "supplies 4 of 2". Only two of those
+// four are at depth one, and those two are the outer struct's fields.
+//
+// Three callers now want this same idea - items in a list literal, fields in a struct literal, and
+// whatever nests next - and each of them was previously written as a flat scan of the whole line.
+// Expressing it once, with the depth as a parameter, is why this function takes `want` instead of
+// shipping three near-identical copies that are each one nesting level short.
+fn count_char_at_depth(text: string, from: i64, to: i64, target: char, want: i64): i64 {
+    let hits: i64 = 0;
+    let depth: i64 = 0;
+    let i = from;
+    let limit = to;
+    if limit > len(text) {
+        limit = len(text);
+    }
+    while i < limit {
+        let ch = char_at(text, i);
+        if ch == '{' || ch == '[' || ch == '(' {
+            depth = depth + 1;
+        }
+        if ch == ']' || ch == '}' || ch == ')' {
+            depth = depth - 1;
+        }
+        if ch == target && depth == want {
+            hits = hits + 1;
+        }
+        i = i + 1;
+    }
+    return hits;
+}
+
 // `Point { x: 10 }` where Point declares x and y. The missing field was left
 // holding whatever the alloca contained.
+//
+// Fields are counted at depth one inside the literal's braces, not everywhere on the line. The line
+// may hold more than one literal - an array of structs puts three of them on one line - and a struct
+// literal may hold another one inside it, as in `Outer { inner: Inner { a: 1 }, c: 3 }`. Counting
+// colons across the line therefore counted the neighbours and the children, and both were reported
+// as missing fields of the outer struct:
+//
+//   [Wide{a:0,b:0}, Wide{a:0,b:0}, Wide{a:0,b:0}]   reported 6 of 2
+//   Outer { inner: Inner { a: 1, b: 2 }, c: 3 }      reported 4 of 2
+//
+// Known limitation, stated rather than fixed here: only the first literal on a line is checked, so a
+// line holding three literals has its first one verified and the other two not. Widening that needs
+// the check to walk every brace on the line and to name the struct each belongs to, which is a
+// different change from making one count correct.
 fn check_struct_literals(tree: string): string {
     let counts = struct_field_counts(tree);
     let i: i64 = 0;
@@ -624,7 +755,8 @@ fn check_struct_literals(tree: string): string {
             if len(name) > 0 {
                 let declared = struct_count_lookup(counts, name);
                 if declared >= 0 {
-                    let supplied = count_char_from(line, brace, ':');
+                    let brace_end = paired_close_in(line, brace);
+                    let supplied = count_char_at_depth(line, brace, brace_end, ':', 1);
                     if supplied != declared {
                         return at_node("struct '" + name + "' literal supplies "
                             + digits_of(supplied) + " of " + digits_of(declared) + " field(s)", tree, i);
