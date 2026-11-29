@@ -61,11 +61,18 @@ target_include_directories(miko PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+# One definition, read by three consumers: the compile definition below, the BUILDINFO
+# file written next to the binary, and the release workflow, which greps it out of this
+# file to name a tarball. It was a literal inside a compile definition, so only the
+# preprocessor could see it.
+#
+# Kept in step by hand with the version the self-hosted compiler prints in
+# compiler/main_ll.miko. The two drifted once (0.1.0 here, 0.2.0 there), which made
+# "which compiler built this binary" unanswerable.
+set(MIKO_VERSION "0.2.0")
+
 target_compile_definitions(miko PRIVATE
-    # Kept in step with the version the self-hosted compiler prints in
-    # compiler/main_ll.miko. The two drifted once (0.1.0 here, 0.2.0 there), which
-    # made "which compiler built this binary" unanswerable.
-    MIKO_VERSION="0.2.0"
+    MIKO_VERSION="${MIKO_VERSION}"
 )
 
 target_compile_options(miko PRIVATE
@@ -254,6 +261,16 @@ if(MIKO_ENABLE_LLVM)
         endif()
     endif()
 
+    # What the binary should say about itself. The UNSUPPORTED marker is the reason
+    # this exists: an escape hatch that only warns in the build log is invisible once
+    # the binary is copied elsewhere, and an untested combination is exactly the binary
+    # whose provenance someone needs to know later.
+    if(MIKO_LLVM_UNSUPPORTED)
+        set(MIKO_LLVM_PROVENANCE "${LLVM_PACKAGE_VERSION} (UNSUPPORTED)")
+    else()
+        set(MIKO_LLVM_PROVENANCE "${LLVM_PACKAGE_VERSION}")
+    endif()
+
     target_include_directories(miko PRIVATE ${LLVM_INCLUDE_DIRS})
     target_compile_definitions(miko PRIVATE ${LLVM_DEFINITIONS} MIKO_ENABLE_LLVM=1)
 
@@ -404,7 +421,74 @@ libraries, because a probe that cannot fail reports ok exactly when it matters."
     message(STATUS "LLVM link probe: ok (a TU calling LLVMSupport links)")
 else()
     target_compile_definitions(miko PRIVATE MIKO_ENABLE_LLVM=0)
+    set(MIKO_LLVM_PROVENANCE "none")
 endif()
+
+# ---------------------------------------------------------------- build provenance
+#
+# One set of values, two consumers: BUILDINFO on disk and the same strings compiled into
+# --version. They are produced from the variables below rather than written twice, so a
+# bump lands in both or in neither. A test asserts it (tools/buildinfo.ps1), because the
+# two used to disagree: the C++ backend printed "miko 0.2.0 (LLVM enabled)" and the
+# self-hosted one printed a different sentence, and neither named the target, the LLVM
+# or the commit, so "which binary is this" could not be answered from the binary.
+#
+# The commit is best-effort: a source tarball has no .git, and a build that refuses to
+# configure outside a repository would be wrong for a release archive. Absent git, the
+# field says so instead of guessing.
+
+set(MIKO_BUILD_TARGET "${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_SYSTEM_NAME}")
+if(NOT MIKO_BUILD_TARGET MATCHES "-")
+    set(MIKO_BUILD_TARGET "unknown")
+endif()
+if(CMAKE_CXX_COMPILER_ID)
+    set(MIKO_BUILD_CXX "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+else()
+    set(MIKO_BUILD_CXX "unknown")
+endif()
+
+set(MIKO_BUILD_COMMIT "no-git")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _miko_commit
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE _miko_commit_rc)
+    if(_miko_commit_rc EQUAL 0 AND _miko_commit)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" status --porcelain
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _miko_dirty
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        set(MIKO_BUILD_COMMIT "${_miko_commit}")
+        if(_miko_dirty)
+            # A dirty tree means the binary is not reproducible from any commit, which
+            # is worth saying in the one place a user can read it.
+            set(MIKO_BUILD_COMMIT "${_miko_commit}-dirty")
+        endif()
+    endif()
+endif()
+
+target_compile_definitions(miko PRIVATE
+    MIKO_BUILD_TARGET="${MIKO_BUILD_TARGET}"
+    MIKO_BUILD_LLVM="${MIKO_LLVM_PROVENANCE}"
+    MIKO_BUILD_CXX="${MIKO_BUILD_CXX}"
+    MIKO_BUILD_COMMIT="${MIKO_BUILD_COMMIT}"
+)
+
+# BUILDINFO carries the same values as `key: value` lines, one per line, so it can be
+# read by eye and by awk. Build type is deliberately absent: this generator is
+# multi-config, so the configuration is chosen at build time and unknown at configure
+# time, and a field that is right for one configuration and wrong for the next is worse
+# than no field.
+set(MIKO_BUILDINFO
+    "version: ${MIKO_VERSION}\ntarget: ${MIKO_BUILD_TARGET}\nllvm: ${MIKO_LLVM_PROVENANCE}\ncxx-compiler: ${MIKO_BUILD_CXX}\ncommit: ${MIKO_BUILD_COMMIT}\n")
+file(WRITE "${CMAKE_BINARY_DIR}/BUILDINFO" "${MIKO_BUILDINFO}")
+message(STATUS "BUILDINFO: ${CMAKE_BINARY_DIR}/BUILDINFO (commit ${MIKO_BUILD_COMMIT})")
 
 enable_testing()
 
@@ -434,6 +518,16 @@ add_test(NAME miko_llvm_version_gate
 
 add_test(NAME miko_version
     COMMAND miko --version
+)
+
+# `miko --version` alone asserts only that the compiler can print something and exit 0.
+# It passed while printing nothing useful, and it would pass on an empty string. This
+# pair checks the content instead: the binary has to agree with the BUILDINFO written
+# beside it about version, target, LLVM, compiler and commit.
+add_test(NAME miko_buildinfo_agrees
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/buildinfo.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Binary $<TARGET_FILE:miko>
 )
 
 add_test(NAME miko_hello_tokens

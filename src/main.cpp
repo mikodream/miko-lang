@@ -1057,6 +1057,19 @@ int run(const Options& options) {
         std::cout << " (LLVM disabled)";
 #endif
         std::cout << '\n';
+        // Provenance, from the same values BUILDINFO is written from. A binary that
+        // cannot say which target it was built for, which LLVM it links and which
+        // commit it came from answers "is this the build I think it is" with silence,
+        // and that question comes up precisely when something behaves differently.
+        //
+        // MIKO_BUILD_LLVM carries "(UNSUPPORTED)" when the build was configured with
+        // MIKO_ALLOW_UNTESTED_LLVM. That marker belongs here rather than only in the
+        // configure log: the log does not travel with the binary, and an untested LLVM
+        // is exactly the case where someone later needs to know.
+        std::cout << "target: " << MIKO_BUILD_TARGET
+                  << "  llvm: " << MIKO_BUILD_LLVM
+                  << "  cxx: " << MIKO_BUILD_CXX
+                  << "  commit: " << MIKO_BUILD_COMMIT << '\n';
         return 0;
     }
 
