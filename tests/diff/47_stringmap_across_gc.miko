@@ -1,0 +1,91 @@
+// A StringMap must survive a collection with its keys and values intact.
+//
+// This is the case that matters most to users, because StringMap is what the standard library
+// actually provides - stdlib/core/collections.miko builds it as `StringMap { keys: vec_new(),
+// values: vec_new() }` and fills both with vec_push. So this program exercises the real API
+// (map_new / map_set / map_get) rather than a hand-written struct with a vec inside it. The
+// difference is not pedantic: a probe that builds its own struct can pass while the shipped
+// map type still corrupts, the same trap as a runtime test that does not do what a generated
+// main does.
+//
+// Before T16 this read back garbage on the cpp-llvm backend. The map's keys and values live in
+// two malloc'd vec buffers the collector never looks at, so every key and every value was free
+// to be reused while the map still pointed at it.
+//
+// Why this case lives in tests/diff, and why that is a statement about what it asserts: it
+// claims the cpp-llvm backend returns the right answer, so it has to be run by a harness that
+// links and runs the cpp-llvm output and compares stdout. tests/stdlib cannot make that claim -
+// its cpp-llvm column only means "compiled to IR with exit 0, the module was not linked or run"
+// - so this case in tests/stdlib read CppLLVM PASS purely because the corruption it exists to
+// catch is invisible there. A case belongs where its assertion can fail.
+//
+// It is also T18's acceptance evidence. src/main.cpp used to decide the stdlib root by checking
+// only that a directory was *named* stdlib, so walking up from tests/diff the search met
+// tests/stdlib and stopped, and every import from this directory failed to open. T18 replaced
+// that with a sentinel check (a regular file stdlib/core/collections.miko must exist). This file
+// importing core.collections and passing is proof the fix works, not merely that a symptom
+// stopped - before T18 this program could not be compiled from this directory at all.
+//
+// One line of output, fields joined by '|', because difftest compares stdout line for line and a
+// single line keeps the whole assertion in one frame of reference.
+//
+// Expected output is computed independently, not copied from the interpreter:
+//
+//   32    map_len after 32 inserts
+//   79    sum of len(map_get(m, to_string_i64(i))) for i in 0..31
+//   49    map_get(m, "7")   because 7 * 7
+//   217   map_get(m, "31")  because 31 * 7
+//
+// The 79 is where the real assertion lives. Values are to_string_i64(i*7), so their lengths are
+// two 1-digit (0, 7), thirteen 2-digit (14..98) and seventeen 3-digit (105..217):
+// 2*1 + 13*2 + 17*3 = 79. That single number fails three different ways:
+//
+//   - a corrupted value gives a wrong len, so the sum moves;
+//   - a corrupted key means map_find cannot match it, map_get returns "", and the sum drops;
+//   - a lost key also shows up in the 32.
+//
+// interp is the reference because it has no collector, so it cannot lose either string. It is
+// correct here not because it is a better engine but because it does not have this failure
+// mode - the same reasoning as 43_vec_string_across_gc. self-llvm is excluded because it
+// rejects vec<T> outright (P0-STD-003), and a StringMap needs two of them: a capability
+// boundary, not an omission.
+//
+// IntMap is deliberately not a second case. Its keys are vec<string> and so are exposed to the
+// same bug, but its values are vec<i64> - plain scalars with no pointer in them - so the value
+// half cannot corrupt, and the key half is the same mechanism StringMap.keys already covers.
+// A second case would walk the same code path and add no failure mode.
+import core.collections as c;
+
+fn main() {
+    let m = c.map_new();
+    let i: i64 = 0;
+    while i < 32 {
+        c.map_set(m, to_string_i64(i), to_string_i64(i * 7));
+        i = i + 1;
+    }
+
+    // Cross the collection threshold while the map holds 64 live strings. 150k small
+    // allocations is comfortably past the 8 MB floor.
+    let sink: i64 = 0;
+    let k: i64 = 0;
+    while k < 150000 {
+        sink = sink + len(to_string_i64(k));
+        k = k + 1;
+    }
+
+    // Look every key up by content. A key that was freed and reused no longer matches the
+    // freshly built lookup string, so map_get returns "" and contributes zero.
+    let total: i64 = 0;
+    i = 0;
+    while i < 32 {
+        total = total + len(c.map_get(m, to_string_i64(i)));
+        i = i + 1;
+    }
+
+    print(
+        to_string_i64(c.map_len(m)) + "|"
+            + to_string_i64(total) + "|"
+            + c.map_get(m, "7") + "|"
+            + c.map_get(m, "31")
+    );
+}

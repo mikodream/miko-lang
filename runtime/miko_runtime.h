@@ -33,6 +33,36 @@ void miko_gc_collect_now(void);
 long long miko_gc_run_count(void);
 long long miko_gc_freed_count(void);
 
+/* Environment knobs. Each one changes collector behaviour, so each one is announced on
+ * stderr at startup when set: "this run does not reflect normal collector behaviour". A
+ * silent knob and a broken collector look identical from the outside, and the usual cause of
+ * a mysterious "memory keeps growing" report is a leftover export in a shell or CI script.
+ *
+ *   Name                      Values    Effect                                          Danger
+ *   ------------------------- --------- ----------------------------------------------- -------
+ *   MIKO_GC_NO_FREE           1         never free; keep counters. Reproduces the       high
+ *                                       pre-collector behaviour for before/after
+ *                                       measurements.
+ *   MIKO_GC_STATS             1         older name for MIKO_GC_NO_FREE. Kept working    high
+ *                                       because a misleading name ("print stats"?) is
+ *                                       how it was first documented.
+ *   MIKO_GC_STRESS            1         collect on every allocation (threshold 0).      medium
+ *                                       Exercises the collector's paths; unrepresentative
+ *                                       timings.
+ *   MIKO_GC_VERBOSE           1         print the [gc] counter line at exit.            none
+ *   MIKO_GC_SET_FAIL_AFTER    N >= 1    lookup-set growth fails from the Nth attempt;   test
+ *                                       forces the degraded path that leaks instead of
+ *                                       freeing.
+ *   MIKO_GC_NO_REGISTER       1         makes registration refuse, which reproduces the    test
+ *                                       state an embedder reaches by never registering a
+ *                                       thread at all. It is not "registration turned off" -
+ *                                       it is the mistake a real caller makes, and the one a
+ *                                       C test made here: allocate strings, collect, and
+ *                                       find them overwritten. Hence test, not high.
+ *
+ * The two "test" knobs exist because a safety net that cannot be triggered is a safety net
+ * nobody has ever run: both degraded paths are unreachable on a machine with memory. */
+
 /* The collector's own accounting, as a readable snapshot.
  *
  * Every byte field counts the same quantity - MikoGcBlock.bytes, which is the 40 byte
@@ -57,6 +87,18 @@ long long miko_gc_freed_count(void);
  * pause_* measure the mark and sweep only, in microseconds, so a program can report what
  * collection cost without a profiler. collections counts completed cycles.
  *
+ * degrades counts collections that ran without freeing anything because marking could not be
+ * trusted. There are two causes and both are counted: degrades includes them all, and
+ * degrades_no_roots counts the subset where no thread could be registered, so a report can
+ * say which happened. Marking done against an incomplete lookup table, or against no roots
+ * at all, can leave a live block unmarked, and the sweep would then free an object the
+ * program still holds, so the collector stops collecting rather than risk that: it leaks
+ * instead. A non-zero degrades therefore means the program survived a memory shortage - or a
+ * missing thread registration - by leaking, and that its numbers describe a degraded run.
+ * It is reported rather than logged and forgotten for the same reason the collector refuses
+ * to substitute zero for an unknown counter name - silence would make a degraded run look
+ * like a normal one.
+ *
  * The snapshot is read without stopping the world. In a single-threaded program the
  * identity above holds exactly; if another thread allocates during the read the fields may
  * describe very slightly different moments. miko's own tests read them single-threaded. */
@@ -68,6 +110,8 @@ typedef struct MikoGcStats {
     unsigned long long collections;
     unsigned long long pause_total_us;
     unsigned long long pause_max_us;
+    unsigned long long degrades;
+    unsigned long long degrades_no_roots;
 } MikoGcStats;
 
 void miko_gc_stats(MikoGcStats* out);
@@ -83,6 +127,11 @@ long long miko_gc_stat(const char* name);
 typedef void (*MikoGcMarkFn)(void* object);
 typedef void (*MikoGcScanFn)(void* object, MikoGcMarkFn mark);
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan);
+/* The scan callback for a vec whose elements hold managed pointers. Reads the vec header
+ * layout that codegen writes ({ i64 length, i64 capacity, ptr data }) and marks each element,
+ * so a stack-held vec keeps its strings alive. One callback serves every pointer-element vec
+ * type, which is why it lives here instead of being generated per type. */
+void miko_gc_scan_vec(void* object, MikoGcMarkFn mark);
 void miko_gc_mark(void* object);
 char* miko_str_alloc(size_t length);
 

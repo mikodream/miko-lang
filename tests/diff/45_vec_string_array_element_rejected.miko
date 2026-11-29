@@ -1,0 +1,30 @@
+// A vec of fixed-size string arrays must be refused by the LLVM backend, for the same reason
+// 44_vec_struct_element_rejected is refused - and for one additional reason that makes this
+// case worth its own file.
+//
+// The additional reason is a trap in the type representation. Type::arrayOf keeps the
+// element's kind and only records the length, so [string; 4] reports TypeKind::String. A
+// classifier that switches on kind alone therefore answers "this element is a managed
+// pointer, give it the scan callback" - and the callback the runtime has marks one pointer
+// per element. For [string; 4] that is one pointer marked out of every four: the other three
+// strings are still freed while the vec holds them. The bug would not disappear, it would
+// become quieter, and it would look fixed because a scan callback was attached.
+//
+// So this case pins the classification itself, not just the outcome: an element that needs N
+// marks needs a callback that knows the stride, and until one exists the backend declines.
+// The refusal covers both directions - a pointer-free array such as [i64; 4] needs no
+// callback and is still accepted, which is what keeps vec<i64> at zero added cost.
+//
+// The first implementation of the classifier had exactly this bug: it switched on kind before
+// checking isArray(), so [string; 4] returned "needs scan" and would have been handed the
+// one-pointer-per-element callback. The case exists because reading the type table was not
+// enough to catch it.
+//
+// interp is excluded: no collector, so it runs this program and its answer is correct.
+// self-llvm is listed only because it rejects every vec<T> at all (P0-STD-003); its refusal
+// is not evidence about element types.
+fn main() {
+    let rows: vec<[string; 4]> = vec_new();
+    vec_push(rows, ["a", "b", "c", "d"]);
+    print(rows[0][1]);
+}

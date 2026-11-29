@@ -1,0 +1,42 @@
+// A vec whose element type holds managed pointers must be refused by the LLVM backend, not
+// compiled into something that looks supported.
+//
+// The element here is a struct with a string field. The push itself is fine - emitVecPush
+// memcpy's the struct into the buffer - but the buffer is ordinary malloc'd memory that the
+// collector never looks at, so the string each struct carries is unreachable and gets freed
+// while the vec still holds it. Measured on the cpp-llvm backend before this case existed:
+// 64 items pushed, 200k strings churned, then read back gave a total of 376 instead of 175
+// and xs[1].name of 136589 instead of "7". One collection was enough.
+//
+// Refusing is the only honest option available today. Supporting it needs a scan callback per
+// struct layout that knows where the pointers are inside each element, which is tracked as
+// T16b. The refusal is not a claim that the language cannot express this - it is a statement
+// that this backend cannot yet make it safe, so it declines rather than corrupts.
+//
+// interp is excluded, and that exclusion is the interesting part: the interpreter has no
+// collector, so it runs this program correctly and its answer is the same 0/7/441 that
+// 46_vec_struct_interp_runs_it expects. This case therefore pins an engine boundary, not a type
+// boundary - the same program is legitimate in one engine and unsupported in another.
+//
+// self-llvm is listed because it rejects the program, but its reason is different and the
+// case should not be read as evidence about element types: that backend rejects every vec<T>
+// at all (P0-STD-003, a documented capability boundary). Both engines refuse; only one
+// refuses for the reason this case is about.
+//
+// This file pairs .reject with an .expected that contains only a [backends=...] marker. That
+// combination used to be impossible: tools/bootstrap.ps1 classified cases by which files
+// happened to exist (.expected first), so a rejection case carrying a marker file was silently
+// treated as a positive case and compiled with the self-hosted compiler. The marker is the only
+// way difftest can be told which engines this rejection is about, so the pair is necessary -
+// bootstrap now classifies by semantics (.reject present => compile-time negative => never part
+// of the ladder) instead of by file presence.
+struct Item {
+    name: string,
+    n: i64,
+}
+
+fn main() {
+    let items: vec<Item> = vec_new();
+    vec_push(items, Item { name: to_string_i64(7), n: 1 });
+    print(items[0].name);
+}

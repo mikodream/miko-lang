@@ -402,6 +402,22 @@ private:
         auto* gcStatType = llvm::FunctionType::get(int64Type, {ptrType}, false);
         gcStat_ = llvm::Function::Create(gcStatType, llvm::Function::ExternalLinkage, "miko_gc_stat", module_.get());
 
+        /* Allocating a GC-managed object: (bytes, scan) -> payload. A vec whose elements can
+         * hold managed pointers is allocated through this instead of malloc, so the collector
+         * knows the object exists and can follow it from the stack. */
+        auto* scanFnType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_),
+                                                   {ptrType, ptrType}, false);
+        auto* scanFnPtrType = llvm::PointerType::get(context_, 0);
+        auto* gcAllocObjectType = llvm::FunctionType::get(ptrType, {int64Type, scanFnPtrType}, false);
+        gcAllocObject_ = llvm::Function::Create(gcAllocObjectType, llvm::Function::ExternalLinkage,
+                                                "miko_gc_alloc_object", module_.get());
+
+        /* The one scan callback a vec of managed pointers needs. It reads the vec header's
+         * length and data fields and marks each element, so the layout knowledge lives in the
+         * runtime next to the code that writes that layout, and it is testable from C. */
+        vecScan_ = llvm::Function::Create(scanFnType, llvm::Function::ExternalLinkage,
+                                          "miko_gc_scan_vec", module_.get());
+
         rngState_ = new llvm::GlobalVariable(
             *module_,
             int64Type,
@@ -651,7 +667,8 @@ private:
             }
 
             llvm::AllocaInst* alloca = createEntryAlloca(builder_.GetInsertBlock()->getParent(), let->name(), type);
-            if (let->initializer()) {
+            ValueInfo contextualVec;
+            if (let->initializer() && !emitContextualVecNew(*let->initializer(), type, contextualVec)) {
                 ValueInfo value = emitExpr(*let->initializer());
                 if (type.isArray() || type.kind() == TypeKind::Struct) {
                     copyAggregateValue(value, alloca, type);
@@ -659,8 +676,10 @@ private:
                     value = convertValue(value, type);
                     builder_.CreateStore(value.value, alloca);
                 }
+            } else if (let->initializer()) {
+                builder_.CreateStore(contextualVec.value, alloca);
             } else if (type.isVec()) {
-                builder_.CreateStore(emitVecNew(), alloca);
+                builder_.CreateStore(emitVecNew(type), alloca);
             } else {
                 builder_.CreateStore(defaultValue(type), alloca);
             }
@@ -672,6 +691,15 @@ private:
             VariableInfo variable = lookupVariable(assign->name());
             if (variable.isConst) {
                 throw std::runtime_error("cannot assign to const variable '" + assign->name() + "'");
+            }
+            /* The fourth context that supplies a vec type: the declared type of the variable
+             * being assigned to. `v = vec_new();` is the same kind of statement as a `let` with
+             * an annotation - the element type comes from the target, not from the call - and a
+             * vec is assignable, so this path is reachable. */
+            ValueInfo contextualVec;
+            if (emitContextualVecNew(assign->value(), variable.type, contextualVec)) {
+                builder_.CreateStore(contextualVec.value, variable.alloca);
+                return;
             }
             ValueInfo value = emitExpr(assign->value());
             if (variable.type.isArray() || variable.type.kind() == TypeKind::Struct) {
@@ -781,6 +809,15 @@ private:
 
         if (!statement.value()) {
             throw std::runtime_error("non-void function must return a value");
+        }
+
+        ValueInfo contextualVec;
+        if (emitContextualVecNew(*statement.value(), currentFunction_->returnType, contextualVec)) {
+            /* convertValue for uniformity with the ordinary path below: today it is the
+             * identity for a vec, but going through it means a future vec conversion cannot
+             * be skipped just because the value came from vec_new(). */
+            builder_.CreateRet(convertValue(contextualVec, currentFunction_->returnType).value);
+            return;
         }
 
         ValueInfo value = emitExpr(*statement.value());
@@ -1039,7 +1076,10 @@ private:
             }
             Type fieldType = typeFromName(info.fields[found->second].type());
             llvm::Value* ptr = structFieldPointer(alloca, type, found->second);
-            ValueInfo value = convertValue(emitExpr(*field.second), fieldType);
+            ValueInfo contextualVec;
+            ValueInfo value = emitContextualVecNew(*field.second, fieldType, contextualVec)
+                ? contextualVec
+                : convertValue(emitExpr(*field.second), fieldType);
             if (fieldType.isArray() || fieldType.kind() == TypeKind::Struct) {
                 copyAggregateValue(value, ptr, fieldType);
             } else {
@@ -1171,10 +1211,106 @@ private:
         return module_->getDataLayout().getTypeAllocSize(llvmType(vecType.elementType()));
     }
 
-    llvm::Value* emitVecNew() {
+    /* A bare vec_new() carries no element type of its own - Sema returns Unknown for it on
+     * purpose, because the type is knowable only from where the result is used. So the call
+     * site that knows the target type allocates the header here, and emitCall refuses a
+     * vec_new() that arrives without one.
+     *
+     * There are exactly three contexts that supply a vec type, and all three go through here:
+     *   let v: vec<T> = vec_new();      the annotation
+     *   S { items: vec_new() }           the field's declared type
+     *   return vec_new();                the function's return type
+     * The struct-literal one is not hypothetical: stdlib/core/collections.miko builds
+     * StringMap and IntMap exactly that way, so missing it would have stopped the standard
+     * library's map types from compiling while fixing a bug in their storage.
+     *
+     * Returns false when this is not a contextual vec_new(), so the caller falls through to
+     * the ordinary path. */
+    bool emitContextualVecNew(const Expr& initializer, const Type& targetType, ValueInfo& out) {
+        if (!targetType.isVec()) return false;
+        const auto* call = dynamic_cast<const CallExpr*>(&initializer);
+        if (call == nullptr) return false;
+        if (canonicalBuiltinName(call->callee()) != "vec_new") return false;
+        if (!call->arguments().empty()) return false;   /* let emitCall report the arity error */
+        out = ValueInfo{emitVecNew(targetType), targetType};
+        return true;
+    }
+
+
+    /* Does a value of this type contain a pointer to something the collector manages?
+     *
+     * This decides whether a vec of that type needs a scan callback. Getting it wrong in the
+     * "no" direction silently reintroduces the use-after-free that 43_vec_string_across_gc
+     * pins, so the default for anything unrecognised is "yes" rather than "no".
+     *
+     * The element count matters: Type::arrayOf keeps the element's kind and only sets
+     * arrayLength, so [string; 4] has TypeKind::String. Classifying by kind alone would treat
+     * those four pointers as one.
+     */
+    bool typeNeedsScan(const Type& type) {
+        /* Arrays first, and before the kind switch, because an array carries the element's
+         * kind: [string; 4] reports TypeKind::String with arrayLength 4. Switching on kind
+         * alone would return "needs scan" and then hand the vec to a callback that walks one
+         * pointer per element - it would mark the first of every four strings and leave the
+         * other three to be freed. That is the same use-after-free, made quieter.
+         *
+         * A pointer-free array needs nothing; a pointer-bearing array needs a callback that
+         * knows the stride, which is per-type work and not wired. */
+        if (type.isArray()) {
+            if (typeNeedsScan(type.elementType())) {
+                unsupportedVecElement(type);
+            }
+            return false;
+        }
+        switch (type.kind()) {
+        case TypeKind::String:
+            return true;
+        case TypeKind::Struct:
+        case TypeKind::Vec:
+            /* A struct can carry strings and a vec can carry anything. Both are legal to
+             * declare today but neither is wired: a nested vec's header is itself malloc'd,
+             * and a struct's fields are laid out by codegen, so marking them needs a scan
+             * callback per layout. Refusing them here is deliberate - the alternative is to
+             * emit code that looks supported and corrupts the heap. No test, example or
+             * stdlib source uses either today, so nothing that works stops working. */
+            unsupportedVecElement(type);
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    void unsupportedVecElement(const Type& type) {
+        throw std::runtime_error("vec<" + type.name() + "> is not GC-safe yet: an element that "
+                                 "holds managed pointers needs a per-type scan callback, and "
+                                 "only string elements and pointer-free elements are wired up "
+                                 "so far. Use a pointer-free element type, or keep the values "
+                                 "outside the vec.");
+    }
+
+    llvm::Value* emitVecNew(Type vecType) {
         auto* int64Type = llvm::Type::getInt64Ty(context_);
         const uint64_t headerSize = 16 + module_->getDataLayout().getPointerSize();
-        llvm::Value* header = builder_.CreateCall(malloc_, {llvm::ConstantInt::get(int64Type, static_cast<long long>(headerSize), true)}, "vec.new.header");
+        llvm::Value* header = nullptr;
+        if (typeNeedsScan(vecType.elementType())) {
+            /* A vec whose elements are managed pointers is allocated by the collector, not by
+             * malloc. That is the whole fix: the stack scan can only follow what the collector
+             * knows about, and a malloc'd header is invisible, so the elements it pointed at
+             * were freed while the program still held them. The callback walks the elements.
+             *
+             * Only the header becomes a GC object; the element buffer stays malloc'd and is
+             * still grown with realloc. That keeps this change to one call site and avoids the
+             * realloc/GC incompatibility entirely - realloc would move a payload the collector
+             * holds a block header for. The buffer already leaked on growth before this
+             * change, and still does; reclaiming it is a separate piece of work that needs the
+             * element count available to the callback. */
+            header = builder_.CreateCall(gcAllocObject_,
+                {llvm::ConstantInt::get(int64Type, static_cast<long long>(headerSize), true),
+                 vecScan_},
+                "vec.new.header");
+        } else {
+            header = builder_.CreateCall(malloc_, {llvm::ConstantInt::get(int64Type, static_cast<long long>(headerSize), true)}, "vec.new.header");
+        }
         vecFieldStore(header, 0, llvm::ConstantInt::get(int64Type, 0, true));
         vecFieldStore(header, 1, llvm::ConstantInt::get(int64Type, 0, true));
         vecFieldStore(header, 2, llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0)));
@@ -1705,7 +1841,15 @@ private:
             if (!expression.arguments().empty()) {
                 throw std::runtime_error("vec_new expects no arguments");
             }
-            return {emitVecNew(), Type::unknown()};
+            /* Codegen reaches here only when vec_new() was not the initializer of an annotated
+             * `let v: vec<T>`, and then the element type is not available - so there is no way
+             * to tell whether the header needs a scan callback. Creating one anyway would mean
+             * guessing, and the guess that compiles is the one where a vec of strings gets a
+             * header the collector cannot see, which frees its elements while the program holds
+             * them. Refusing is the only answer that cannot corrupt the heap. */
+            throw std::runtime_error("vec_new() must be written as 'let v: vec<T> = vec_new();' "
+                                     "so the element type is known; codegen cannot allocate the "
+                                     "vec header without it");
         }
 
         if (builtinName == "vec_push") {
@@ -2720,6 +2864,12 @@ private:
      * the value, so one declaration serves every key and a typo is refused inside the
      * runtime instead of silently binding to nothing. */
     llvm::Function* gcStat_ = nullptr;
+    /* miko_gc_alloc_object(bytes, scan) and the scan callback that follows a vec's elements.
+     * A vec of managed pointers is allocated through these so the collector can see it; see
+     * emitVecNew. Without them a vec's strings were reachable only from a malloc'd buffer the
+     * collector never looks at, and were freed while the program still held them. */
+    llvm::Function* gcAllocObject_ = nullptr;
+    llvm::Function* vecScan_ = nullptr;
     llvm::GlobalVariable* programArgc_ = nullptr;
     llvm::GlobalVariable* programArgv_ = nullptr;
     llvm::GlobalVariable* rngState_ = nullptr;

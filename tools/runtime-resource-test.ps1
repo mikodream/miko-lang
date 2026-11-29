@@ -3,17 +3,31 @@ param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 
 $ErrorActionPreference = 'Stop'
 $runtime = Join-Path $RepoRoot 'runtime/miko_runtime.c'
+# Each entry is a test plus the environment it must run under. A test that only makes sense
+# with a knob set is listed twice - the same source, two conditions - rather than given a
+# private back door, so the run that proves the knob works and the run that proves the
+# default is sane come from identical code.
 $tests = @(
-    (Join-Path $RepoRoot 'tests/runtime_resource.c'),
-    (Join-Path $RepoRoot 'tests/runtime_resource_threads.c'),
-    (Join-Path $RepoRoot 'tests/runtime_mutex.c'),
-    (Join-Path $RepoRoot 'tests/runtime_thread.c'),
-    (Join-Path $RepoRoot 'tests/runtime_gc_threads.c'),
-    (Join-Path $RepoRoot 'tests/runtime_gc_objects.c'),
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_resource.c') },
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_resource_threads.c') },
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_mutex.c') },
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_thread.c') },
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_threads.c') },
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_objects.c') },
     # The collector's byte counters must stay self-consistent: alloc - free == live. This
     # test asserts the identity from C, so a miscount is caught here rather than surfacing
     # as a mysterious benchmark number later.
-    (Join-Path $RepoRoot 'tests/runtime_gc_stats.c')
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_stats.c') }
+    # When marking cannot be trusted the collector must leak rather than free: a block
+    # missing from a lookup set, or an empty root set, both look exactly like garbage. Both
+    # states are unreachable on a machine with memory, so both are injected here and their
+    # consequences asserted - no mis-free, degrades counted, leak visible, and degrades == 0
+    # in the normal run so the guards cannot quietly turn the collector off. This is the only
+    # place either safety net runs; if one is broken this is where it shows up, rather than at
+    # the moment a real machine runs out of memory.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_degrade.c') }
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_degrade.c'); Env = @{ MIKO_GC_SET_FAIL_AFTER = '1' } }
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_degrade.c'); Env = @{ MIKO_GC_NO_REGISTER = '1' } }
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
@@ -31,11 +45,28 @@ if (-not $cc) {
 if (-not $cc) { throw 'runtime-resource: no C compiler found' }
 
 for ($i = 0; $i -lt $tests.Count; $i++) {
+    $source = $tests[$i].Path
     $exe = Join-Path $outDir "runtime-resource-$i$exeSuffix"
-    $arguments = @('-std=c11', '-O2', '-I', (Join-Path $RepoRoot 'runtime'), $tests[$i], $runtime, '-o', $exe)
+    $arguments = @('-std=c11', '-O2', '-I', (Join-Path $RepoRoot 'runtime'), $source, $runtime, '-o', $exe)
     if ($env:OS -ne 'Windows_NT') { $arguments = @('-pthread') + $arguments }
     & $cc @arguments
     if ($LASTEXITCODE -ne 0) { throw "runtime-resource: compile failed for test $i with exit code $LASTEXITCODE" }
-    & $exe
-    if ($LASTEXITCODE -ne 0) { throw "runtime-resource: test $i failed with exit code $LASTEXITCODE" }
+
+    # Apply this entry's environment, then put it back: a knob leaking into the next test
+    # would make later results depend on list order.
+    $saved = @{}
+    if ($tests[$i].ContainsKey('Env')) {
+        foreach ($name in $tests[$i].Env.Keys) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $tests[$i].Env[$name])
+        }
+    }
+    try {
+        & $exe
+        if ($LASTEXITCODE -ne 0) { throw "runtime-resource: test $i failed with exit code $LASTEXITCODE" }
+    } finally {
+        foreach ($name in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $saved[$name])
+        }
+    }
 }

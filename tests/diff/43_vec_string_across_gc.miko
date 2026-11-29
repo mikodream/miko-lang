@@ -1,0 +1,64 @@
+// A vec<string> must keep its strings alive across a collection.
+//
+// The collector decides liveness by scanning the stack and by following scan callbacks on
+// heap objects. A vec's element buffer used to be an ordinary malloc'd block, so it was
+// neither: the buffer was invisible to the stack scan, and nothing followed it, because the
+// buffer is not a GC object and has no scan callback. Strings pushed into it were therefore
+// collected while the program still held them, and reading them back returned whatever the
+// allocator had since put in that memory - silently, as a plausible-looking number.
+//
+// This case is the permanent regression line for that. The expected output is what the
+// interpreter produces, which is the right reference here because the interpreter has no
+// collector at all: it cannot lose a string, so its answer is the semantics rather than one
+// engine's opinion.
+//
+// The churn loop is what makes the test able to fail. Without crossing a collection, a vec
+// whose strings are invisible would still read back correctly, so the test would pass on a
+// broken build - which is the one thing a regression test must not do.
+//
+// Backends: cpp-llvm and interp, not self-llvm. The self-hosted backend rejects vec<T>
+// outright (P0-STD-003, a documented capability boundary), so it makes no claim about this
+// case and listing it would turn a capability limit into a false failure. interp is listed
+// because it does run this program and does satisfy it: the interpreter has no collector, so
+// it cannot lose a string, and its answer is what the expected file holds.
+fn main() {
+    let values: vec<string> = vec_new();
+    let i: i64 = 0;
+    while i < 32 {
+        vec_push(values, to_string_i64(i * 7));
+        i = i + 1;
+    }
+
+    // Cross the collection threshold: each to_string_i64(k) costs 56 + digits + 1 bytes, so
+    // 200000 of them is well past the 8 MB floor even when the live set is empty. This happens
+    // while the vec already holds live elements, which is the state the collector has to get
+    // right - a vec that was never collected over proves nothing.
+    let sink: i64 = 0;
+    let k: i64 = 0;
+    while k < 200000 {
+        sink = sink + len(to_string_i64(k));
+        k = k + 1;
+    }
+
+    // Keep pushing after that collection, so the next growth reallocates a buffer whose
+    // elements have just survived a cycle. Grow-then-collect and collect-then-grow are
+    // different orders and both have to work: the first needs the elements marked where they
+    // lie, the second needs the collector to see the buffer's new address.
+    while i < 64 {
+        vec_push(values, to_string_i64(i * 7));
+        i = i + 1;
+    }
+
+    // Read every element back. A collected string shows up as a wrong length, and the
+    // printed total changes with it.
+    let total: i64 = 0;
+    i = 0;
+    while i < 64 {
+        total = total + len(values[i]);
+        i = i + 1;
+    }
+    print(total);
+    print(values[0]);
+    print(values[1]);
+    print(values[63]);
+}

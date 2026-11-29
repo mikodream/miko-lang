@@ -1,0 +1,51 @@
+// The same program 44_vec_struct_element_rejected refuses, run on the engine that can run it.
+//
+// This case exists to make the shape of the boundary executable. 44 and 45 are rejections, and
+// a rejection on its own cannot distinguish two very different situations: "miko has no such
+// concept" and "this engine cannot implement it safely yet". Those two demand opposite
+// responses from a user - redesign the program, or use another engine - so the difference has
+// to be pinned by a test, not left to a comment.
+//
+// The answer here is the interpreter's, and it is also the correct answer: a vec of structs
+// carrying strings, read back after the strings have had every chance to be freed. The
+// interpreter has no collector, so nothing can be freed, and its output is what the expected
+// file holds. Printing the strings themselves rather than a count is deliberate - a count of
+// 64 stays 64 whether the contents survived or not, which is the failure mode that made this
+// bug hard to see in the first place.
+//
+// The churn loop is load-bearing, and the first version of this file got it wrong. Without it
+// no collection happens, cpp-llvm answers 0/7/441 too, and the case reported UNEXPECTED-PASS:
+// it declared that cpp could not do this while cpp was visibly doing it. The boundary is only
+// real once the strings have been given the chance to be freed, so the churn is what makes the
+// exclusion a fact rather than an assumption - and it is the same reason the harness asks that
+// a declared boundary be observable on stdout.
+//
+// cpp-llvm is excluded because it refuses this program (44), and self-llvm because it refuses
+// every vec<T> (P0-STD-003). Neither is a skip: an engine that satisfies a case it is omitted
+// from would raise UNEXPECTED-PASS, so this declaration stays honest only as long as those
+// refusals hold, which is exactly the property worth guarding.
+struct Item {
+    name: string,
+    n: i64,
+}
+
+fn main() {
+    let items: vec<Item> = vec_new();
+    let i: i64 = 0;
+    while i < 64 {
+        vec_push(items, Item { name: to_string_i64(i * 7), n: i });
+        i = i + 1;
+    }
+
+    // Enough allocation to cross the 8 MB floor while the vec holds live strings.
+    let sink: i64 = 0;
+    let k: i64 = 0;
+    while k < 200000 {
+        sink = sink + len(to_string_i64(k));
+        k = k + 1;
+    }
+
+    print(items[0].name);
+    print(items[1].name);
+    print(items[63].name);
+}

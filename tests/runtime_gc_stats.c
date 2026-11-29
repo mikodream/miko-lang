@@ -52,10 +52,15 @@ int main(void) {
     if (check_identity("start") != 0) return 2;
 
     /* Every name in the vocabulary must resolve. A name that silently returns 0 would
-     * make a benchmark read "0 bytes allocated" and look like a measurement. */
+     * make a benchmark read "0 bytes allocated" and look like a measurement. The list is
+     * kept here as well as in the runtime table on purpose: this is the outside view, and a
+     * test that read the runtime's own table would agree with it by construction. Adding a
+     * field to MikoGcStats without adding it to that table already fails to compile; this
+     * catches the other half, a name the table has but the outside world cannot use. */
     static const char* names[] = {
         "alloc_bytes", "free_bytes", "live_bytes", "peak_live_bytes",
-        "collections", "pause_total_us", "pause_max_us"
+        "collections", "pause_total_us", "pause_max_us",
+        "degrades", "degrades_no_roots"
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         long long value = -1;

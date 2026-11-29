@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>   /* offsetof, for the gc_stat name table */
 #include <setjmp.h>
 #include <stdint.h>
 
@@ -306,6 +307,30 @@ static unsigned long long miko_gc_peak_live_bytes = 0;
 static unsigned long long miko_gc_pause_total_us = 0;
 static unsigned long long miko_gc_pause_max_us = 0;
 
+/* How many times the collector had to give up on being precise because a set could not
+ * grow. Non-zero means collections ran in the degraded mode described on MikoGcSet, so a
+ * run that reports it is not comparable with one that does not. */
+static unsigned long long miko_gc_degrades = 0;
+
+/* The same event for the other way the root set can be empty: no registered thread means no
+ * stack is scanned, nothing is marked, and the sweep would free the entire heap. Counted
+ * separately because the two causes have different fixes - one is out of memory, the other
+ * is a missing call - and a report that merged them would hide which happened. */
+static unsigned long long miko_gc_degrades_no_roots = 0;
+
+/* Test hook: MIKO_GC_SET_FAIL_AFTER=N makes the Nth and every later set-growth attempt
+ * fail, as if calloc had returned NULL. Without it the degraded path is unreachable on a
+ * machine with memory, so it would be code nobody has ever run - and "nobody has run it"
+ * is how a safety net turns out to be broken exactly when it is needed. Not for production
+ * use; documented in runtime/miko_runtime.h next to the other MIKO_GC_* knobs. */
+static long long miko_gc_grow_attempts = 0;
+static long long miko_gc_set_fail_after = -1;
+
+/* Test hook: MIKO_GC_NO_REGISTER=1 makes thread registration refuse to record any thread, so
+ * a collection sees an empty root set. That state must never sweep - see the guard in
+ * miko_gc_collect - and without a way to force it, the guard would be unreachable code. */
+static int miko_gc_register_disabled = 0;
+
 /* Monotonic microseconds, for measuring collection pauses. Separate from miko_mono_ms
  * because millisecond resolution cannot describe a pause that lasts tens of
  * microseconds, and because this must be cheap enough to call twice per collection. */
@@ -372,6 +397,13 @@ typedef struct {
     size_t capacity;   /* power of two */
     size_t used;       /* keys != NULL and != TOMBSTONE */
     size_t filled;     /* used + tombstones */
+    /* Set when a growth attempt fails, which means a key that should be in here is not.
+     * That matters more than it sounds: the stack scan decides liveness by asking this set
+     * "is this address a live block start" and it has no second opinion. A key missing from
+     * an incomplete set makes a live block look unreachable, and the sweep would then free
+     * an object the program is still holding. Leaking is recoverable; that is not. See the
+     * sweep guard in miko_gc_collect and docs/T16_PLAN.md. */
+    int incomplete;
 } MikoGcSet;
 
 static void* const MIKO_GC_TOMBSTONE = (void*)(size_t)1;
@@ -403,8 +435,17 @@ static int miko_gc_set_grow_into(MikoGcSet* set) {
     size_t old_capacity = set->capacity;
     void** old_keys = set->keys;
     size_t new_capacity = old_capacity == 0 ? 1024 : old_capacity * 2;
+    /* The injection comes first so the failure is indistinguishable from a real calloc
+     * failure: the caller must not be able to tell whether the memory ran out or the test
+     * asked for it, or the test would be exercising a different path than the real one. */
+    miko_gc_grow_attempts = miko_gc_grow_attempts + 1;
+    if (miko_gc_set_fail_after >= 0 && miko_gc_grow_attempts >= miko_gc_set_fail_after) {
+        set->incomplete = 1;
+        return 0;
+    }
     void** fresh = (void**)calloc(new_capacity, sizeof(void*));
     if (!fresh) {
+        set->incomplete = 1;
         return 0;
     }
     set->keys = fresh;
@@ -443,6 +484,9 @@ static void miko_gc_set_clear_one(MikoGcSet* set) {
     set->capacity = 0;
     set->used = 0;
     set->filled = 0;
+    /* Cleared with the table it describes: the next collection rebuilds from the block
+     * list, so whether the previous one lost a key says nothing about this one. */
+    set->incomplete = 0;
 }
 
 static void miko_gc_set_clear(void) {
@@ -577,6 +621,34 @@ static int miko_gc_learn_stack_bounds(void) {
 #endif
 }
 
+/* Announces every collector knob that is active, at startup, on stderr.
+ *
+ * A knob that is set silently is indistinguishable from a collector behaving badly. The
+ * realistic failure is not exotic: a CI script or a developer shell leaves MIKO_GC_NO_FREE
+ * exported, a program's memory climbs forever, and the first hour goes into the collector
+ * rather than into the environment. The knob has to say that it is on. This run is still
+ * allowed to proceed - the knobs exist to be used - it just may not be quiet about it.
+ *
+ * stderr, because stdout belongs to the program under test and difftest compares it byte for
+ * byte. Off unless a knob is actually set, so normal runs stay silent. */
+static void miko_gc_announce_knobs(void) {
+    struct { const char* name; const char* effect; } knobs[] = {
+        { "MIKO_GC_NO_FREE", "collector does not free (every string is leaked)" },
+        { "MIKO_GC_STATS", "old alias for MIKO_GC_NO_FREE" },
+        { "MIKO_GC_STRESS", "collect on every allocation (threshold 0)" },
+        { "MIKO_GC_SET_FAIL_AFTER", "lookup-set growth fails from the Nth attempt; forces the degraded path" },
+        { "MIKO_GC_NO_REGISTER", "thread registration refuses; forces the empty-root-set path" },
+    };
+    for (size_t i = 0; i < sizeof(knobs) / sizeof(knobs[0]); i++) {
+        const char* value = getenv(knobs[i].name);
+        if (value == NULL || value[0] == 0 || value[0] == '0') continue;
+        fprintf(stderr,
+                "[gc] knob %s=%s is active; %s. "
+                "This run does not reflect normal collector behaviour.\n",
+                knobs[i].name, value, knobs[i].effect);
+    }
+}
+
 /* Called from miko_set_args, the first thing a generated main() does, so the
  * bounds are learned before any user code can allocate. */
 static void miko_gc_init(void) {
@@ -610,17 +682,36 @@ static void miko_gc_init(void) {
     const int no_free_requested =
         (no_free != NULL && no_free[0] != 0 && no_free[0] != '0')
         || (stats_alias != NULL && stats_alias[0] != 0 && stats_alias[0] != '0');
+    /* Test hook: refuse to register threads, so a collection sees an empty root set. */
+    {
+        const char* no_register = getenv("MIKO_GC_NO_REGISTER");
+        miko_gc_register_disabled =
+            (no_register != NULL && no_register[0] != 0 && no_register[0] != '0');
+    }
     if (no_free_requested) {
         miko_gc_ready = 1;
         miko_gc_disabled = 2;   /* never free, but keep the counters accurate */
+        miko_gc_announce_knobs();
         return;
     }
     miko_gc_threshold = 8u * 1024u * 1024u;
     if (miko_gc_stress) {
         miko_gc_threshold = 0;
     }
+    /* Test hook, see the declaration. Parsed here because this is the one place the
+     * collector reads its environment, and an unset or malformed value must mean "never
+     * fail" rather than "fail immediately". */
+    const char* fail_after = getenv("MIKO_GC_SET_FAIL_AFTER");
+    if (fail_after != NULL && fail_after[0] >= '1' && fail_after[0] <= '9') {
+        long long parsed = 0;
+        for (const char* digit = fail_after; *digit >= '0' && *digit <= '9'; digit++) {
+            parsed = parsed * 10 + (*digit - '0');
+        }
+        miko_gc_set_fail_after = parsed;
+    }
     miko_gc_next_collect = miko_gc_threshold;
     miko_gc_ready = 1;
+    miko_gc_announce_knobs();
 }
 
 /* Prints the collector's counters at exit under MIKO_GC_VERBOSE=1, so a workload can be
@@ -637,11 +728,28 @@ static void miko_gc_init(void) {
 static void miko_gc_report_at_exit(void) {
     fprintf(stderr,
             "[gc] alloc_bytes=%llu free_bytes=%llu live_bytes=%llu peak_live_bytes=%llu"
-            " collections=%llu pause_total_us=%llu pause_max_us=%llu next_collect_bytes=%llu\n",
+            " collections=%llu pause_total_us=%llu pause_max_us=%llu next_collect_bytes=%llu"
+            " degrades=%llu\n",
             miko_gc_alloc_bytes, miko_gc_free_bytes,
             (unsigned long long)miko_gc_live_bytes, miko_gc_peak_live_bytes,
             (unsigned long long)miko_gc_runs, miko_gc_pause_total_us, miko_gc_pause_max_us,
-            (unsigned long long)miko_gc_next_collect);
+            (unsigned long long)miko_gc_next_collect, miko_gc_degrades);
+    if (miko_gc_degrades_no_roots > 0) {
+        fprintf(stderr,
+                "[gc] no thread registered: sweeping skipped (%llu collection(s)).\n"
+                "[gc] With no thread to scan there were no roots, so every block looked like\n"
+                "[gc] garbage. Registering the running thread is attempted first and this only\n"
+                "[gc] runs when that failed. Numbers from this run describe a degraded run.\n",
+                miko_gc_degrades_no_roots);
+    }
+    if (miko_gc_degrades > miko_gc_degrades_no_roots) {
+        fprintf(stderr,
+                "[gc] object set incomplete: growth failed, sweeping skipped (%llu collection(s)).\n"
+                "[gc] This run leaked instead of freeing, on purpose: a block that is missing from\n"
+                "[gc] the set cannot be told apart from one that is garbage, and freeing a live\n"
+                "[gc] block corrupts the program. Numbers from this run describe a degraded run.\n",
+                miko_gc_degrades - miko_gc_degrades_no_roots);
+    }
 }
 
 static void miko_gc_install_report(void) {
@@ -654,6 +762,8 @@ static void miko_gc_install_report(void) {
 /* ---- collect ------------------------------------------------------------- */
 
 int miko_gc_thread_register(void) {
+    /* Test hook: refuse to record the thread, so a collection sees an empty root set. */
+    if (miko_gc_register_disabled) return 1;
     miko_gc_coord_init();
     if (miko_gc_coord_lock == NULL) return 1;
     miko_mutex_lock(miko_gc_coord_lock);
@@ -799,6 +909,34 @@ void miko_gc_mark(void* object) {
     miko_gc_mark_block(miko_gc_find_object(object));
 }
 
+/* Marks every element of a vec, for the collector.
+ *
+ * The generated code passes this as the scan callback of a vec whose elements can hold
+ * managed pointers, so a stack-held vec keeps its strings alive: the header is a GC object,
+ * the stack scan finds it, and this walks its elements. Before this existed the elements were
+ * reachable only from an ordinary malloc'd buffer, which the collector never looks at, so a
+ * vec's strings were freed while the program still held them and reads returned whatever the
+ * allocator had put there since.
+ *
+ * The layout it reads is the one emitVecNew writes: { i64 length, i64 capacity, ptr data },
+ * which is why it belongs here rather than in generated code - the runtime owns the layout,
+ * so the reader sits next to the writer and can be tested from C. */
+void miko_gc_scan_vec(void* object, MikoGcMarkFn mark) {
+    if (object == NULL || mark == NULL) return;
+    /* Read through bytes rather than a struct so there is no aliasing assumption to get wrong
+     * and no alignment requirement beyond what the runtime already guarantees. */
+    long long length = 0;
+    memcpy(&length, object, sizeof(length));
+    char* data = NULL;
+    memcpy(&data, (char*)object + 16, sizeof(data));
+    if (data == NULL || length <= 0) return;
+    for (long long i = 0; i < length; i++) {
+        void* element = NULL;
+        memcpy(&element, data + (size_t)i * sizeof(void*), sizeof(element));
+        mark(element);
+    }
+}
+
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
     miko_gc_step();
     MikoGcBlock* block = (MikoGcBlock*)calloc(1, sizeof(MikoGcBlock) + bytes);
@@ -810,6 +948,11 @@ void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
     miko_gc_head.next->prev = block;
     miko_gc_head.next = block;
     miko_gc_live_bytes += block->bytes;
+    /* alloc_bytes has to move with live_bytes or the documented identity
+     * alloc_bytes - free_bytes == live_bytes stops holding. This was latent while the function
+     * had no callers that asserted the identity; a vec allocated here would have broken it
+     * silently on the first run. */
+    miko_gc_alloc_bytes = miko_gc_alloc_bytes + (unsigned long long)block->bytes;
     return (char*)block + sizeof(MikoGcBlock);
 }
 
@@ -861,6 +1004,27 @@ static void miko_gc_collect(void) {
         }
     }
     char* top = (char*)&registers;
+    /* An empty root set is not a slow collection, it is the destruction of the heap: with no
+     * thread to scan, nothing is marked, and the sweep below frees every block including the
+     * ones the program is holding. The collector's rule is that leaking is recoverable and
+     * freeing a live object is not, so this state must never reach the sweep.
+     *
+     * Registering the running thread is the right fix whenever it is possible, and it is
+     * almost always possible: the thread that triggered the collection is by definition
+     * running, and its stack is where the roots are. That includes a program that never
+     * called miko_set_args, which is how this was found - a C test that allocated strings
+     * and collected them observed 48 of 64 as unreadable, and the cause was no registration,
+     * not a broken scan. */
+    int scanning_threads = 0;
+    for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+        if (miko_gc_threads[i].active) { scanning_threads = 1; break; }
+    }
+    if (!scanning_threads) {
+        (void)miko_gc_thread_register();
+        for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
+            if (miko_gc_threads[i].active) { scanning_threads = 1; break; }
+        }
+    }
     for (int i = 0; i < MIKO_GC_MAX_THREADS; i++) {
         if (!miko_gc_threads[i].active) continue;
         char* low = miko_gc_threads[i].stack_low;
@@ -875,6 +1039,33 @@ static void miko_gc_collect(void) {
     /* Sweep: anything left unmarked is unreachable. */
     size_t live = 0;
     long long freed = 0;
+    /* Two different faults produce the same situation - marking that cannot be trusted - and
+     * they are listed together because the response is identical and the reason is identical:
+     *
+     *   1. A set could not grow, so it is missing keys. A missing key is indistinguishable
+     *      from "this address is not a block", and the stack scan has no second opinion - it
+     *      asks the set and believes the answer.
+     *   2. No thread is registered and none could be registered, so no stack was scanned at
+     *      all and nothing was marked.
+     *
+     * Either way a live block can be left unmarked, and sweeping then frees an object the
+     * program still holds. The choice is between leaking and freeing something alive, and
+     * this collector already made it in its header comment: "Leaking is recoverable; freeing
+     * a live string is not." Degrade to not collecting: clear the mark bits so the next cycle
+     * starts clean, keep the accounting honest by reporting every block as live, and count
+     * the event so a report can never quietly look normal. */
+    const int marking_is_incomplete = miko_gc_set.incomplete || miko_gc_object_set.incomplete
+        || !scanning_threads;
+    if (marking_is_incomplete) {
+        miko_gc_degrades = miko_gc_degrades + 1;
+        if (!scanning_threads) {
+            miko_gc_degrades_no_roots = miko_gc_degrades_no_roots + 1;
+        }
+        for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
+            each->marked = 0;
+            live = live + each->bytes;
+        }
+    } else {
     MikoGcBlock* block = miko_gc_head.next;
     while (block != &miko_gc_head) {
         MikoGcBlock* following = block->next;
@@ -889,6 +1080,7 @@ static void miko_gc_collect(void) {
             freed = freed + 1;
         }
         block = following;
+    }
     }
 
     miko_gc_live_bytes = live;
@@ -1167,23 +1359,60 @@ void miko_gc_stats(MikoGcStats* out) {
     out->collections = (unsigned long long)miko_gc_runs;
     out->pause_total_us = miko_gc_pause_total_us;
     out->pause_max_us = miko_gc_pause_max_us;
+    out->degrades = miko_gc_degrades;
+    out->degrades_no_roots = miko_gc_degrades_no_roots;
 }
 
-/* The names here must match the MikoGcStats field names exactly: the miko source asks for
- * "alloc_bytes" and gets the field alloc_bytes, with no second vocabulary in between. */
+/* The counter vocabulary, as one table rather than a chain of strcmp.
+ *
+ * The miko source asks for "alloc_bytes" and must get the field alloc_bytes, so the name list
+ * and the struct fields are the same vocabulary - and a hand-written list next to a struct is
+ * the pair most likely to drift: add a field, forget a line, and gc_stat silently reports
+ * "unknown counter" for something the collector is measuring. The offset table makes the two
+ * mechanically tied, and the assertion below makes forgetting fail the build instead of the
+ * lookup.
+ *
+ * offsetof needs <stddef.h>; every field is unsigned long long, so the struct has no padding
+ * and sizeof is a reliable field count here. */
+typedef struct MikoGcStatField {
+    const char* name;
+    size_t offset;
+} MikoGcStatField;
+
+static const MikoGcStatField miko_gc_stat_fields[] = {
+    { "alloc_bytes",       offsetof(MikoGcStats, alloc_bytes) },
+    { "free_bytes",        offsetof(MikoGcStats, free_bytes) },
+    { "live_bytes",        offsetof(MikoGcStats, live_bytes) },
+    { "peak_live_bytes",   offsetof(MikoGcStats, peak_live_bytes) },
+    { "collections",       offsetof(MikoGcStats, collections) },
+    { "pause_total_us",    offsetof(MikoGcStats, pause_total_us) },
+    { "pause_max_us",      offsetof(MikoGcStats, pause_max_us) },
+    { "degrades",          offsetof(MikoGcStats, degrades) },
+    { "degrades_no_roots", offsetof(MikoGcStats, degrades_no_roots) },
+};
+
+/* Add a counter to MikoGcStats without adding it here and this fails to compile, with the
+ * reason attached. The alternative - a test that lists the names - only catches the drift if
+ * whoever added the field also remembered to update the test. */
+_Static_assert(sizeof(MikoGcStats) == sizeof(unsigned long long) *
+                   (sizeof(miko_gc_stat_fields) / sizeof(miko_gc_stat_fields[0])),
+               "MikoGcStats has a field missing from miko_gc_stat_fields: add the name so "
+               "gc_stat() can read it");
+
 int miko_gc_stat_by_name(const char* name, long long* out_value) {
     if (name == NULL || out_value == NULL) {
         return 0;
     }
     MikoGcStats stats;
     miko_gc_stats(&stats);
-    if (strcmp(name, "alloc_bytes") == 0) { *out_value = (long long)stats.alloc_bytes; return 1; }
-    if (strcmp(name, "free_bytes") == 0) { *out_value = (long long)stats.free_bytes; return 1; }
-    if (strcmp(name, "live_bytes") == 0) { *out_value = (long long)stats.live_bytes; return 1; }
-    if (strcmp(name, "peak_live_bytes") == 0) { *out_value = (long long)stats.peak_live_bytes; return 1; }
-    if (strcmp(name, "collections") == 0) { *out_value = (long long)stats.collections; return 1; }
-    if (strcmp(name, "pause_total_us") == 0) { *out_value = (long long)stats.pause_total_us; return 1; }
-    if (strcmp(name, "pause_max_us") == 0) { *out_value = (long long)stats.pause_max_us; return 1; }
+    const size_t count = sizeof(miko_gc_stat_fields) / sizeof(miko_gc_stat_fields[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(name, miko_gc_stat_fields[i].name) != 0) continue;
+        unsigned long long value = 0;
+        memcpy(&value, (const char*)&stats + miko_gc_stat_fields[i].offset, sizeof(value));
+        *out_value = (long long)value;
+        return 1;
+    }
     return 0;
 }
 
