@@ -370,3 +370,33 @@ into `tools/run-in-vs-env.ps1` with a single implementation in `tools/lib/miko-e
 Scratch files, per-run work directories and logs are what `out/` is for. If a gate needs a file that
 currently lives in `out/`, the file moves to `tools/` and becomes tracked; it does not acquire a
 note saying "run this first".
+---
+
+## 15. A parameter that is validated and then unused, and a label that swallows its neighbours
+
+Two defects found on the same morning, both of the shape "the check passed, but on a set that is not
+the one it names".
+
+**`-BuildDir` was decorative.** `tools/harness-tests-registered.ps1` accepted `-BuildDir`, checked it
+with `Test-Path`, and never used it. ctest discovers tests from the `CTestTestfile` in its *working
+directory*, so from the repository root every label reported `Total Tests: 0` and all five floors
+failed at once. The script had only ever worked when the caller had already changed into the build
+directory. It now sets the working directory itself.
+
+> A parameter that is validated and then not used is worse than no parameter: it tells the caller the
+> location was specified when it was not.
+
+**`bootstrap-c` swallowed `bootstrap-c-text`.** `ctest -L` takes a *regular expression*, not a label
+name, so `-L bootstrap-c` also matched every test labelled `bootstrap-c-text`. Measured before the
+fix: `-L bootstrap-c` reported 23 tests while 15 carry that label and 8 carry the other. The floor for
+`bootstrap-c` then passed on a count that included eight tests it was not written for.
+
+Queries are now anchored with `^label$`, and `tools/lane-labels-disjoint-test.ps1` asserts both the
+partition and the hazard: the anchored sets must be disjoint, their union must be the parent lane,
+and the unanchored query must be shown to differ. That last assertion is deliberate — it makes the
+test itself prove that the anchoring is load-bearing rather than leaving it as a claim in a comment.
+
+> A label whose name is a prefix of another label silently enlarges its own count.
+
+Both defects share a shape with `ir=unvalidated` and `--print-cc`: something was present, nameable
+and countable, and counted the wrong thing.

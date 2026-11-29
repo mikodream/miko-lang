@@ -1977,3 +1977,14 @@ endforeach()
 foreach(_miko_c_test IN LISTS MIKO_BOOTSTRAP_C_TEXT_LANE)
     set_tests_properties(${_miko_c_test} PROPERTIES LABELS "bootstrap-c-text;fast")
 endforeach()
+
+add_test(NAME miko_lane_labels_do_not_swallow_each_other
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/lane-labels-disjoint-test.ps1
+        -BuildDir ${CMAKE_BINARY_DIR}
+        -Config $<CONFIG>
+)
+set_tests_properties(miko_lane_labels_do_not_swallow_each_other PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS harness-selftest
+)
