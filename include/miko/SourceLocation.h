@@ -12,4 +12,11 @@ struct SourceLocation {
     std::size_t offset = 0;
 };
 
+// SourceSpan is additive. Existing callers continue to use SourceLocation as
+// the token or AST start position, while new diagnostics can retain an end.
+struct SourceSpan {
+    SourceLocation start;
+    SourceLocation end;
+};
+
 } // namespace miko
