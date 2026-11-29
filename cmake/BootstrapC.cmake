@@ -32,8 +32,18 @@ file(MAKE_DIRECTORY "${out_dir}")
 
 set(output_prefix "${out_dir}/bootstrap_${BOOTSTRAP_NAME}")
 message(STATUS "bootstrap C generate: ${BOOTSTRAP_SOURCE} -> ${output_prefix}.c")
+# DRIVER overrides which copy of the compiler generates the C. The working tree is the default; a
+# pinned commit (tools/head-compiler-snapshot.ps1) is how a test is re-run against a known-defective
+# product. Without this, "would this e2e have caught the defect?" can only be answered by reverting
+# the fix, which is not something a test may do to a shared tree.
+if(DEFINED DRIVER)
+    set(_bootstrap_driver "${DRIVER}")
+else()
+    set(_bootstrap_driver "${SOURCE_DIR}/compiler/main.miko")
+endif()
+
 execute_process(
-    COMMAND "${MIKO_EXE}" "${SOURCE_DIR}/compiler/main.miko" --run -- "${BOOTSTRAP_SOURCE}" "${output_prefix}"
+    COMMAND "${MIKO_EXE}" "${_bootstrap_driver}" --run -- "${BOOTSTRAP_SOURCE}" "${output_prefix}"
     WORKING_DIRECTORY "${SOURCE_DIR}"
     RESULT_VARIABLE gen_result
     OUTPUT_VARIABLE gen_output

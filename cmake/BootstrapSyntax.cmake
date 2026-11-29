@@ -25,8 +25,15 @@ get_filename_component(out_dir "${BOOTSTRAP_PREFIX}" DIRECTORY)
 file(MAKE_DIRECTORY "${out_dir}")
 
 message(STATUS "bootstrap syntax generate: ${BOOTSTRAP_SOURCE} -> ${BOOTSTRAP_PREFIX}.c")
+# Same override as BootstrapC.cmake: a pinned commit is how a test is re-run against a product known
+# to be defective without reverting the fix in a shared tree.
+if(DEFINED DRIVER)
+    set(_syntax_driver "${DRIVER}")
+else()
+    set(_syntax_driver "${SOURCE_DIR}/compiler/main.miko")
+endif()
 execute_process(
-    COMMAND "${MIKO_EXE}" "${SOURCE_DIR}/compiler/main.miko" --run -- "${BOOTSTRAP_SOURCE}" "${BOOTSTRAP_PREFIX}"
+    COMMAND "${MIKO_EXE}" "${_syntax_driver}" --run -- "${BOOTSTRAP_SOURCE}" "${BOOTSTRAP_PREFIX}"
     WORKING_DIRECTORY "${SOURCE_DIR}"
     RESULT_VARIABLE gen_result
     OUTPUT_VARIABLE gen_output
@@ -37,6 +44,13 @@ if(NOT gen_result EQUAL 0)
 endif()
 
 message(STATUS "bootstrap syntax check: ${BOOTSTRAP_PREFIX}.c")
+# Same override as BootstrapC.cmake: a pinned commit is how a test is re-run against a product known
+# to be defective without reverting the fix in a shared tree.
+if(DEFINED DRIVER)
+    set(_syntax_driver "${DRIVER}")
+else()
+    set(_syntax_driver "${SOURCE_DIR}/compiler/main.miko")
+endif()
 execute_process(
     COMMAND "${C_COMPILER}" ${MIKO_C_CC_FLAGS} -fsyntax-only "${BOOTSTRAP_PREFIX}.c"
     WORKING_DIRECTORY "${SOURCE_DIR}"
