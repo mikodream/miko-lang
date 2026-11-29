@@ -1984,6 +1984,17 @@ set_tests_properties(miko_lane_labels_do_not_swallow_each_other PROPERTIES
     LABELS harness-selftest
 )
 
+# A gate must not dirty the tree by re-recording what it already recorded. The ledger writer already
+# skips when the evidence is unchanged; this keeps that property from decaying silently, because the
+# failure mode is invisible - the tree is dirty, and the reason looks like a code change.
+add_test(NAME miko_ledger_write_is_idempotent
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ledger-idempotence-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_ledger_write_is_idempotent PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    LABELS "harness-selftest"
+)
 add_test(NAME miko_codegen_assertions_can_fail
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/assert-sensitivity-test.ps1
         -BuildDir ${CMAKE_BINARY_DIR}
