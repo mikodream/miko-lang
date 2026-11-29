@@ -2884,6 +2884,90 @@ fn imp_prune_module(alias: string, prior: string, sub: string): string {
     return "Module " + alias + "\n" + section;
 }
 
+// `import "../x.miko"` is a *path*, `import core.math` is a *module name*. The
+// parser already tells them apart by writing the quotes into the tree
+// (parser.miko:557 keeps them, :586 drops them for the dotted form), so the
+// quotes are the wire marker for isStringPath. Reading the line without looking
+// at them fed the raw literal `"../x.miko"` to imp_dotted_to_path, which then
+// turned every '.' into '/' and produced paths like `"///x/miko".miko`.
+fn imp_is_quoted(text: string): bool {
+    let n = len(text);
+    if n < 2 {
+        return false;
+    }
+    if char_at(text, 0) != '"' {
+        return false;
+    }
+    if char_at(text, n - 1) != '"' {
+        return false;
+    }
+    return true;
+}
+
+fn imp_strip_quotes(text: string): string {
+    let n = len(text);
+    if n < 2 {
+        return text;
+    }
+    return substring(text, 1, n - 2);
+}
+
+// The directory a string-literal import is resolved against: the directory of the
+// importing file, never the process cwd (src/main.cpp:504-507 resolves
+// `importerPath.parent_path() / path`). Deliberately not dwarf_dir_of: that one
+// escapes backslashes for IR metadata, which would corrupt a Windows path handed
+// to file_exists.
+fn imp_dir_of(path: string): string {
+    let n = len(path);
+    if n == 0 {
+        return "";
+    }
+    let i = n - 1;
+    while i >= 0 {
+        let ch = char_at(path, i);
+        if ch == '/' {
+            return substring(path, 0, i);
+        }
+        if ch == '\\' {
+            return substring(path, 0, i);
+        }
+        i = i - 1;
+    }
+    return "";
+}
+
+// The label a path import is spliced under: its file name without the extension.
+// The dotted form uses the first segment (imp_alias_of); a path has no segments to
+// take, and the whole literal cannot be a label.
+fn imp_path_label(path: string): string {
+    let n = len(path);
+    let start: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let ch = char_at(path, i);
+        if ch == '/' {
+            start = i + 1;
+        }
+        if ch == '\\' {
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    let name = substring(path, start, n - start);
+    let dot = find_char_in(name, 0, '.');
+    if dot < len(name) {
+        return substring(name, 0, dot);
+    }
+    return name;
+}
+
+fn imp_join_path(base_dir: string, name: string): string {
+    if base_dir == "" {
+        return name;
+    }
+    return base_dir + "/" + name;
+}
+
 // What `imp_gather` found. `text` is the concatenated `Module` sections; the
 // rest exists because the failure to resolve an import used to have nowhere to
 // go: the function returned a bare string, so the one place that knew a module
@@ -2897,12 +2981,14 @@ struct ImpResult {
 }
 
 // Returns the concatenated `Module <alias>` sections for everything the tree
-// imports. `seen` is the set of aliases already emitted.
+// imports. `seen` is the set of aliases already emitted. `base_dir` is the
+// directory of the importing file, the base every string-literal import resolves
+// against.
 //
 // `out + head` is what the reachability scan sees: the program tree plus what
 // has been spliced so far. Passing the accumulated text rather than the tree
 // alone keeps a module function that another imported module calls reachable.
-fn imp_gather(tree: string, seen: string): ImpResult {
+fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
     let out = "";
     let marks = seen;
     let head = "Module " + "program" + "\n" + tree;
@@ -2914,14 +3000,21 @@ fn imp_gather(tree: string, seen: string): ImpResult {
     while i < n {
         let line = imp_line_at(tree, i);
         if imp_starts(line, "ImportPath ") {
-            let dotted = trim_line(substring(line, 11, len(line) - 11));
-            let alias = imp_alias_of(dotted);
-            if !imp_loaded(marks, alias) {
-                marks = marks + alias + "\n";
-                let path = imp_resolve(dotted);
+            let raw = trim_line(substring(line, 11, len(line) - 11));
+            let label = imp_alias_of(raw);
+            let path = imp_resolve(raw);
+            if imp_is_quoted(raw) {
+                // A literal path: resolve it against the importing file and keep
+                // it away from imp_dotted_to_path, which would rewrite its dots.
+                let name = imp_strip_quotes(raw);
+                label = imp_path_label(name);
+                path = imp_join_path(base_dir, name);
+            }
+            if !imp_loaded(marks, label) {
+                marks = marks + label + "\n";
                 if file_exists(path) {
                     let sub = parser.parse_program(lexer.lex(read_file(path)));
-                    out = out + imp_prune_module(alias, out + head, sub);
+                    out = out + imp_prune_module(label, out + head, sub);
                 } else {
                     // Record the first module that could not be found; the caller
                     // turns this into a diagnostic and a non-zero exit. Reporting
@@ -2929,7 +3022,7 @@ fn imp_gather(tree: string, seen: string): ImpResult {
                     // and the caller.
                     if !failed {
                         failed = true;
-                        missing = dotted;
+                        missing = raw;
                         tried = path;
                     }
                 }
@@ -2958,7 +3051,7 @@ fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32
         print("failed");
         return 1;
     }
-    let gathered = imp_gather(tree, "");
+    let gathered = imp_gather(tree, "", imp_dir_of(source_path));
     if gathered.failed {
         // Fail before generating IR. Emitting it anyway produced a .ll that called
         // a symbol nobody had defined, and the caller learned about it three steps
