@@ -1279,7 +1279,16 @@ int runDoctor(const Options& options) {
     std::cout << "miko doctor\n";
     std::cout << "  version:  " << MIKO_VERSION << '\n';
     std::cout << "  target:   " << MIKO_BUILD_TARGET << "  (built for)\n";
+#if MIKO_ENABLE_LLVM
     std::cout << "  llvm:     " << MIKO_BUILD_LLVM << "  (linked against)\n";
+#else
+    // No version at all, deliberately. Printing a number here would look like the version
+    // check ran and passed, when in this build neither the version gate nor the link probe
+    // executed - find_package(LLVM) is inside if(MIKO_ENABLE_LLVM), so it never ran. A
+    // report must be the same length as what was actually verified.
+    std::cout << "  llvm:     none - this build has no LLVM; version gate, link probe and "
+                 "cpp-llvm/self-llvm backends do not apply\n";
+#endif
     std::cout << "  cxx:      " << MIKO_BUILD_CXX << '\n';
     std::cout << "  commit:   " << MIKO_BUILD_COMMIT << '\n';
 
@@ -1335,44 +1344,104 @@ int runDoctor(const Options& options) {
         }
         std::cout << "  clang:    " << firstLine << '\n';
 
-        // Which linker will clang drive. Asked, not guessed: miko-link.bat does not pick
-        // one, so the answer belongs to whatever clang this machine resolved.
+        // Which linker will clang drive. Asked, not guessed: miko-link.bat does not name a
+        // linker, so the answer belongs to whatever clang this machine resolved.
         //
-        // clang -### writes its command lines to stderr, and _popen with mode "r" captures
-        // stdout. Appending 2>&1 was not enough - measured: the classifier returned
-        // "unknown" on a machine whose linker is lld-link, while the same text fed to it
-        // directly classified correctly. So the output goes to a file and is read back,
-        // which does not depend on shell redirection surviving a quoted command line.
+        // Two routes were tried and the third kept, because measurement rejected the first
+        // two. Recorded because both look reasonable on paper:
+        //
+        //   clang -### + 2>&1           clang writes -### to stderr. _popen captures stdout,
+        //                               and the appended 2>&1 does not help: _popen passes
+        //                               the string to cmd /c, which strips the quotes around
+        //                               "C:\Program Files\...", so the child never starts
+        //                               and the answer looks like "no linker recognised".
+        //
+        //   drop the shell, _spawnv     correct in principle and it fixed the quoting, but
+        //   + redirect to a file        the redirect itself is refused here: "echo hi >
+        //                               file" from the same child exits 1 with "Access is
+        //                               denied", while "clang --version" with no redirect
+        //                               exits 0. The spawn was never the problem.
+        //
+        // So the answer is obtained from commands clang writes to stdout, through the pipe
+        // that demonstrably works: -dumpmachine names the triple, --print-prog-name=<name>
+        // reports the path clang itself would use for a given tool. Nothing is guessed from
+        // the triple alone; the triple only decides which names are worth asking about, and
+        // clang's own answer decides the rest.
         namespace fs = std::filesystem;
-        const fs::path probe = fs::temp_directory_path() / "miko-doctor-probe.c";
-        const fs::path probeOut = fs::temp_directory_path() / "miko-doctor-probe.out";
-        const fs::path probeLog = fs::temp_directory_path() / "miko-doctor-probe.log";
-        {
-            std::ofstream source(probe);
-            source << "int main(void) { return 0; }\n";
+        int tripleStatus = 0;
+        std::string triple = runCaptured("\"" + clangPath + "\" -dumpmachine 2>&1", tripleStatus);
+        while (!triple.empty() && (triple.back() == '\n' || triple.back() == '\r' || triple.back() == ' ')) {
+            triple.pop_back();
         }
-        int dryStatus = 0;
-        runCaptured("\"" + clangPath + "\" -### \"" + probe.string() + "\" -o \"" +
-                        probeOut.string() + "\" > \"" + probeLog.string() + "\" 2>&1",
-                    dryStatus);
-        std::string dryRun;
-        {
-            std::ifstream log(probeLog);
-            if (log) {
-                std::stringstream buffer;
-                buffer << log.rdbuf();
-                dryRun = buffer.str();
+
+        // Ordered by what clang prefers on each target. The last entry of each row is the
+        // system linker, which clang falls back to when the bundled one is absent.
+        std::vector<std::string> candidateNames;
+        if (triple.find("windows") != std::string::npos) {
+            candidateNames = {"lld-link", "link"};
+        } else if (triple.find("darwin") != std::string::npos || triple.find("apple") != std::string::npos) {
+            candidateNames = {"ld64.lld", "ld"};
+        } else if (!triple.empty()) {
+            candidateNames = {"ld.lld", "ld"};
+        }
+
+        std::string linker = "unknown";
+        std::string linkerDetail;
+        for (const auto& name : candidateNames) {
+            int queryStatus = 0;
+            std::string answer = runCaptured(
+                "\"" + clangPath + "\" --print-prog-name=" + name + " 2>&1", queryStatus);
+            while (!answer.empty() && (answer.back() == '\n' || answer.back() == '\r')) {
+                answer.pop_back();
+            }
+            // clang echoes the bare name when it cannot resolve it, and a path when it can.
+            // A path is only believed if the file is actually there, so this cannot report
+            // a linker that is missing.
+            //
+            // The extension is absent from clang's answer: --print-prog-name=lld-link
+            // prints "C:\Program Files\LLVM\bin\lld-link", while the file on disk is
+            // lld-link.exe. Testing the string as given reports "no linker" on a machine
+            // that has one, which is the same wrong answer in a new place, so the
+            // platform's suffix is tried as well before concluding anything.
+            std::string resolvedPath;
+            if (!answer.empty() && answer != name) {
+                if (fs::exists(answer)) {
+                    resolvedPath = answer;
+                }
+#ifdef _WIN32
+                else if (fs::exists(answer + ".exe")) {
+                    resolvedPath = answer + ".exe";
+                }
+#endif
+            }
+            const bool resolved = !resolvedPath.empty();
+            if (resolved) {
+                linker = classifyLinker("\"" + resolvedPath + "\"");
+                if (linker == "unknown") {
+                    // The path resolved but the name is not one this build parses. Report
+                    // what was found rather than pretending not to know.
+                    linker = name;
+                }
+                linkerDetail = "asked clang, resolved to " + resolvedPath;
+                break;
             }
         }
-        std::error_code removeError;
-        fs::remove(probe, removeError);
-        fs::remove(probeLog, removeError);
-        const std::string linker = classifyLinker(dryRun);
-        std::cout << "  linker:   " << linker;
         if (linker == "unknown") {
-            std::cout << "  (clang -### named no linker this build recognises)";
+            if (triple.empty()) {
+                linkerDetail = "clang -dumpmachine produced nothing, so no linker could be asked about";
+            } else {
+                std::string tried;
+                for (const auto& name : candidateNames) {
+                    tried += (tried.empty() ? "" : ", ") + name;
+                }
+                linkerDetail = "clang resolved none of " + tried +
+                               " to an existing file on target " + triple;
+            }
         }
-        std::cout << '\n';
+        std::cout << "  linker:   " << linker << '\n';
+        if (!linkerDetail.empty()) {
+            std::cout << "            " << linkerDetail << '\n';
+        }
     }
 
     // Available backends. The interpreter always exists; the two LLVM backends depend on
