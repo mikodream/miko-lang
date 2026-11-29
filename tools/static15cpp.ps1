@@ -6,8 +6,20 @@
 
 $root = $args[0]
 if (-not $root) { $root = "." }
+. (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
 $cpp = $args[1]
-if (-not $cpp) { $cpp = "C:\llvmtest\build22\Release\miko.exe" }
+if (-not $cpp) {
+    # This used to default to C:\llvmtest\build22\Release\miko.exe - a path that exists
+    # on exactly one machine. Resolved like every other harness now, and suffix-aware so
+    # it also works on Unix. Still not wired into CI: it is a by-hand probe for reading
+    # how the C++ front end words a diagnostic.
+    $cpp = Resolve-MikoExecutable -Candidates @(
+        (Join-Path $root "build-vs-llvm/Release/miko$((Get-MikoExeSuffix))"),
+        (Join-Path $root "build/miko$((Get-MikoExeSuffix))"),
+        (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
+    )
+}
+if (-not $cpp) { Write-Host "static15cpp: no C++ compiler found"; exit 78 }
 
 $files = Get-ChildItem (Join-Path $root "out/static15/*.miko") | Sort-Object Name
 $rej = 0

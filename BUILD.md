@@ -166,6 +166,40 @@ difftest: FAILED vec_type_error declares both .reject and .error; exactly one ex
 
 这条优先规则不是洁癖。`examples/vec_index_error.miko` 名字以 `_error` 结尾，看起来是"该被拒绝"，但它是个**越界下标**：解释器和 C++ 后端都能编译成功，运行时才失败。加一个 `.error` 标记，它就从"编译期拒绝"改判为"运行期失败"，判定才和程序实际语义一致。
 
+### 门禁矩阵：哪个 job 跑什么
+
+CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签发版。
+
+| 检查 | Windows (`gate`) | Linux (`gate`) | 发布矩阵 | 说明 |
+|---|:--:|:--:|:--:|---|
+| `difftest.ps1`（三引擎差分） | ✅ | ✅ | ✅ | 目标是跨平台结果一致 |
+| `static15.ps1`（诊断位置与插入符） | ✅ | ✅ | ✅ | |
+| `type-matrix.ps1`（类型规则一致性） | ✅ | ✅ | ✅ | |
+| `tests/frontend/run.ps1`（前端拒绝契约） | ✅ | ✅ | — | 直接对编译器的 lexer/parser 断言，不经过程序输出 |
+| `dwarfcheck.ps1` | ✅ `-IROnly` | ✅ 全量 | ✅ 全量 | Windows 上 MSVC 链接出的 exe 没有调试段，只能查 IR 元数据；见下 |
+| `bootstrap.ps1 -Generations 3`（收敛） | ✅ | ✅ | ✅ | |
+| `ctest -L p0-stdlib`（`miko_stdlib_diff`） | ⏸ 未接入 | ⏸ 未接入 | — | 见下「为什么它还没进门禁」 |
+
+**为什么 `ctest -L p0-stdlib` 还没进门禁。** 它跑的是 `miko_stdlib_diff`，而这个测试在 P0-STD-001/003/004 修完之前**按设计就是失败的**：实测 `pass=1/5 real-defects=4`，退出码 `4`。直接接进 gate，门禁就会为一个已经登记过的原因变红；而在 workflow 里钉一个"期望失败数"常量，则是定点哈希常量那个病的复发 —— 底下的数字一动，常量就开始说谎。
+
+它进门禁的条件是**让台账承载期望，而不是让 workflow 承载**：把那几个失败的 stdlib 用例登记进 `tools/known-defects.psd1`，断言「退出码 == 台账里该套件的登记条数」。这样修掉一条却不删台账会红，冒出新缺陷也会红。这需要用例到 P0-STD 编号的映射、以及 `tools/stdlib-diff.ps1` 的后缀感知，两者都属 T3 范围。
+
+**`dwarfcheck` 为什么在 Windows 上只能查 IR。** MSVC 工具链链接出的可执行文件**一个调试段都没有** —— DWARF 没有，CodeView 也没有 —— 所以在那里断言"exe 里有 DWARF"等于在报链接器的事实，不是编译器的事实。编译器能控制的是 IR 里的元数据，`-IROnly` 查的就是这个。Linux job 用同一个 clang 既产 IR 又链接，所以那边跑全量（段、行表都查）。
+
+`miko_stdlib_diff` 当前**预期失败**：三条缺陷登记在 `tools/known-defects.psd1`（P0-STD-001 / 003 / 004，各自带 owner 与任务号）。台账是唯一事实来源，注释里不重复列清单 —— 两份清单会漂移，然后开始互相矛盾。
+
+### 三态退出与 ctest 的 `SKIP_RETURN_CODE`
+
+所有 harness 与 ctest 共用一套退出码（`tools/lib/miko-outcome.ps1`）：
+
+| 退出码 | 含义 | ctest |
+|---|---|---|
+| `0` | 全部通过 | Passed |
+| `1..N` | 有 N 个用例真的失败 | Failed |
+| `78` | 没有失败，但**仪器跑不起来**（`EX_CONFIG`） | **Skipped** |
+
+三个 harness 测试都带 `SKIP_RETURN_CODE 78`。理由很实际：缺 clang、缺 SDK、没有可写的 TMP，都不是语言缺陷；把它们算进失败数，就会得到"负例因为链接失败而通过、正例因为链接失败而失败"这种两个数字同时说谎的结果。跳过是诚实的第三种状态。
+
 ## 7. 重新干净构建
 
 如果构建目录状态混乱，可以删除旧的 `build` 目录后重新构建：

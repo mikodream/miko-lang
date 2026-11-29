@@ -7,9 +7,10 @@ name: gate
 #                        and requires identical output; every
 #                        examples/*_error.miko must be rejected. One engine
 #                        disagreeing fails the build.
-#   tools/bootstrap.ps1  compiles the self-hosted compiler with itself twice and
-#                        requires both generations to emit identical IR and to
-#                        compile every case correctly.
+#   tools/bootstrap.ps1  compiles the self-hosted compiler with itself and requires
+#                        *adjacent* generations to emit identical IR (genN == genN+1,
+#                        so three generations give two independent pairs) and each
+#                        generation to compile every case correctly.
 #
 # Together they catch the failure mode this project keeps producing: a backend
 # that compiles a program happily and gives the wrong answer.
@@ -129,9 +130,19 @@ jobs:
         run: cmake --build build-vs-llvm --config Release --target miko
 
       # difftest exercises a third engine, the self-hosted compiler, so it has to
-      # exist first. Building it from source rather than trusting dist/miko.exe
-      # keeps the check honest: a stale committed binary would let a regression
-      # in the self-hosted backend pass unnoticed.
+      # exist first. Building it from source rather than trusting a committed binary
+      # keeps the check honest: a stale artifact would let a regression in the
+      # self-hosted backend pass unnoticed.
+      #
+      # This delegates to tools/rebuild-stage0.ps1 instead of repeating the sequence
+      # inline, for one reason that matters: the rebuild records the artifact's
+      # provenance (which source fingerprint it was built from) in
+      # tools/fixedpoint-ledger.json. With the sequence inlined here, bootstrap saw
+      # `no-provenance` and rebuilt the same compiler a second time.
+      #
+      # -Force because a fresh CI checkout has no artifact to compare against and no
+      # ledger entry for the runner's platform; without it the step would be a no-op
+      # and difftest would use whatever happened to be lying around.
       - name: Build the self-hosted compiler
         shell: pwsh
         run: |
@@ -140,16 +151,14 @@ jobs:
           # the IR writer reports "no such file or directory" for a path it was never
           # able to create.
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          # dist/miko.toolchain names the link script and is deliberately not tracked
-          # (it records a build-time path). Without it the compiler falls back to a
-          # bare clang command, which is not how a release is built, so the gate would
-          # be testing a path nobody ships.
-          "dist\miko-link.bat" | Out-File -Encoding ascii -NoNewline miko.toolchain
-          & build-vs-llvm\Release\miko.exe compiler\main_ll.miko --compile --emit-ir -o out\self.ll
-          if ($LASTEXITCODE -ne 0) { throw "self-hosted IR emission failed" }
-          cmd /c "dist\miko-link.bat out\self.ll out\miko_self.exe"
-          if (-not (Test-Path out\miko_self.exe)) { throw "self-hosted link failed" }
-          Copy-Item out\miko_self.exe dist\miko.exe -Force
+          pwsh -NoProfile -File tools\rebuild-stage0.ps1 -RepoRoot . -Force
+          if ($LASTEXITCODE -ne 0) {
+            # 78 means a prerequisite was missing, which is not a compiler defect and
+            # must not be reported as one.
+            if ($LASTEXITCODE -eq 78) { throw "the build environment is not ready (EX_CONFIG)" }
+            throw "building the self-hosted compiler failed"
+          }
+          if (-not (Test-Path dist\miko.exe)) { throw "the self-hosted compiler was not produced" }
 
       - name: Differential test across all three engines
         shell: pwsh
@@ -173,11 +182,44 @@ jobs:
           pwsh -NoProfile -File tools\type-matrix.ps1 -RepoRoot .
           if ($LASTEXITCODE -ne 0) { throw "type rule matrix diverged" }
 
-      - name: Bootstrap the self-hosted compiler twice
+      # NOT wired yet: `ctest -L p0-stdlib` runs miko_stdlib_diff, which fails by design
+      # while P0-STD-001/003/004 are open. Measured on 2026-11-29 it exits 4 (the harness
+      # reports pass=1/5, real-defects=4), so adding the step here would turn the gate red
+      # for a known, already-recorded reason - and pinning the expected number in this
+      # file would be the same mistake the fixed-point literal was: a constant that
+      # silently rots when the underlying facts move.
+      #
+      # It goes in when the ledger can carry the expectation instead of the workflow:
+      # register the failing stdlib cases in tools/known-defects.psd1 and assert
+      # `exit code == number of ledgered stdlib defects`. Then fixing one defect without
+      # deleting its ledger entry fails the gate, and a new defect fails it too. That
+      # needs the case-to-P0-STD mapping and stdlib-diff's suffix awareness, both of
+      # which belong to T3.
+
+      # The front-end probe compiles a C++ program against the compiler's own lexer and
+      # parser, so it verifies the diagnostic contract directly rather than through
+      # program output. It runs here because nothing else covers it.
+      - name: Front-end rejection contract
         shell: pwsh
         run: |
-          pwsh -NoProfile -File tools\bootstrap.ps1 -RepoRoot . -Generations 2
-          if ($LASTEXITCODE -ne 0) { throw "bootstrap failed: generations diverged" }
+          pwsh -NoProfile -File tests\frontend\run.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "front-end regression suite failed: $LASTEXITCODE" }
+
+      # Three generations, not two. The assertion is between adjacent generations, so
+      # two generations give exactly one pair, and one pair cannot distinguish "the
+      # compiler does not converge" from "the ladder started on a stale artifact": with
+      # a stale stage0, gen1 reproduces the old compiler and gen2 the current one, so the
+      # single available pair disagrees and the check fails for a reason that is not a
+      # compiler defect. Three generations give two pairs, and convergence is then a
+      # statement about the compiler rather than about the starting point.
+      - name: Bootstrap the self-hosted compiler
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\bootstrap.ps1 -RepoRoot . -Generations 3
+          if ($LASTEXITCODE -ne 0) {
+            if ($LASTEXITCODE -eq 78) { throw "the bootstrap environment is not ready (EX_CONFIG)" }
+            throw "bootstrap failed: generations did not converge"
+          }
 
       - name: Debug information reaches the IR
         shell: pwsh
@@ -201,8 +243,109 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gate-artefacts
+          # Harness scratch directories are unique per invocation now
+          # (out/<harness>/<pid>-<timestamp>-<rand>/), so a flat out/*.ll glob matches
+          # nothing. Recursive globs collect them whatever the layout is.
           path: |
-            out/*.ast
-            out/*.sema
-            out/*.ll
+            out/**/*.ast
+            out/**/*.sema
+            out/**/*.ll
+            out/**/*.err
           retention-days: 7
+          if-no-files-found: ignore
+
+  # The same engines on a second platform, minus the ones that cannot run there.
+  #
+  # What is deliberately absent: `ctest -L p0-stdlib` links the C++ compiler against
+  # MSVC-built LLVM on the Windows job, and the stdlib differential harness needs a
+  # toolchain this job does not install. Both stay on Windows until they are ported,
+  # which is a task of its own rather than something to smuggle in here.
+  #
+  # What this job is for: the fixed point and the differential results have only ever
+  # been observed on one operating system. The emitted IR carries no target triple and
+  # no datalayout, so the same sources are expected to converge to the same IR hash
+  # everywhere - the ledger records the hash per platform precisely so that claim can
+  # be checked instead of assumed.
+  linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require LF in Miko sources
+        run: pwsh -NoProfile -File tools/check-line-endings.ps1 -RepoRoot .
+
+      # LLVM 18 from the distribution: it ships LLVMConfig.cmake and a matching clang,
+      # and 18 is the version this compiler is verified against on Linux. The unversioned
+      # binaries in /usr/lib/llvm-18/bin are what the harnesses look up by name
+      # (clang, llvm-dwarfdump), so that directory goes on PATH rather than relying on
+      # the -18 suffixed names apt also installs.
+      - name: Install LLVM and a C++ toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18 llvm-18-dev clang-18 gcc cmake ninja-build
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+          echo "LLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm" >> "$GITHUB_ENV"
+
+      - name: Report toolchain
+        run: |
+          clang --version
+          gcc --version
+          cmake --version
+          pwsh --version
+
+      - name: Configure
+        run: cmake -S . -B build-vs-llvm -G Ninja -DMIKO_ENABLE_LLVM=ON -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build the C++ compiler
+        run: cmake --build build-vs-llvm --target miko
+
+      # Same reasoning as the Windows job: build the self-hosted compiler from the
+      # sources under test and record where it came from, so a stale artifact cannot
+      # make a regression look green.
+      - name: Build the self-hosted compiler
+        run: |
+          mkdir -p out
+          pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot . -Force
+          test -x dist/miko
+
+      - name: Differential test across all three engines
+        run: pwsh -NoProfile -File tools/difftest.ps1 -RepoRoot .
+
+      - name: Static errors carry file:line:col and a caret
+        run: pwsh -NoProfile -File tools/static15.ps1 .
+
+      - name: Type rules agree across C++ and self-hosted frontends
+        run: pwsh -NoProfile -File tools/type-matrix.ps1 -RepoRoot .
+
+      - name: Front-end rejection contract
+        run: pwsh -NoProfile -File tests/frontend/run.ps1 -RepoRoot .
+
+      # Full check here, not -IROnly: this job links with the same clang that produced
+      # the IR, so DWARF sections and the line table are expected to survive into the
+      # executable. That is the part the Windows job cannot observe.
+      - name: Debug information survives into the executable
+        run: pwsh -NoProfile -File tools/dwarfcheck.ps1 -RepoRoot .
+
+      - name: Bootstrap the self-hosted compiler
+        run: pwsh -NoProfile -File tools/bootstrap.ps1 -RepoRoot . -Generations 3
+
+      - name: Publish the fixed-point ledger
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixedpoint-ledger-linux
+          path: tools/fixedpoint-ledger.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep the artefacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-artefacts-linux
+          path: |
+            out/**/*.ll
+            out/**/*.err
+          retention-days: 7
+          if-no-files-found: ignore

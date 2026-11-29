@@ -1018,29 +1018,41 @@ if(MIKO_ENABLE_LLVM)
     # tests above this catches two implementations that disagree with each
     # other, which is how the `for`-loop, short-circuit, i64-literal and escape
     # defects were found.
+    #
+    # dist/miko is spelled with a generator expression rather than a literal
+    # `.exe`: the artifact has no suffix on Unix, and a hardcoded `dist/miko.exe`
+    # made every one of these tests fail on Linux with "compiler not found".
+    # SKIP_RETURN_CODE 78: the harnesses exit 78 (EX_CONFIG) when a prerequisite
+    # such as clang or a writable TMP is missing. That is not a language defect,
+    # and ctest is told to report it as skipped instead of failed.
     add_test(NAME miko_difftest
         COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/difftest.ps1
             -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
             -CppCompiler $<TARGET_FILE:miko>
-            -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/miko.exe
+            -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
             -WorkDir ${MIKO_BOOTSTRAP_OUT_DIR}/difftest
             -TimeoutMs 60000
     )
-    set_tests_properties(miko_difftest PROPERTIES TIMEOUT 1800)
+    set_tests_properties(miko_difftest PROPERTIES TIMEOUT 1800 SKIP_RETURN_CODE 78)
 
     # Behavioural bootstrap check. `miko_llvm_selfhosted_miko_exe` above only
     # compares IR text between two generations, which stays green even when the
     # compiler that IR produces crashes on every input. This one compiles the
     # compiler with itself and then requires each generation to compile the
     # whole tests/diff suite correctly.
+    #
+    # -Generations 3, not 2: convergence is asserted between adjacent generations,
+    # and one pair cannot distinguish a diverging compiler from a stale starting
+    # artifact - both show up as a single disagreeing pair. bootstrap.ps1 rejects
+    # fewer than three generations for that reason.
     add_test(NAME miko_bootstrap_behaviour
         COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/bootstrap.ps1
             -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
-            -StartCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/miko.exe
-            -Generations 2
+            -StartCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
+            -Generations 3
             -WorkDir ${MIKO_BOOTSTRAP_OUT_DIR}/bootstrap-behaviour
     )
-    set_tests_properties(miko_bootstrap_behaviour PROPERTIES TIMEOUT 3600)
+    set_tests_properties(miko_bootstrap_behaviour PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 78)
 endif()
 
 # P0 stdlib gate, registered outside the LLVM block on purpose. It sits on its own
@@ -1058,24 +1070,37 @@ endif()
 # in CI, and an explicit path turns a missing dist/miko.exe into 78 instead of a
 # silent fallback to whatever build/miko.exe happens to be lying around.
 #
-# This test is EXPECTED TO FAIL today: P0-STD-001, P0-STD-003 and P0-STD-004 are
-# open, and the harness reports 1 / 5 cases passing. That is the point - the gate is
-# wired before the fixes so the defects show up in `ctest` instead of in a review.
-# Do not make it green by relaxing an assertion, editing a .expected file, or adding
-# a skip: the only acceptable way for this test to pass is for the three cases to
-# actually start passing.
+# This test is EXPECTED TO FAIL today, and the failures are the three defects
+# registered in tools/known-defects.psd1:
+#
+#   P0-STD-001  owner miko-stdlib    to_string(char) is wrong
+#   P0-STD-003  owner miko-runtime   the self-hosted backend has no vec<T> lowering
+#   P0-STD-004  owner miko-stdlib    the remaining stdlib case
+#
+# The ledger is the single source of truth for what is known to be broken, who owns
+# it and which task removes it; this comment deliberately does not restate the
+# per-case detail, because two lists of open defects drift apart and then disagree
+# about how many there are. Read the ledger. Do not make this test green by relaxing
+# an assertion, editing a .expected file, or adding a skip: the only acceptable way
+# for it to pass is for those three to actually be fixed, at which point the ledger
+# entries must be deleted in the same change.
 #
 # The harness keeps its scratch output under out/stdlib-diff (git-ignored) by default,
 # and WORKING_DIRECTORY is the repo root because the script resolves tests/stdlib,
 # dist/ and the example imports relative to it.
+#
+# SKIP_RETURN_CODE 78 keeps "the harness could not run" out of the failure count.
+# dist/miko is spelled with a generator expression because the artifact has no suffix
+# on Unix.
 add_test(NAME miko_stdlib_diff
     COMMAND pwsh -NoProfile -File tools/stdlib-diff.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
         -CppCompiler $<TARGET_FILE:miko>
-        -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/miko.exe
+        -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
 )
 set_tests_properties(miko_stdlib_diff PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     TIMEOUT 300
     LABELS p0-stdlib
+    SKIP_RETURN_CODE 78
 )

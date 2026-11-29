@@ -8,23 +8,23 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path $RepoRoot).Path
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
 # Private per-invocation scratch. The old fixed out/type-matrix was recursively deleted
 # on startup, which under concurrent runs removed another run's sources mid-compile.
 $work = (New-HarnessWorkDir -RepoRoot $root -Name 'type-matrix').Path
 
 if (-not $CppCompiler) {
     foreach ($candidate in @(
-        (Join-Path $root 'build-vs-llvm/Release/miko.exe'),
-        (Join-Path $root 'build/miko.exe'),
-        (Join-Path $root 'dist/miko.exe')
+        (Join-Path $root "build-vs-llvm/Release/miko$((Get-MikoExeSuffix))"),
+        (Join-Path $root "build/miko$((Get-MikoExeSuffix))"),
+        (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
     )) {
         if (Test-Path $candidate) { $CppCompiler = $candidate; break }
     }
 }
 if (-not $SelfCompiler) {
     foreach ($candidate in @(
-        (Join-Path $root 'dist/miko.exe'),
-        (Join-Path $root 'dist/miko')
+        (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
     )) {
         if (Test-Path $candidate) { $SelfCompiler = $candidate; break }
     }

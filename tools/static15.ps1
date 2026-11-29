@@ -31,6 +31,7 @@ $cases = [ordered]@{
 $root = $RepoRoot
 if (-not $root) { $root = "." }
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
 
 # Two directories, and the difference matters:
 #   out/static15      the *cases*. Stable on purpose, because type-matrix.ps1 and
@@ -45,7 +46,9 @@ $work = (New-HarnessWorkDir -RepoRoot $root -Name 'static15-artifacts').Path
 
 $compiler = $Compiler
 if (-not $compiler) {
-    $compiler = Join-Path $root "dist/miko.exe"
+    # The artifact has no suffix on Unix; a hardcoded .exe made this script fail on
+    # Linux with "compiler not found" before it checked a single diagnostic.
+    $compiler = Join-Path $root "dist/miko$((Get-MikoExeSuffix))"
     if (-not (Test-Path $compiler)) { $compiler = Join-Path $root "dist/miko" }
 }
 

@@ -283,27 +283,38 @@ jobs:
           pwsh -NoProfile -File tools\type-matrix.ps1 -RepoRoot . -CppCompiler build/miko -SelfCompiler stage1/miko
           if ($LASTEXITCODE -ne 0) { throw "type rule matrix diverged" }
 
-      # The fixed point was only ever proven on the gate's one machine. It turns out
-      # the hash is the same everywhere - FAFD73FC5B317FF3 on all four of these
-      # platforms and on Windows - because the IR carries no target triple and no
-      # datalayout: the triple is supplied when the IR is linked, not when it is
-      # emitted. That is worth asserting rather than assuming, since a backend change
-      # that started baking the triple into the IR would show up here as four
-      # differing hashes.
+      # The fixed point has to be a property of the compiler, not of one machine. The
+      # emitted IR carries no target triple and no datalayout - the triple is supplied
+      # when the IR is linked, not when it is emitted - so every platform is expected to
+      # converge to the same IR hash.
+      #
+      # This used to compare against a hardcoded 16-hex-digit IR hash. That constant is
+      # gone, for two reasons. It was a hash from an older source tree (the hash follows
+      # the sources, so a stale constant fails on correct code), and a constant in a
+      # workflow cannot express "all platforms agree with each other" - only "all
+      # platforms agree with whatever someone pasted here once".
+      #
+      # Now: assert adjacency convergence here, record the result in the ledger, upload it
+      # as an artifact, and let the publish job compare the six platforms against each
+      # other. A backend change that started baking a target-specific constant into the IR
+      # still fails, but it fails as a disagreement between platforms rather than as a
+      # mismatch with a frozen number.
       - name: Self-hosting reaches a fixed point here too
         shell: pwsh
         run: |
-          pwsh -NoProfile -File tools/bootstrap.ps1 -RepoRoot . -StartCompiler stage1/miko
-          if ($LASTEXITCODE -ne 0) { throw "bootstrap fixed point did not hold" }
-          # The fixed point has to be the same number here as on the other five
-          # platforms, because the IR carries no triple and no datalayout. Pinning it
-          # turns "we looked once and they matched" into a check: if the backend ever
-          # starts emitting a target-specific constant, this job fails with a hash
-          # that differs from the rest.
-          $expected = 'FAFD73FC5B317FF3'
-          $hash = (Get-FileHash 'out/bootstrap-check/gen2.ll' -Algorithm SHA256).Hash.Substring(0, 16)
-          Write-Host "bootstrap: gen2 hash $hash (expected $expected)"
-          if ($hash -ne $expected) { throw "bootstrap fixed point differs from the other platforms: $hash" }
+          pwsh -NoProfile -File tools/bootstrap.ps1 -RepoRoot . -StartCompiler stage1/miko -Generations 3
+          if ($LASTEXITCODE -ne 0) {
+            if ($LASTEXITCODE -eq 78) { throw "the bootstrap environment is not ready (EX_CONFIG)" }
+            throw "bootstrap fixed point did not hold"
+          }
+
+      - name: Publish this platform's fixed-point record
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixedpoint-${{ matrix.name }}
+          path: tools/fixedpoint-ledger.json
+          retention-days: 14
+          if-no-files-found: error
 
       # ---- assemble the package --------------------------------------------
       # The layout is flat on purpose. The compiler resolves two things by relative
@@ -697,6 +708,63 @@ jobs:
           echo "publishing $count archives"
           [ "$count" -ge 6 ] || { echo "expected six archives, got $count" >&2; exit 1; }
 
+      # Cross-platform convergence, checked as agreement between platforms rather than
+      # against a literal hash in this file.
+      #
+      # Only three fields are compared: the source fingerprint (they must describe the
+      # same sources), converged (they must all have converged) and convergedHash (they
+      # must agree). stage0Sha256 is deliberately NOT compared: linking identical sources
+      # twice produces different executables - the PE header carries a timestamp - so a
+      # hash disagreement there is expected and means nothing. The reproducible artifact
+      # is the IR.
+      - name: Every platform converged to the same IR
+        shell: pwsh
+        run: |
+          $records = @()
+          foreach ($file in (Get-ChildItem artifacts -Recurse -Filter 'fixedpoint-ledger.json')) {
+            $platform = $file.Directory.Name -replace '^fixedpoint-', ''
+            $data = Get-Content $file.FullName -Raw | ConvertFrom-Json
+            foreach ($entry in $data.entries.PSObject.Properties) {
+              $record = $entry.Value
+              if ($null -eq $record.convergence) { continue }
+              $records += [pscustomobject]@{
+                Platform    = $platform
+                Fingerprint = $record.sourceFingerprint
+                Converged   = [bool]$record.convergence.converged
+                Hash        = $record.convergence.convergedHash
+              }
+            }
+          }
+          if ($records.Count -eq 0) { throw "no fixed-point records were produced by any platform" }
+
+          Write-Host 'fixed point by platform:'
+          $records | Sort-Object Platform | Format-Table -AutoSize | Out-String | Write-Host
+
+          $notConverged = @($records | Where-Object { -not $_.Converged })
+          if ($notConverged.Count -gt 0) {
+            throw ("not converged on: {0}" -f (($notConverged.Platform) -join ', '))
+          }
+
+          # One fingerprint across all platforms: they built the same sources. If they
+          # differ, the matrix built different things and comparing hashes is meaningless.
+          $fingerprints = @($records.Fingerprint | Sort-Object -Unique)
+          if ($fingerprints.Count -ne 1) {
+            throw ("platforms built different sources: {0}" -f ($fingerprints -join ', '))
+          }
+
+          $hashes = @($records.Hash | Sort-Object -Unique)
+          if ($hashes.Count -ne 1) {
+            Write-Host 'platforms converged to different IR hashes:'
+            $records | Sort-Object Platform | ForEach-Object { Write-Host ("  {0}  {1}" -f $_.Platform, $_.Hash) }
+            throw "the fixed point is not platform-independent; a backend change is baking the target into the IR"
+          }
+
+          $hash = $hashes[0].Substring(0, 16)
+          Write-Host ("all {0} platforms converged to {1}" -f $records.Count, $hash)
+          "FIXEDPOINT_HASH=$hash" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "FIXEDPOINT_FINGERPRINT=$($fingerprints[0].Substring(0,16))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "FIXEDPOINT_PLATFORMS=$($records.Count)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       # The tag is created here rather than by a separate step so that a tag never
       # exists without a release behind it.
       - uses: softprops/action-gh-release@v2
@@ -718,6 +786,16 @@ jobs:
             statically linked, so they need no Visual Studio and no runtime DLLs. The
             macOS arm64 build carries its own C++ runtime for the same reason: it is
             linked against LLVM 22, and Apple's libc++ is not the same vintage.
+
+            **Fixed point.** All ${{ env.FIXEDPOINT_PLATFORMS }} platforms were built from
+            the same sources (fingerprint `${{ env.FIXEDPOINT_FINGERPRINT }}`) and their
+            self-hosted compilers converged to the same IR: `${{ env.FIXEDPOINT_HASH }}`.
+            This is checked as agreement between the platforms, not against a constant
+            kept in the workflow: the emitted IR carries no target triple and no
+            datalayout, so agreement is the claim that matters, and a backend change that
+            started baking the target into the IR would break it. The executable hash is
+            not comparable across builds - linking the same sources twice gives different
+            bytes - which is why the converged IR is what gets compared.
 
             Unpack an archive and work from the directory it creates:
 

@@ -29,8 +29,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
 $RepoRoot = (Resolve-Path $RepoRoot).Path
-if ($Compiler -eq "") { $Compiler = Join-Path $RepoRoot "dist/miko.exe" }
+# No .exe literal: the artifact has no suffix on Unix.
+if ($Compiler -eq "") { $Compiler = Join-Path $RepoRoot "dist/miko$((Get-MikoExeSuffix))" }
 if ($DwarfDump -eq "") {
     foreach ($candidate in @("llvm-dwarfdump", "llvm-dwarfdump.exe")) {
         $found = Get-Command $candidate -ErrorAction SilentlyContinue

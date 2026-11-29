@@ -54,6 +54,10 @@ param(
     [switch]$NoRebuild,
     [switch]$SkipCases,
     [switch]$NoLedger,
+    # Diagnostics only. With fewer than three generations, convergence cannot be
+    # distinguished from a stale starting point; this switch exists so that limitation
+    # can be investigated on purpose, and it prints a warning in the summary.
+    [switch]$AllowUnconvergedProbe,
     [switch]$Json,
     [switch]$Help
 )
@@ -67,8 +71,11 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Write-Host 'bootstrap.ps1 - prove the self-hosted compiler converges and compiles correctly.'
     Write-Host ''
-    Write-Host '  -Generations <n>   ladder length; the fixed point is asserted between adjacent'
-    Write-Host '                     generations, so n>=2 (default 3)'
+    Write-Host '  -Generations <n>   ladder length (default 3). Must be >= 3: convergence is asserted'
+    Write-Host '                     between adjacent generations, and two pairs are needed to tell a'
+    Write-Host '                     diverging compiler from a stale starting artifact'
+    Write-Host '  -AllowUnconvergedProbe'
+    Write-Host '                     allow n < 3 for diagnosis (the verdict proves nothing)'
     Write-Host '  -NoRebuild         do not rebuild a stale starting compiler; report it and go on'
     Write-Host '  -SkipCases         skip the behavioural check (convergence only)'
     Write-Host '  -StartCompiler     starting compiler (default: dist/miko[.exe])'
@@ -95,8 +102,21 @@ $WorkDir = $workDirInfo.Path
 $onWindows = ($env:OS -eq 'Windows_NT')
 $linkScript = if ($onWindows) { Join-Path $RepoRoot 'dist/miko-link.bat' } else { Join-Path $RepoRoot 'dist/miko-link.sh' }
 
-if ($Generations -lt 2) {
-    Write-Host 'bootstrap: -Generations must be at least 2: convergence is asserted between adjacent generations'
+if ($Generations -lt 3 -and -not $AllowUnconvergedProbe) {
+    # Two generations give exactly one adjacent pair, and one pair cannot tell these two
+    # situations apart:
+    #   the compiler does not converge        (gen1 != gen2 because the backend drifts)
+    #   the ladder started on a stale artifact (gen1 reproduces the OLD compiler)
+    # Both look identical: a single disagreeing pair. Measured 2026-11-29 with a stale
+    # dist/miko.exe, -Generations 2 reported
+    #   IR does not converge: no adjacent generations agree (acfad290..., c2969083...)
+    # and exited 1, while -Generations 3 on the same input converged cleanly at gen2==gen3.
+    # So n<3 is not a cheaper check, it is a check that cannot answer the question. Lower
+    # it only to reproduce something, never as a gate.
+    Write-Host ("bootstrap: -Generations {0} cannot assert convergence: two adjacent pairs are needed to" -f $Generations)
+    Write-Host 'bootstrap:   distinguish "the compiler does not converge" from "the ladder started on a stale'
+    Write-Host 'bootstrap:   artifact". One pair disagrees in both cases.'
+    Write-Host 'bootstrap:   use -Generations 3 (default), or -AllowUnconvergedProbe to diagnose deliberately.'
     exit 1
 }
 if (-not (Test-Path $linkScript)) {
@@ -299,6 +319,10 @@ for ($i = 0; $i -lt $ladder.Count - 1; $i++) {
 }
 
 $converged = ($null -ne $convergedPair)
+if ($AllowUnconvergedProbe -and $Generations -lt 3) {
+    Write-Host ("bootstrap: WARNING: -AllowUnconvergedProbe with -Generations {0}. The verdict below cannot" -f $Generations) -ForegroundColor Yellow
+    Write-Host 'bootstrap: WARNING:   distinguish a diverging compiler from a stale starting artifact. Do not gate on it.' -ForegroundColor Yellow
+}
 if ($ladder.Count -ge 2) {
     if ($converged) {
         Write-Host ("bootstrap: IR fixed point holds: gen{0} == gen{1} == {2}" -f `
