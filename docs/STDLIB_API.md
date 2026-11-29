@@ -21,9 +21,11 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 | 能力 | interp | cpp-llvm | self-llvm | 说明 |
 |---|---|---|---|---|
-| `core.math` 全部函数 | ✓ | ✓ | ✓ | |
-| `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节 |
+| `core.math` 全部函数 | ✓ | ✓ | ✓ | **（暂无执行支撑）**，见下节 |
+| `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；其中只有 `upper`/`lower`/`trim`/`reverse` 被真实调用 |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
+| `core.collections` 全部函数（16） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
+| `core.collections.map_keys` / `int_map_keys` | ✓ | ✓ | ✗ | 返回 `vec<string>`，与上一行同一边界；另两引擎无此限制 |
 | `vec<T>` 类型声明 | ✓ | ✓ | ✗ | **P0-STD-003，设计决定不补（路线 c）** |
 | `vec_new/push/pop/get/set/len/clear/reserve` | ✓ | ✓ | ✗ | 同上 |
 | 函数级模块拼接（只编可达函数） | — | — | ✓ | 自举专属机制，另两引擎整模块编译 |
@@ -34,11 +36,40 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `vec<string>` | ✓ | ✓ | ✗ | T16 修好：头部是 GC 对象，元素由 `miko_gc_scan_vec` 标记 |
 | `vec<struct>`（含 `string` 字段） | ✓ | **✗** | ✗ | **T16 新增的 cpp 拒绝**；T16b 第一优先项，理由见下 |
 | `vec<[string; N]>` | ✓ | **✗** | ✗ | 同上；另含 `Type::arrayOf` 的 kind 陷阱，见 `T16_PLAN.md` §2.2 |
-| `vec<vec<T>>`（嵌套） | ✓ | **✗** | ✗ | 内层头部布局问题，随 T16b |
+| `vec<vec<T>>`（嵌套） | ✓ | **✗** | ✗ | 内层头部布局问题，随 T16b；**（暂无执行支撑）** |
 
-`to_string_char` 越界那一行**曾经**是一条待修的不一致：解释器抛 `to_string_char code out of range`，两个编译后端按 `(char)value` 静默截断。T4b 已把它对齐 —— 三引擎现在都由 `miko_to_string_char` 报同一条错误（`runtime/miko_runtime.c:1796` 与 `src/runtime/Interpreter.cpp` 的同一守卫），并由 `tests/diff/36_to_string_char_range`、`37_to_string_char_negative` 守护。理由是字节域 `0..255` 之外没有"近似正确"的答案，静默截断会让越界错误变成一个看起来合法的字符。
+### 哪些 ✓ 今天没有执行支撑（读这张表前必须知道）
 
-`gc_stat` 那一行是**能力边界**，不是待修项。解释器的字符串是 `std::string` + RAII，**没有"未回收的垃圾"这个概念**，所以 `live_bytes`/`free_bytes` 在那边没有可对应的量。若给它造一组数字，测到的是"活 Value 持有的字节"，与原生回收器的"未回收块字节"同名而不同义 —— 那比拒绝更坏，因为两个不同的测量会共用一个名字并诱发直接比较。因此解释器**抛可读错误**（`gc_stat: the interpreter has no garbage collector`）而不是返回 0 或 -1：一个数字会被算术静默吞掉。这条边界由 `tests/diff/42_gc_stat_interp_refusal` 守护（该用例断言"拒绝"这件事本身），并由 `[backends=cpp-llvm,self-llvm]` 声明加 `UNEXPECTED-PASS` 保护 —— 将来若解释器有了回收器，声明过期会被判红。
+矩阵里一个 ✓ 表示"我们主张它在那个引擎上可用"。**主张与证据是两件事**，下面这张表说的是证据。
+
+按"被 `tests/diff` 或 `tests/stdlib` 里**真实调用**过"统计 57 个导出函数（只算调用，不算注释里提到的名字）：
+
+```
+有真实调用：9 / 57
+  collections.map_new / map_set / map_get / map_len  -> 47_stringmap_across_gc
+  string.upper                                        -> 48_std_string_case, 49_std_string_upper
+  string.lower / trim / reverse                       -> 48_std_string_case
+  string.starts_with                                  -> import_string（tests/stdlib，只主张"能编译"）
+无真实调用：48 / 57
+```
+
+**这 48 个函数的 ✓ 目前没有执行支撑。** 具体缺口：
+
+* `core.math` 全部 16 个函数 —— 唯一"证据"是 `examples/std_math.miko`，而它**没有 `.expected`**，difftest 也不收集它。
+* `core.string` 里除上表 4 个之外的部分 —— 同理只有 `examples/std_string.miko`。
+* `core.io` 全部 3 个函数 —— 无调用。
+* `core.collections` 除 `map_new/map_set/map_get/map_len` 之外的 12 个 —— 同理只有 `examples/std_collections.miko`。
+* `split` / `join` / `replace` —— 只在 `48` 的**注释**里被提到，从未被调用（`48` 特意写成 vec-free）。
+
+**为什么把这张表放进"唯一声明处"**：一个被看见的空白会有人去填，一个没被看见的空白会被当成已完成。
+补法已经定了（把不执行的 `examples/std_*.miko` 提升为 `tests/diff` 的值断言），排在 T19/T21 之后 ——
+在那两个落定前加用例，会得到"新用例红了，但分不清是新用例的问题还是树在动"。
+
+重新统计的命令见 `docs/T11_PLAN.md` §10 的三段脚本；**数字是某一刻的读数**，改过 `tests/` 或 `stdlib/` 后必须重跑。
+
+`to_string_char` 越界那一行**曾经**是一条待修的不一致：解释器抛 `to_string_char code out of range`，两个编译后端按 `(char)value` 静默截断。T4b 已把它对齐 —— 三引擎现在都由 `miko_to_string_char` 报同一条错误（`runtime/miko_runtime.c` 里该函数与 `src/runtime/Interpreter.cpp` 的同一守卫），并由 `tests/diff/36_to_string_char_range`、`37_to_string_char_negative` 守护。理由是字节域 `0..255` 之外没有"近似正确"的答案，静默截断会让越界错误变成一个看起来合法的字符。
+
+`gc_stat` 那一行是**能力边界**，不是待修项。解释器的字符串是 `std::string` + RAII，**没有"未回收的垃圾"这个概念**，所以 `live_bytes`/`free_bytes` 在那边没有可对应的量。若给它造一组数字，测到的是"活 Value 持有的字节"，与原生回收器的"未回收块字节"同名而不同义 —— 那比拒绝更坏，因为两个不同的测量会共用一个名字并诱发直接比较。因此解释器**抛可读错误**（`gc_stat: the interpreter has no garbage collector`）而不是返回 0 或 -1：一个数字会被算术静默吞掉。这条边界由 `tests/diff/42_gc_stat_interp_refusal` 守护（该用例断言"拒绝"这件事本身），并声明 `[backends=interp]` —— 它只对解释器作断言。两个原生引擎在 difftest 里显示 `n/a`（不作断言），**而"某个引擎通过了自己未被声明的用例"会触发 `UNEXPECTED-PASS`**：将来若解释器有了回收器，`interp` 那一列会变成通过，声明过期当场判红。
 
 ### vec：为什么是能力边界而不是缺陷
 
@@ -79,11 +110,18 @@ struct 推进 vec，churn 200k 个字符串后读回，`total` 是 `376`（应�
 **为什么 interp 是 ✓**：解释器的字符串是 `std::string` + RAII，没有回收器，也就没有"元素被提前释放"
 这件事。所以这三个 ✓ 不是"解释器更厉害"，是"它没有这个失败模式"。
 
-**当前防线状态（诚实标注）**：`46_vec_struct_interp_runs_it` 以 `[backends=interp]` 断言 interp 仍然正确，
-这是可执行证据。而"cpp 必须拒绝"这一侧的 `.reject` 用例在等一个工具链修复
-（`tools/bootstrap.ps1` 曾按文件存在性而非用例语义分类，使"`.reject` + `.expected`"这种必要组合
-被静默当成正例）。修复前这两条用例暂存在 `out/t16/pending_cases/`，**没有进入门禁**。
-恢复时需要确认每条能各自独立变红 —— 不能独立变红的用例是注释，不是测试。
+**当前防线状态**：三侧都有可执行证据。
+
+* `46_vec_struct_interp_runs_it` 以 `[backends=interp]` 断言 interp 仍然正确（输出 `0`/`7`/`441`）。
+* "cpp 必须拒绝"这一侧由 `44_vec_struct_element_rejected`、`45_vec_string_array_element_rejected` 承担：
+  两者都在 `tests/diff`、都带 `.reject` 标记、都声明 `[backends=cpp-llvm,self-llvm]`，**已进入门禁**。
+  （`.reject` 与 `.expected` 必须同时存在：前者说明"必须被拒"，后者说明"对哪些引擎作这个断言"。）
+
+**这段曾经不是这样，记录在此以免有人照着旧描述去找文件**：`tools/bootstrap.ps1` 早期按"哪些文件存在"分类，
+把"`.reject` + `.expected`"这种必要组合落到标记解析分支、当成正例送给编译器，于是编译期负例永远跑不过 ——
+**错在工具链，不在用例**。`bootstrap 56edf9f` 把 `.reject` 判定提到最前，按用例语义而非伴随文件分类，
+两条用例随后激活。`out/t16/pending_cases/` 里另存着当时待命用的副本（该目录被 git 忽略），
+**它们只是留档，不是运行入口** —— 真正的用例在 `tests/diff/`。
 
 ---
 

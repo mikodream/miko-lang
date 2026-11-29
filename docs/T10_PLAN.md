@@ -166,14 +166,16 @@ print(len(r.value)); // 0
 
 | # | 格子 | 今天唯一的"支撑" | 建议 |
 |---|---|---|---|
-| G1 | **`core.collections` 全模块**（16 函数，三格） | **矩阵里根本没有这一行**；唯一用例 `47` 只覆盖 `map_new/map_set/map_get/map_len` | **新增 3 行**：`core.collections`（interp ✓ / cpp ✓ / self ✗，理由 `vec<string>`）；`map_keys`/`int_map_keys` 返回 `vec<string>` 单独一行；其余函数随第一行 |
-| G2 | `core.math` 全部（16 函数） | `examples/std_math.miko`，**不执行** | 提升为 `tests/diff/` 用例（值断言必须住 `tests/diff`，`STDLIB_API:123`），或把该行降级标注"无执行支撑（待补）" |
-| G3 | `core.string` 标量 20/22 | 只有 4 个函数（upper/lower/trim/reverse）被真实调用 | 补一个覆盖其余 16 个的 `tests/diff` 用例；或在行内逐个标注哪些有断言 |
+| G1 | **`core.collections` 全模块**（16 函数，三格） | **矩阵里根本没有这一行**；唯一用例 `47` 只覆盖 `map_new/map_set/map_get/map_len` | **已补（本任务随本文提交）**：新增两行，标 self ✗，写明"整个模块建立在 `vec` 上" |
+| G2 | `core.math` 全部（16 函数） | `examples/std_math.miko`，**不执行** | 提升为 `tests/diff/` 用例（值断言必须住 `tests/diff`，`STDLIB_API:123`）；**已在该行标"（暂无执行支撑）"** |
+| G3 | `core.string` 标量 20/22 | 只有 4 个函数（upper/lower/trim/reverse）被真实调用 | 补一个覆盖其余 16 个的 `tests/diff` 用例；**已在该行标注实际覆盖情况** |
 | G4 | `split` / `join` ✗ self | **没有任何用例断言"self 上不可用"** | 补一条 `[backends=cpp-llvm,interp]` 的用例；self 的 ✗ 由 `UNEXPECTED-PASS` 保护（同 `vec` 的做法） |
-| G5 | `vec<vec<T>>` 嵌套 | 无专门用例 | 补 `tests/diff` 一条（cpp 拒绝 + interp 跑通） |
-| G6 | `vec<struct>` 的 cpp 拒绝 | `44`/`45` 已在 `tests/diff`（有） | 已够；但 `STDLIB_API:82-86` 仍写着"cpp 拒绝用例暂存在 `out/t16/pending_cases/`、没进门禁"——**这句已过期**，实测 `44`/`45` 在 `tests/diff` 且带 `backends=cpp-llvm,self-llvm` |
+| G5 | `vec<vec<T>>` 嵌套 | 无专门用例 | 补 `tests/diff` 一条（cpp 拒绝 + interp 跑通）；**已在该行标"（暂无执行支撑）"** |
+| G6 | `vec<struct>` 的 cpp 拒绝 | `44`/`45` 已在 `tests/diff`（有） | **已修（本任务随本文提交）**：那段"暂存在 `out/t16/pending_cases/`、没进门禁"已改为事实描述 |
 
-**G6 是文档自述与现实不符**，属于这一轮在消灭的那类失真（和 M2/M3 同族），应在本任务内修掉。
+**G1 与 G6 已在本任务内改完**（Lead 裁定"现在就能做"，只改文档不碰树）。
+**G2–G5 排在 T19 第 6 步与 T21 之后**：T19 会改变 self 列的读数、T21 在 `examples/` 建基础设施，
+在那之前加用例会得到"新用例红了，但分不清是新用例的问题还是树在动"。
 
 ### 3.2 补法的优先级
 
