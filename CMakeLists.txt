@@ -32,6 +32,16 @@ set(MIKO_SOURCES
     src/main.cpp
     src/ast/Ast.cpp
     src/codegen/NativeCompiler.cpp
+    # Present since the F0 diagnostic contract landed (5dda91e) but left out of
+    # this list while CMake was frozen, so the TU never took part in a build and
+    # the symbols in it did not exist anywhere in the binary. The lexer still
+    # included the header, which is what made the failure read like a design
+    # limitation instead of a missing file: every call into DiagnosticBag was an
+    # undefined reference at link time, so F1 (0d6fad6) had to hand
+    # Lexer::diagnostics() a bare std::vector<Diagnostic> and could not report
+    # through the bag at all. With the TU linked, that workaround is no longer
+    # forced.
+    src/diagnostic/Diagnostic.cpp
     src/lexer/Lexer.cpp
     src/lexer/Token.cpp
     src/parser/Parser.cpp
@@ -1032,3 +1042,40 @@ if(MIKO_ENABLE_LLVM)
     )
     set_tests_properties(miko_bootstrap_behaviour PROPERTIES TIMEOUT 3600)
 endif()
+
+# P0 stdlib gate, registered outside the LLVM block on purpose. It sits on its own
+# label so `ctest -L p0-stdlib` runs exactly this and `ctest -L` never mixes it into
+# the bootstrap chain, and so a build configured with MIKO_ENABLE_LLVM=OFF still has
+# the gate wired: which defects are open is a property of the frontend, not of which
+# backend this machine's build happens to include.
+#
+# tools/stdlib-diff.ps1 runs every tests/stdlib/*.miko through three paths (the
+# interpreter, the C++ compiler's IR, and the self-hosted compiler's IR) and compares
+# each against its .expected. It exits 0 when all cases pass, the number of failing
+# cases otherwise, and 78 when a compiler it was told to use is missing. That third
+# code is why both compilers are named explicitly here rather than auto-discovered:
+# "the harness could not run" and "the language is wrong" have to stay distinguishable
+# in CI, and an explicit path turns a missing dist/miko.exe into 78 instead of a
+# silent fallback to whatever build/miko.exe happens to be lying around.
+#
+# This test is EXPECTED TO FAIL today: P0-STD-001, P0-STD-003 and P0-STD-004 are
+# open, and the harness reports 1 / 5 cases passing. That is the point - the gate is
+# wired before the fixes so the defects show up in `ctest` instead of in a review.
+# Do not make it green by relaxing an assertion, editing a .expected file, or adding
+# a skip: the only acceptable way for this test to pass is for the three cases to
+# actually start passing.
+#
+# The harness keeps its scratch output under out/stdlib-diff (git-ignored) by default,
+# and WORKING_DIRECTORY is the repo root because the script resolves tests/stdlib,
+# dist/ and the example imports relative to it.
+add_test(NAME miko_stdlib_diff
+    COMMAND pwsh -NoProfile -File tools/stdlib-diff.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -CppCompiler $<TARGET_FILE:miko>
+        -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/miko.exe
+)
+set_tests_properties(miko_stdlib_diff PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS p0-stdlib
+)
