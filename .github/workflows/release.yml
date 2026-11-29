@@ -732,6 +732,46 @@ jobs:
           echo "publishing $count archives"
           [ "$count" -ge 6 ] || { echo "expected six archives, got $count" >&2; exit 1; }
 
+      # Checksums over the archives, published beside them.
+      #
+      # This is a provenance record, not a reproducibility claim, and the difference
+      # matters. Rebuilding the same sources produces a different miko.exe: the PE
+      # header carries a timestamp, so byte equality is not available and asserting it
+      # would fail for a reason that says nothing about the build. What these hashes do
+      # answer is "is the file I downloaded the file this job produced", which is the
+      # question anyone actually asks of a download.
+      #
+      # The reproducible artefact is the IR, and that is checked above as agreement
+      # between platforms rather than as a constant. Do not add a "rebuild and compare
+      # hashes" step here on the assumption these numbers are stable; they are not
+      # meant to be.
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd release
+          # Sorted, so two runs of this step over the same inputs produce the same file
+          # and a diff means the archives changed rather than the directory order did.
+          # Only the archives: SHA256SUMS must not list itself.
+          if find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) | grep -q .; then
+            find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) \
+              | sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS
+          else
+            echo "no archives to checksum" >&2
+            exit 1
+          fi
+          echo "--- SHA256SUMS ---"
+          cat SHA256SUMS
+          lines=$(wc -l < SHA256SUMS)
+          archives=$(find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) | wc -l)
+          [ "$lines" -eq "$archives" ] || {
+            echo "SHA256SUMS has $lines lines for $archives archives" >&2; exit 1; }
+          # If SHA256SUMS ended up listing itself the digest covers a file that does not
+          # exist on the other side, which is the kind of thing nobody notices.
+          if grep -q 'SHA256SUMS' SHA256SUMS; then
+            echo "SHA256SUMS lists itself" >&2
+            exit 1
+          fi
+
       # Cross-platform convergence, checked as agreement between platforms rather than
       # against a literal hash in this file.
       #
@@ -805,6 +845,13 @@ jobs:
             arm64. Each contains the self-hosted compiler plus everything it needs at
             run time: the link script, `runtime/miko_runtime.c`, the standard library
             and the compiler's own sources, which `--self` reads.
+
+            `SHA256SUMS` lists the archive digests. It is a provenance record, not a
+            reproducibility claim: rebuilding these sources produces a different
+            executable, because the PE and Mach-O headers carry timestamps. What the
+            digests answer is "is the file I downloaded the file this run produced". The
+            reproducible artefact here is the IR, and that is asserted below as agreement
+            between platforms rather than as a fixed hash.
 
             The Windows builds are cross-compiled with llvm-mingw on Linux and are
             statically linked, so they need no Visual Studio and no runtime DLLs. The
