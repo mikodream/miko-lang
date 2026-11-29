@@ -447,12 +447,18 @@ jobs:
       # where the packaging checks earn their keep, because the install layout is the one
       # thing that must hold on a platform without `miko-link.bat`.
       #
+      # `perf` joins them here and only here. What it runs is T1: deterministic invariants -
+      # the collector's byte identity and the shape of peak RSS as the workload grows - and
+      # both are ratios and identities rather than durations, so this lane's speed cannot
+      # change the verdict. T2 and T3 stay out of CI on purpose (BUILD.md: a gate that flakes
+      # gets bypassed, and a bypassed gate still looks like coverage).
+      #
       # ctest here is single-config (Ninja), so -C is not needed and is not passed.
-      - name: Packaging and harness self-tests
+      - name: Packaging, harness self-tests and performance invariants
         run: |
           set +e
           failed=""
-          for label in packaging harness-selftest; do
+          for label in packaging harness-selftest perf; do
             echo "=== ctest -L $label ==="
             output=$(ctest -L "$label" --output-on-failure 2>&1)
             status=$?
@@ -469,7 +475,7 @@ jobs:
             echo "::error::$failed"
             exit 1
           fi
-          echo "packaging and harness-selftest both passed"
+          echo "packaging, harness-selftest and perf all passed"
 
       - name: Publish the fixed-point ledger
         if: always()

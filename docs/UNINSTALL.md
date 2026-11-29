@@ -54,21 +54,32 @@ honest absence, because people trust it and then find leftovers.
 ## What to do instead
 
 The install writes a manifest listing every file it created, with absolute paths, one per
-line:
+line. **It is written into the build tree, not into the install prefix** — a detail worth
+being exact about, because looking for it under `<prefix>` and not finding it is how this
+paragraph was wrong the first time it was written:
 
 ```
-<prefix>/install_manifest.txt
+<build>/install_manifest.txt        e.g. build-vs-llvm/install_manifest.txt
 ```
+
+Measured on a real install: 235 entries, every one absolute, every one present.
 
 Delete what it lists, then remove the empty directories:
 
 ```sh
 # review first - this is the whole record of what was installed
-cat <prefix>/install_manifest.txt
+cat <build>/install_manifest.txt
 
 # then remove them
-xargs -a <prefix>/install_manifest.txt rm -f
+xargs -a <build>/install_manifest.txt rm -f
 ```
+
+One warning about that manifest, which the recipe above inherits: it describes **the most
+recent install into that build tree**, not the current contents of a prefix. Install to a
+prefix, then install again to a different one, and the file now lists only the second. If
+you are uninstalling an older prefix, check the paths before deleting anything — every
+entry is absolute, so a stale manifest points at the *other* prefix and `xargs` will happily
+remove files there.
 
 A package extracted from an archive (the TGZ or ZIP in a release) needs no manifest at
 all: it is a self-contained directory, so delete the directory and nothing else was

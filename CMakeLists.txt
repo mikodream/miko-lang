@@ -1508,6 +1508,59 @@ set_tests_properties(miko_env_unready_is_not_a_skip PROPERTIES
     LABELS harness-selftest
 )
 
+# ---------------------------------------------------------------- performance invariants
+#
+# bench.ps1 documents three tiers and says of T1, in its own header, "These gate CI". They
+# did not: nothing registered the harness, so the assertion that high performance is real
+# rather than claimed ran only when somebody remembered to run it by hand. A gate that is
+# not wired is a claim with a test's name on it.
+#
+# What is registered is T1 only - deterministic invariants: the collector's byte identity
+# (alloc - free == live) and the shape of peak RSS as the workload grows. Both are ratios and
+# identities, not durations, so a slow or loaded machine cannot make them fail. T2 and T3 are
+# reported and never gated, for the reason BUILD.md gives: a gate that flakes gets bypassed,
+# and a bypassed gate is worse than none because it still looks like coverage.
+#
+# -SkipRatio and -SkipTiming keep this to T1. The compiler is passed explicitly so the
+# measurement names the binary that produced it instead of finding whichever build happened
+# to be lying around.
+#
+# Through ctest-run.ps1 because bench.ps1 exits 78 when its environment is not ready, and
+# that has to arrive as a failure that keeps its reason.
+add_test(NAME miko_bench_t1
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/bench.ps1
+        -Next "build the compiler and make clang available: cmake --build <build> --config Release --target miko"
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Compiler $<TARGET_FILE:miko>
+        -SkipRatio
+        -SkipTiming
+)
+set_tests_properties(miko_bench_t1 PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 1800
+    LABELS perf
+)
+
+# The runtime's own resource tests: allocation accounting, mutex and thread teardown, and the
+# collector's behaviour when marking cannot be trusted (it must leak rather than free, because
+# a block missing from a lookup set looks exactly like garbage). Each source is compiled and
+# run under the environment it needs, so the knob that proves a mode works and the run that
+# proves the default is sane come from identical code.
+#
+# Registered here rather than only runnable by hand for the same reason as bench: a test that
+# nobody wires is absent while looking present. It exits 1 through throw, so it needs no
+# wrapper.
+add_test(NAME miko_runtime_resource
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/runtime-resource-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_runtime_resource PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 1800
+    LABELS perf
+)
+
 # ---------------------------------------------------------------- installation
 #
 # What a release package contains, defined once.

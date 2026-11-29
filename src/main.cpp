@@ -1251,10 +1251,20 @@ std::string describeGc(std::string& detail) {
         }
     }
     // No declaration. The honest answer names the file consulted and what its absence
-    // means, and points at the work that will change it, rather than asserting a fact
-    // about the implementation from a binary that cannot see it.
+    // means, and stops there.
+    //
+    // What used to sit in this string was "... (current implementation marks only thread
+    // stacks)". That parenthetical was wrong twice over. It was an assertion about the
+    // implementation made by a binary that reads a header and can see none of the
+    // implementation - and the comment above it already said not to do that. And it stopped
+    // being true: once the collector began rooting container headers, "marks only thread
+    // stacks" described a collector that no longer existed, and said so with the same
+    // confidence as before.
+    //
+    // Absence means one thing only: the runtime does not declare the capability. When it
+    // does, this flips by itself. Until then the answer is the length of what was measured.
     detail = found.string() + " does not declare MIKO_GC_HAS_OBJECT_GRAPH";
-    return "not declared by the runtime (current implementation marks only thread stacks)";
+    return "not declared by the runtime";
 }
 
 }  // namespace
@@ -1471,7 +1481,13 @@ int runDoctor(const Options& options) {
     std::string gcDetail;
     const std::string gc = describeGc(gcDetail);
     std::cout << "  gc:       " << gc << '\n';
-    std::cout << "            from " << gcDetail << '\n';
+    // No "from " prefix here. Both shapes this receives are already complete: "declared by
+    // <path>" and "<path> does not declare MIKO_GC_HAS_OBJECT_GRAPH". Prefixing them produced
+    // "from declared by runtime/miko_runtime.h", which is what happens when a format string
+    // is written for one of two cases.
+    if (!gcDetail.empty()) {
+        std::cout << "            " << gcDetail << '\n';
+    }
 
     // 78 when the thing the user would hit first is missing, 0 otherwise. Never 1: this
     // reports, it does not judge.
