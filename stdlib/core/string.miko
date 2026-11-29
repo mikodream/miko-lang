@@ -177,13 +177,124 @@ pub fn repeat(text: string, count: i64): string {
     return out;
 }
 
+// --- UTF-8 byte classification ------------------------------------------------
+//
+// There is no builtin that turns a char into an integer, and char cannot be compared
+// with string (measured: "comparison '>=' cannot be applied to 'char' and 'string'").
+// So classification goes through to_string_char, which yields a one-byte string, and
+// leans on the fact that string comparison is unsigned byte-lexicographic:
+// "\x80" < "\xE4" is true and "\xE4" < "\x80" is false. Filed as T28 - that ordering
+// is the premise this whole file rests on, and it is not yet written down anywhere a
+// language user would look.
+
+fn byte_at(text: string, index: i64): string {
+    return to_string_char(char_at(text, index));
+}
+
+fn is_continuation_byte(one: string): bool {
+    return one >= "\x80" && one <= "\xBF";
+}
+
+// How many bytes the sequence starting at this lead byte claims, or 0 when it is not a
+// lead byte at all. C0 and C1 are not lead bytes: they could only start an overlong
+// two-byte form, and legal lead bytes begin at C2. That is why is_valid_utf8("\xC0\x80")
+// is false - for the lead byte, not because overlong forms are checked. See the note on
+// is_valid_utf8 for what this deliberately does not check.
+fn sequence_length(one: string): i64 {
+    if one <= "\x7F" { return 1; }
+    if one >= "\xC2" && one <= "\xDF" { return 2; }
+    if one >= "\xE0" && one <= "\xEF" { return 3; }
+    if one >= "\xF0" && one <= "\xF4" { return 4; }
+    return 0;
+}
+
+// Structural validation only: lead byte class, enough bytes left, and the right number
+// of continuation bytes. It does NOT reject overlong forms, surrogates, or code points
+// above U+10FFFF - so "\xE0\x80\x80", "\xED\xA0\x80" and "\xF4\x90\x80\x80" all return
+// true today. That is a stated boundary, not an oversight, and tests/diff/55 asserts
+// those three as current behaviour: when a stricter check lands, the case goes red with
+// the name "our statement of fact has expired" rather than quietly changing meaning.
+pub fn is_valid_utf8(text: string): bool {
+    let text_len = len(text);
+    let i: i64 = 0;
+    while i < text_len {
+        let want = sequence_length(byte_at(text, i));
+        if want == 0 {
+            return false;
+        }
+        if i + want > text_len {
+            return false;
+        }
+        let k: i64 = 1;
+        while k < want {
+            if !is_continuation_byte(byte_at(text, i + k)) {
+                return false;
+            }
+            k = k + 1;
+        }
+        i = i + want;
+    }
+    return true;
+}
+
+// Number of Unicode scalar sequences in text, or -1 when text is not valid UTF-8.
+// -1 rather than 0: a caller that ignores the return value gets a value no valid
+// string can produce, where 0 would read as "the empty string" and pass unnoticed.
+pub fn utf8_char_count(text: string): i64 {
+    if !is_valid_utf8(text) {
+        return -1;
+    }
+    let text_len = len(text);
+    let i: i64 = 0;
+    let count: i64 = 0;
+    while i < text_len {
+        i = i + sequence_length(byte_at(text, i));
+        count = count + 1;
+    }
+    return count;
+}
+
+// reverse reverses characters, not bytes. Before T20 it walked byte indices backwards
+// and concatenated one byte at a time, so reverse("中文") produced 87 96 E6 AD B8 E4 -
+// six bytes that are not valid UTF-8. Every engine did that faithfully, which is why the
+// defect was green across three backends: nothing asked about code points.
+//
+// The scan goes backwards over byte indices and, at each step, steps back over
+// continuation bytes to find where the character starts, then emits that character's
+// bytes in forward order. Bytes are copied through unchanged, so the result is valid
+// UTF-8 whenever the input is.
 pub fn reverse(text: string): string {
     let out = "";
-    let text_len = len(text);
-    let i = text_len;
+    let i = len(text);
+    while i > 0 {
+        let end: i64 = i;
+        let start: i64 = i - 1;
+        while start > 0 && is_continuation_byte(byte_at(text, start)) {
+            start = start - 1;
+        }
+        let k: i64 = start;
+        while k < end {
+            out = out + byte_at(text, k);
+            k = k + 1;
+        }
+        i = start;
+    }
+    return out;
+}
+
+// reverse_bytes is the old behaviour, kept because there are real uses for it - walking
+// a file backwards, or undoing a byte-order operation - and because deleting it would
+// make reverse's change look like the only possible meaning. Keeping a function whose
+// name says "bytes" is what lets reverse mean "characters" without argument.
+//
+// tests/diff/54 asserts that reverse and reverse_bytes give different answers for the
+// same input. If they ever agree, one of them has silently become the other.
+pub fn reverse_bytes(text: string): string {
+    let out = "";
+    let i = len(text);
     while i > 0 {
         i = i - 1;
-        out = out + to_string_char(char_at(text, i));
+        out = out + byte_at(text, i);
     }
     return out;
 }
