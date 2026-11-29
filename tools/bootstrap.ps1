@@ -279,13 +279,27 @@ if (-not $SkipCases) {
         $bodyLines = New-Object System.Collections.Generic.List[string]
         foreach ($line in (Get-Content $expected)) {
             if ($line -match '^\s*\[([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(.*)\]\s*$') {
-                if ($Matches[1] -eq 'backends') {
+                $metaKey = $Matches[1]
+                if ($metaKey -eq 'backends') {
                     $declaredText = $Matches[2].Trim()
                     foreach ($token in ($declaredText.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
                         $key = $token.ToLowerInvariant()
                         if ($caseBackendAliases.ContainsKey($key)) { $declared += $caseBackendAliases[$key] }
                         else { throw "bootstrap: configuration error: $($file.BaseName) declares backends=$declaredText; '$token' is not an engine. Known engines: interp, cpp-llvm, self-llvm." }
                     }
+                } else {
+                    # Same rule as difftest: a bracketed line is an expectation key, and a
+                    # key this script does not know is a mistake, not text. Stripping it
+                    # silently is how `[backend=interp]` - one missing letter - becomes
+                    # "the case declared nothing", so it runs against self and the
+                    # declaration never takes effect. That is the silent-declaration-loss
+                    # this whole scan was rewritten to remove; absorbing unknown keys
+                    # reintroduced it on one line.
+                    #
+                    # difftest already refuses the same input, so the two harnesses now
+                    # agree on what a bracketed line means - which the header of this file
+                    # claims they do.
+                    throw "bootstrap: configuration error: $($file.BaseName) has an unknown expectation key '$metaKey' in $expected. difftest refuses the same key; only 'backends' is interpreted."
                 }
                 continue
             }
