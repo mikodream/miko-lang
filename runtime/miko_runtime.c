@@ -441,6 +441,23 @@ static int miko_slab_on(void) {
     return miko_slab_disabled == 0;
 }
 
+/* About the two environment switches in this file, MIKO_SLAB_DISABLE and MIKO_GC_POISON_DISABLE.
+ *
+ * A switch that turns off real work on a real workload is not a neutral measurement, because the
+ * program's control flow usually depends on that work happening. The trap is specific: while
+ * measuring what the free-list push costs, a probe skipped miko_slab_release, so live_bytes never
+ * went down, so the collector believed it was permanently over its threshold and collected every few
+ * allocations. sweep went from 26 ms to 5.2 seconds - a 230x anomaly - and the probe still printed
+ * two tidy numbers with a plausible positive difference between them, which is exactly what makes
+ * this failure mode dangerous rather than obvious.
+ *
+ * The rule that came out of it: a switch of this kind may be used on a replica, never on the real
+ * workload, because the replica has no feedback loop from the disabled work back into the control
+ * flow. These two survive that test - disabling the slab still decrements live_bytes in the sweep,
+ * and disabling the poison only skips a memset - so neither changes how often a collection runs. Anything
+ * that would skip a release, a mark, or an accounting update does not belong here, and a comment
+ * claiming it is only for measurement is not enough of a reason. */
+
 static int miko_slab_poison_on(void) {
     if (miko_gc_poison_enabled < 0) {
         miko_gc_poison_enabled = (getenv("MIKO_GC_POISON_DISABLE") != NULL) ? 0 : 1;
