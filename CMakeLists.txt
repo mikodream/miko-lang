@@ -1284,18 +1284,27 @@ if(MIKO_ENABLE_LLVM)
     # dist/miko is spelled with a generator expression rather than a literal
     # `.exe`: the artifact has no suffix on Unix, and a hardcoded `dist/miko.exe`
     # made every one of these tests fail on Linux with "compiler not found".
-    # SKIP_RETURN_CODE 78: the harnesses exit 78 (EX_CONFIG) when a prerequisite
-    # such as clang or a writable TMP is missing. That is not a language defect,
-    # and ctest is told to report it as skipped instead of failed.
+    # No SKIP_RETURN_CODE. The harness exits 78 (ENV_UNREADY) when a prerequisite such as
+    # clang or the self-hosted compiler is missing, and that distinction is worth keeping -
+    # but ctest renders 78 as "Skipped" and returns 0, so the distinction was bought with a
+    # green run over zero measurements. tools/ctest-run.ps1 keeps both: the harness still
+    # returns 78, ctest sees exit 1, and the output still says ENV_UNREADY plus the command
+    # that would fix it. A reader can tell the two apart; ctest cannot call it a pass.
+    #
+    # This replaced SKIP_RETURN_CODE 78, which stayed in place here for months while the
+    # safety net was a "Skipped" grep in gate.yml - a net made of whoever remembered to add
+    # it, at whichever call site they were editing.
     add_test(NAME miko_difftest
-        COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/difftest.ps1
+        COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+            -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/difftest.ps1
+            -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
             -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
             -CppCompiler $<TARGET_FILE:miko>
             -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
             -WorkDir ${MIKO_BOOTSTRAP_OUT_DIR}/difftest
             -TimeoutMs 60000
     )
-    set_tests_properties(miko_difftest PROPERTIES TIMEOUT 1800 SKIP_RETURN_CODE 78)
+    set_tests_properties(miko_difftest PROPERTIES TIMEOUT 1800)
 
     # Behavioural bootstrap check. `miko_llvm_selfhosted_miko_exe` above only
     # compares IR text between two generations, which stays green even when the
@@ -1307,14 +1316,19 @@ if(MIKO_ENABLE_LLVM)
     # and one pair cannot distinguish a diverging compiler from a stale starting
     # artifact - both show up as a single disagreeing pair. bootstrap.ps1 rejects
     # fewer than three generations for that reason.
+    # Same wrapper, same reason as miko_difftest above: bootstrap exits 78 when the start
+    # compiler is missing, and that has to read as a failure with a nameable cause rather
+    # than as a skip that returns 0.
     add_test(NAME miko_bootstrap_behaviour
-        COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/bootstrap.ps1
+        COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+            -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/bootstrap.ps1
+            -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
             -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
             -StartCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
             -Generations 3
             -WorkDir ${MIKO_BOOTSTRAP_OUT_DIR}/bootstrap-behaviour
     )
-    set_tests_properties(miko_bootstrap_behaviour PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 78)
+    set_tests_properties(miko_bootstrap_behaviour PROPERTIES TIMEOUT 3600)
 endif()
 
 # P0 stdlib gate, registered outside the LLVM block on purpose. It sits on its own
@@ -1363,12 +1377,18 @@ endif()
 # not match its source, so an adversarial fixture is importable without writing into
 # stdlib/ itself.
 #
-# SKIP_RETURN_CODE 78 keeps "the harness could not run" out of the failure count, and an
-# exit code of n>0 is the number of disagreeing cases (real defects plus unexpected
+# An exit code of n>0 is the number of disagreeing cases (real defects plus unexpected
 # passes). dist/miko is spelled with a generator expression because the artifact has no
 # suffix on Unix, which is also why the harness no longer hardcodes `.exe`.
+#
+# Through tools/ctest-run.ps1, so exit 78 - "a compiler it was told to use is missing" -
+# arrives at ctest as a failure carrying the reason and the fix, instead of as a skip that
+# returns 0. That third code is why the two compilers are named explicitly rather than
+# auto-discovered, and the distinction survives the wrapper: the harness still says 78.
 add_test(NAME miko_stdlib_diff
-    COMMAND pwsh -NoProfile -File tools/stdlib-diff.ps1
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/stdlib-diff.ps1
+        -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
         -CppCompiler $<TARGET_FILE:miko>
         -SelfCompiler ${CMAKE_CURRENT_SOURCE_DIR}/dist/$<IF:$<PLATFORM_ID:Windows>,miko.exe,miko>
@@ -1377,7 +1397,6 @@ set_tests_properties(miko_stdlib_diff PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     TIMEOUT 300
     LABELS p0-stdlib
-    SKIP_RETURN_CODE 78
 )
 
 # ---------------------------------------------------------------- harness self-tests
@@ -1463,6 +1482,29 @@ add_test(NAME miko_harness_tests_are_registered
 set_tests_properties(miko_harness_tests_are_registered PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     TIMEOUT 120
+    LABELS harness-selftest
+)
+
+# The proof that the wrapper's mapping works, and the reason the removal of the three
+# SKIP_RETURN_CODE 78 properties is a verified change rather than a claim. It builds its own
+# throwaway CMake project around a script that exits 78 and requires ctest to report Failed
+# with ENV_UNREADY and next: still in the output.
+#
+# Its two groups of assertions guard different things, which is worth being precise about:
+#   "Skipped" absent      guards the property. If SKIP_RETURN_CODE 78 is ever put back on
+#                         any test, this is what notices - a skip is the only way ctest
+#                         renders 78 as anything other than a failure.
+#   ENV_UNREADY / next:   guards the wrapper. Someone rewriting the mapping, or dropping the
+#                         reason to tidy the output, removes the reader's ability to tell
+#                         "environment incomplete" from "language wrong" without turning any
+#                         test red - except this one.
+add_test(NAME miko_env_unready_is_not_a_skip
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-no-silent-skip-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_env_unready_is_not_a_skip PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
     LABELS harness-selftest
 )
 
