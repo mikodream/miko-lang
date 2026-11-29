@@ -2884,16 +2884,31 @@ fn imp_prune_module(alias: string, prior: string, sub: string): string {
     return "Module " + alias + "\n" + section;
 }
 
+// What `imp_gather` found. `text` is the concatenated `Module` sections; the
+// rest exists because the failure to resolve an import used to have nowhere to
+// go: the function returned a bare string, so the one place that knew a module
+// was missing could only print to stderr and carry on. The caller then emitted
+// IR that called a symbol nobody had defined, and reported success.
+struct ImpResult {
+    text: string;
+    failed: bool;
+    missing: string;
+    path: string;
+}
+
 // Returns the concatenated `Module <alias>` sections for everything the tree
 // imports. `seen` is the set of aliases already emitted.
 //
 // `out + head` is what the reachability scan sees: the program tree plus what
 // has been spliced so far. Passing the accumulated text rather than the tree
 // alone keeps a module function that another imported module calls reachable.
-fn imp_gather(tree: string, seen: string): string {
+fn imp_gather(tree: string, seen: string): ImpResult {
     let out = "";
     let marks = seen;
     let head = "Module " + "program" + "\n" + tree;
+    let failed = false;
+    let missing = "";
+    let tried = "";
     let i: i64 = 0;
     let n = len(tree);
     while i < n {
@@ -2908,13 +2923,21 @@ fn imp_gather(tree: string, seen: string): string {
                     let sub = parser.parse_program(lexer.lex(read_file(path)));
                     out = out + imp_prune_module(alias, out + head, sub);
                 } else {
-                    eprint("miko: cannot find module '" + dotted + "'");
+                    // Record the first module that could not be found; the caller
+                    // turns this into a diagnostic and a non-zero exit. Reporting
+                    // stays in one place so the message cannot drift between here
+                    // and the caller.
+                    if !failed {
+                        failed = true;
+                        missing = dotted;
+                        tried = path;
+                    }
                 }
             }
         }
         i = imp_next_line(tree, i);
     }
-    return out;
+    return ImpResult { text: out, failed: failed, missing: missing, path: tried };
 }
 
 // Single-file mode: `miko <input.miko> <output-prefix>` emits <prefix>.ll and
@@ -2935,7 +2958,17 @@ fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32
         print("failed");
         return 1;
     }
-    let imported = imp_gather(tree, "");
+    let gathered = imp_gather(tree, "");
+    if gathered.failed {
+        // Fail before generating IR. Emitting it anyway produced a .ll that called
+        // a symbol nobody had defined, and the caller learned about it three steps
+        // later from clang or not at all.
+        eprint("miko: cannot find module " + gathered.missing);
+        eprint("miko: looked for " + gathered.path);
+        print("failed");
+        return 1;
+    }
+    let imported = gathered.text;
     let ir = codegen_ll.generate_ir(imported + "Module " + "program" + "\n" + tree, source_path);
     write_file(output_prefix + ".ll", ir);
     if want_exe {
