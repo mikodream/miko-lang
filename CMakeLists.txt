@@ -1026,18 +1026,6 @@ add_test(NAME miko_bootstrap_control_c_e2e
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BootstrapC.cmake
 )
 
-add_test(NAME miko_bootstrap_structs_codegen_c_run
-    COMMAND ${CMAKE_COMMAND}
-        -DMIKO_EXE=$<TARGET_FILE:miko>
-        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-        -DSOURCE=examples/structs.miko
-        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_structs
-        "-DEXPECTED_REGEX=typedef struct"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
-)
-set_tests_properties(miko_bootstrap_structs_codegen_c_run PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
 
 add_test(NAME miko_bootstrap_structs_c_e2e
     COMMAND ${CMAKE_COMMAND}
@@ -1050,18 +1038,6 @@ add_test(NAME miko_bootstrap_structs_c_e2e
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BootstrapC.cmake
 )
 
-add_test(NAME miko_bootstrap_arrays_codegen_c_run
-    COMMAND ${CMAKE_COMMAND}
-        -DMIKO_EXE=$<TARGET_FILE:miko>
-        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-        -DSOURCE=examples/arrays.miko
-        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_arrays
-        "-DEXPECTED_REGEX=long long nums\\[\\]"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
-)
-set_tests_properties(miko_bootstrap_arrays_codegen_c_run PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
 
 add_test(NAME miko_bootstrap_arrays_c_e2e
     COMMAND ${CMAKE_COMMAND}
@@ -1085,18 +1061,6 @@ add_test(NAME miko_bootstrap_array_assign_c_e2e
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BootstrapC.cmake
 )
 
-add_test(NAME miko_bootstrap_strings_codegen_c_run
-    COMMAND ${CMAKE_COMMAND}
-        -DMIKO_EXE=$<TARGET_FILE:miko>
-        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-        -DSOURCE=examples/strings_runtime.miko
-        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_strings
-        "-DEXPECTED_REGEX=miko_str_concat"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
-)
-set_tests_properties(miko_bootstrap_strings_codegen_c_run PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
 
 add_test(NAME miko_bootstrap_strings_c_e2e
     COMMAND ${CMAKE_COMMAND}
@@ -1144,31 +1108,7 @@ add_test(NAME miko_bootstrap_enum_stage1_c_e2e
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BootstrapC.cmake
 )
 
-add_test(NAME miko_bootstrap_compiler_main_codegen_c_run
-    COMMAND ${CMAKE_COMMAND}
-        -DMIKO_EXE=$<TARGET_FILE:miko>
-        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-        -DSOURCE=compiler/main.miko
-        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_compiler_main
-        "-DEXPECTED_REGEX=miko_read_file"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
-)
-set_tests_properties(miko_bootstrap_compiler_main_codegen_c_run PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
 
-add_test(NAME miko_bootstrap_compiler_main_args_codegen_c_run
-    COMMAND ${CMAKE_COMMAND}
-        -DMIKO_EXE=$<TARGET_FILE:miko>
-        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-        -DSOURCE=compiler/main.miko
-        -DOUT_PREFIX=${MIKO_BOOTSTRAP_OUT_DIR}/assert_compiler_main_args
-        "-DEXPECTED_REGEX=\\(argc - 1\\) >= 2"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssertCFile.cmake
-)
-set_tests_properties(miko_bootstrap_compiler_main_args_codegen_c_run PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
 
 add_test(NAME miko_bootstrap_compiler_main_c_syntax
     COMMAND ${CMAKE_COMMAND}
@@ -1973,17 +1913,19 @@ include(CPack)
 # tools/harness-tests-registered.ps1: if a test is added to this lane and not named here, the count
 # changes and that assertion fails. A list that can silently lose a member is the same defect as a
 # test that can silently stop running.
-# Two lists, because two different things were sharing one name.
+# One list. These 18 are the tests that actually compile C, check its syntax, or assert on the
+# generated .c file. Two things were removed from this neighbourhood and the reason is recorded in
+# docs/ENVIRONMENT.md §16 so that a future reader who remembers a test named "structs_codegen_c_run"
+# finds out what happened to it instead of concluding they misremembered:
 #
-# A test named "..._codegen_c_run" does not compile C. It runs compiler/main.miko --run and greps the
-# generated text for a fragment. Five of those eight fragments survive arbitrary corruption
-# (`typedef struct`, `miko_read_file`), so they report green on text that clang rejects - measured in
-# docs/T32_C_BOOTSTRAP_DESYNC.md A6. Counting them as C coverage would let anyone say "bootstrap-c is
-# 23 green" when 8 of the 23 never invoked a C compiler.
-#
-# So `bootstrap-c` is the 15 that compile C or check its syntax, and `bootstrap-c-text` is the 8 that
-# only look at text. Both are in `fast`, because the sentinel wants the whole lane; the split is about
-# what the number means, not about what runs.
+#   - five *_codegen_c_run tests were deleted: each asserted a single fragment of the generated C,
+#     which always goes red when that fragment is removed, so the assertion could not distinguish a
+#     defective product from a correct one. Verified covered by e2e tests that are green on the fixed
+#     tree and red on the pinned defective one (84a93dc).
+#   - the separate `bootstrap-c-text` label was removed with them. Three *_codegen_c_run tests remain
+#     and are labelled bootstrap-c like the rest: they now read the .c file (T38-A), and two of the
+#     three were measured to fail under a fixture-relevant injection whose removal is not the
+#     assertion itself (T38-B, non-tautological). The third is a plain existence sentinel.
 set(MIKO_BOOTSTRAP_C_LANE
     miko_bootstrap_functions_c_e2e
     miko_bootstrap_control_c_e2e
@@ -2000,24 +1942,13 @@ set(MIKO_BOOTSTRAP_C_LANE
     miko_bootstrap_sema_c_syntax
     miko_bootstrap_type_c_syntax
     miko_bootstrap_codegen_c_c_syntax
-)
-set(MIKO_BOOTSTRAP_C_TEXT_LANE
     miko_bootstrap_codegen_c_run
     miko_bootstrap_functions_codegen_c_run
     miko_bootstrap_control_codegen_c_run
-    miko_bootstrap_structs_codegen_c_run
-    miko_bootstrap_arrays_codegen_c_run
-    miko_bootstrap_strings_codegen_c_run
-    miko_bootstrap_compiler_main_codegen_c_run
-    miko_bootstrap_compiler_main_args_codegen_c_run
 )
 foreach(_miko_c_test IN LISTS MIKO_BOOTSTRAP_C_LANE)
     set_tests_properties(${_miko_c_test} PROPERTIES LABELS "bootstrap-c;fast")
 endforeach()
-foreach(_miko_c_test IN LISTS MIKO_BOOTSTRAP_C_TEXT_LANE)
-    set_tests_properties(${_miko_c_test} PROPERTIES LABELS "bootstrap-c-text;fast")
-endforeach()
-
 add_test(NAME miko_lane_labels_do_not_swallow_each_other
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/lane-labels-disjoint-test.ps1
         -BuildDir ${CMAKE_BINARY_DIR}

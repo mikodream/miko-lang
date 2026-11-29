@@ -67,9 +67,8 @@ $labels = [ordered]@{
     'packaging'        = 4
     'harness-selftest' = 14
     'perf'             = 2
-    'bootstrap-c'      = 15
-    'bootstrap-c-text' = 8
-    'fast'             = 23
+    'bootstrap-c'      = 18
+    'fast'             = 18
 }
 
 $failures = New-Object System.Collections.Generic.List[string]

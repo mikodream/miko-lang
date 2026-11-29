@@ -400,3 +400,85 @@ test itself prove that the anchoring is load-bearing rather than leaving it as a
 
 Both defects share a shape with `ir=unvalidated` and `--print-cc`: something was present, nameable
 and countable, and counted the wrong thing.
+---
+
+## 16. Recorded deletions: five codegen assertions removed, and what took over
+
+An earlier version of the C bootstrap lane contained eight tests named `*_codegen_c_run`. Five were
+deleted. They are listed here because a deleted test leaves no trace anywhere else - `git status`
+cannot show it, a staging list cannot show it, and a reader who remembers the name will conclude
+they misremembered.
+
+Each of the five asserted one fragment of the generated C. That shape of assertion always goes red
+when the fragment is removed, so a red proves only that the assertion looks for that text; it cannot
+tell a defective product from a correct one. Measured: all five were green on output that clang
+rejects.
+
+| deleted test | why deleted | taken over by | how the successor's coverage was demonstrated |
+|---|---|---|---|
+| `miko_bootstrap_structs_codegen_c_run` | tautological: `typedef struct`, a single fragment | `miko_bootstrap_structs_c_e2e` | green on the fixed tree, **red** with the compiler pinned at `84a93dc` |
+| `miko_bootstrap_arrays_codegen_c_run` | tautological: `long long nums[]` | `miko_bootstrap_arrays_c_e2e` | green fixed, **red** at `84a93dc` |
+| `miko_bootstrap_strings_codegen_c_run` | tautological: `miko_str_concat` | `miko_bootstrap_strings_c_e2e` | green fixed, **red** at `84a93dc` |
+| `miko_bootstrap_compiler_main_codegen_c_run` | tautological: `miko_read_file` | `miko_bootstrap_compiler_main_c_syntax` | green fixed, **red** at `84a93dc` |
+| `miko_bootstrap_compiler_main_args_codegen_c_run` | tautological: `(argc - 1) >= 2` | `miko_bootstrap_compiler_main_c_syntax` | green fixed, **red** at `84a93dc` |
+
+A successor that was also green on the defective product would not have been a replacement, only a
+better-looking version of the same weakness - which is why that column exists rather than "some other
+test covers this".
+
+Three `*_codegen_c_run` tests remain and are labelled `bootstrap-c` like the rest: `codegen_c_run`
+(an existence sentinel asserting `#include <stdio.h>`), `functions_codegen_c_run` and
+`control_codegen_c_run`. The last two were the only ones whose injection was non-tautological - their
+assertions are conjunctions, and the injected defect removed one conjunct while leaving the other, so
+the failure was caused by the property rather than by the deletion. The separate
+`bootstrap-c-text` label was removed along with the five, and its floor entry with it: a floor for a
+label no longer present is a check over an empty set, which passes.
+
+## 17. BUILDINFO is regenerated on configure; the binary is not
+
+Measured while preparing a rebuild:
+
+```
+BUILDINFO file      commit: 7dc1f1f21c95-dirty     (= HEAD)
+miko.exe --version  commit: 725c92d02a03-dirty     (compiled in at 06:02:18)
+HEAD                 7dc1f1f
+```
+
+`BUILDINFO` is written by the configure step, and `--version` is a string compiled into the
+executable. Any `cmake -S . -B build` therefore refreshes the file to the current `HEAD` while the
+binary keeps reporting the commit it was actually built from. Running configure eight times in a day
+makes `BUILDINFO` eight commits newer than the thing it claims to describe.
+
+So the evidence used to decide what a gate measured is itself refreshed by an unrelated action.
+There are two distinct states and only one of them is a defect in the code:
+
+- **STALE-BUILD** - the binary is older than `HEAD`. Expected after a commit; not a failure.
+- **INCONSISTENT** - `BUILDINFO` and `--version` disagree. Indicates the file was refreshed after
+  the build, which makes any provenance claim about the binary untrustworthy.
+
+Missing from this file, and needed, is which of the two a disagreement represents. That is T34.
+
+## 18. Which compiler each gate actually runs
+
+The question this answers is not "is the gate correct" but "what did it measure". Rows marked
+unmeasured are unmeasured - they are not guesses with the hedging removed.
+
+| gate / tool | compiler it invokes | commit of that compiler | == HEAD? |
+|---|---|---|---|
+| `ctest` `*_c_*` family (18 + 9 e2e/syntax) | `build-vs-llvm/Release/miko.exe` via `$<TARGET_FILE:miko>` | `725c92d` (from `--version`) | **no** - binary built 06:02:18, `HEAD` is `7dc1f1f` |
+| `bootstrap-c` lane via `AssertCFile.cmake` | same, unless `-DDRIVER` is given | `725c92d` | **no** |
+| `miko_codegen_assertions_can_fail` | `build-vs-llvm/Release/miko.exe` (fixed) and `out/head-compiler/` (pinned `84a93dc`) | by construction, both named in the test | intentional |
+| `difftest` `cpp-llvm` column | not measured this round | unknown | unknown |
+| `stdlib-diff` | not measured this round | unknown | unknown |
+| `dwarfcheck` | not measured this round | unknown | unknown |
+| `rebuild-stage0` | takes its input from `dist/miko.exe`; not measured this round | unknown | unknown |
+| `bench` (`miko_bench_t1`) | not measured this round | unknown | unknown |
+
+The first two rows are the load-bearing ones: every C-lane reading taken today was produced by a
+binary that predates the current tree. A red from such a run may mean the fix has not reached the
+product - which is a statement about the build, not about the code.
+
+> A gate can be red because the thing it measures has not been replaced yet.
+
+This is the twin of "green can be stably wrong". Both are answered the same way: state which artifact
+was measured before interpreting the colour.
