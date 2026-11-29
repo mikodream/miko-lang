@@ -173,7 +173,24 @@ try {
     }
     if (-not $KeepScratch) { Remove-Item -Recurse -Force $repo -ErrorAction SilentlyContinue }
 
-    # ---- 6: compile-only markers with no reason, and that do not compile -----
+    # ---- 6: scripted stdin reaches the program ------------------------------
+    # An interactive example is only really executed if its input arrives. Without .stdin this
+    # program reads EOF and prints nothing, so the expectation below can match only when the
+    # script was actually delivered. That makes this a check of the delivery, not of the program.
+    $repo = New-ScratchRepo
+    Add-Example $repo 'good' $goodSource "hello`n"
+    Add-Example $repo 'asks' "fn main() {`n    let s = input();`n    print(s);`n}`n" "fed`n"
+    [System.IO.File]::WriteAllText((Join-Path $repo 'examples/asks.stdin'), "fed`n", $utf8)
+    $result = Invoke-Gate $repo
+    if ($result.Exit -ne 0) {
+        $failures.Add('a .stdin-fed example did not pass, so scripted input is not reaching the program')
+        Write-Host $result.Text
+    } else {
+        Write-Host '  ok: scripted stdin is delivered to the example'
+    }
+    if (-not $KeepScratch) { Remove-Item -Recurse -Force $repo -ErrorAction SilentlyContinue }
+
+    # ---- 7: compile-only markers with no reason, and that do not compile -----
     $repo = New-ScratchRepo
     Add-Example $repo 'good' $goodSource "hello`n"
     Add-Example $repo 'silentlib' "fn helper(): i64 {`n    return 1;`n}`n" $null $null 'no reason line here'

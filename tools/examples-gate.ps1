@@ -63,10 +63,12 @@ if (-not (Test-Path -LiteralPath $Compiler -PathType Leaf)) {
 }
 $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
 
-# Runs an example with stdin closed. Without closing it, an example that reads input blocks
-# forever and the gate hangs instead of reporting - which is what happened the first time this
-# was measured by hand.
-function Invoke-Example([string]$Path) {
+# Runs an example, optionally feeding it scripted stdin. Without a script the input stream is
+# closed immediately, so an example that reads input sees EOF instead of hanging; with one, an
+# interactive example becomes a normal deterministic case. Closing the stream matters either way:
+# the first time this was measured by hand, guess.miko blocked forever and the survey looked like
+# a broken compiler.
+function Invoke-Example([string]$Path, [string]$StdinScript = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $compilerPath
     $psi.Arguments = '--run "' + $Path + '"'
@@ -76,6 +78,9 @@ function Invoke-Example([string]$Path) {
     $psi.UseShellExecute = $false
     $psi.WorkingDirectory = $RepoRoot
     $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($StdinScript) {
+        $proc.StandardInput.Write($StdinScript)
+    }
     $proc.StandardInput.Close()
     if (-not $proc.WaitForExit($TimeoutMs)) {
         try { $proc.Kill() } catch { }
@@ -118,10 +123,18 @@ Write-Host ("examples-gate: {0} example(s), {1} packaged source file(s)" -f $exa
 
 # Scratch beside this script's repository - not beside -RepoRoot, and not in %TEMP%.
 #
-# Two measurements decided this. `miko --compile --emit-ir` fails with "failed to write LLVM IR
-# ...: permission denied" when the output path is under %TEMP%. And -RepoRoot can legitimately
-# name a scratch repository that lives under %TEMP% (the red test does exactly that). So the one
-# location known to be writable is the checkout that contains this gate.
+# This is a constraint of the environment this gate runs in, not a property of the compiler.
+# Measured under full access in one run, same binary and same source: `miko --compile --emit-ir`
+# writes happily to a path inside this checkout, and fails with "failed to write LLVM IR ...
+# permission denied" for every path outside it - %TEMP%, %USERPROFILE%, %USERPROFILE%\Documents
+# and C:\Windows\Temp all refused, while PowerShell itself writes to those same directories
+# without complaint. So the write window is the workspace, and the spawned program is what gets
+# confined.
+#
+# Stated precisely because the natural reading is "the compiler cannot write temporary files",
+# which would be a defect in the compiler and is not one. A gate whose scratch directory the
+# compiler cannot write to would report every compile-only example as broken - and then the red
+# test, which expects red, would pass while measuring nothing.
 $scratch = Join-Path (Split-Path -Parent $PSScriptRoot) ('out/examples-gate/' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 
@@ -135,6 +148,18 @@ try {
         $expectedPath = Join-Path $file.DirectoryName ($name + '.expected')
         $compileOnlyPath = Join-Path $file.DirectoryName ($name + '.compileonly')
         $patternPath = Join-Path $file.DirectoryName ($name + '.pattern')
+        $stdinPath = Join-Path $file.DirectoryName ($name + '.stdin')
+
+        # Scripted input, for examples that read from stdin. A program that asks questions can be
+        # run deterministically; marking it compile-only would leave it never executed, and the
+        # promise "every example runs" would come with an exception that grows. .compileonly is
+        # for what structurally cannot run - a library module with no main - not for what is
+        # merely interactive.
+        $scriptedStdin = ''
+        if (Test-Path -LiteralPath $stdinPath) {
+            $scriptedStdin = Get-Content -LiteralPath $stdinPath -Raw
+            if ($null -eq $scriptedStdin) { $scriptedStdin = '' }
+        }
 
         if (Test-Path -LiteralPath $expectedPath) {
             $expected = (Get-Content -LiteralPath $expectedPath -Raw)
@@ -154,7 +179,7 @@ try {
             }
             $nonEmptyExpectations++
 
-            $result = Invoke-Example $file.FullName
+            $result = Invoke-Example $file.FullName $scriptedStdin
             $ran++
             if ($result.TimedOut) {
                 $failures.Add("$name did not finish within $($TimeoutMs)ms - it probably reads input, so it needs a .compileonly with a reason")
@@ -187,7 +212,7 @@ try {
                 $failures.Add("$name.pattern is empty - a shape assertion with no shape")
                 continue
             }
-            $result = Invoke-Example $file.FullName
+            $result = Invoke-Example $file.FullName $scriptedStdin
             $ran++
             if ($result.TimedOut) {
                 $failures.Add("$name did not finish within $($TimeoutMs)ms")
