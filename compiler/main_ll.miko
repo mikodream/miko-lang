@@ -3235,11 +3235,50 @@ fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32
     return 0;
 }
 
-fn compile_self_to(prefix: string) {
+// The first module the self build needs that is not on disk, or "" when they are
+// all there.
+//
+// combine_modules would read it anyway and read_file exits(1) from inside the C
+// runtime - loud, but it names a path and not the module of the build that was
+// missing, and an exit from there cannot be reported through the caller's return
+// value at all. Checking first keeps the failure inside the language.
+fn self_module_missing(): string {
+    let list = module_list();
+    let i: i64 = 0;
+    let n = len(list);
+    while i < n {
+        let end = find_char_in(list, i, '\n');
+        let name = substring(list, i, end - i);
+        if name != "" {
+            if !file_exists("compiler/" + name + ".miko") {
+                return name;
+            }
+        }
+        i = end + 1;
+    }
+    return "";
+}
+
+fn compile_self_to(prefix: string): i32 {
+    let absent = self_module_missing();
+    if absent != "" {
+        eprint("miko: cannot find module " + absent + " for the self build");
+        eprint("miko: looked for " + "compiler/" + absent + ".miko");
+        print("failed");
+        return 1;
+    }
     let tree = combine_modules();
     write_file(prefix + ".ast", tree);
     let checked = sema.check_program(tree);
     write_file(prefix + ".sema", checked);
+    // `--self` does not call check_static_rules: not because it was forgotten, but
+    // because calling it misreports on the concatenated tree. Module-private
+    // functions legitimately share a name across modules (is_space lives in both
+    // lexer.miko:3 and type.miko:39) and the duplicate check uses a flat name list
+    // with no module scope (main_ll.miko:2131-2136), so a concatenation trips it.
+    // compile_file is safe because it checks the user's single file before imports
+    // are spliced in. See T31; do not "fix" this by adding the call back.
+    //
     // "miko-self", not prefix + ".miko": the self-hosted build concatenates several
     // modules, so no single file holds this code, and naming the output prefix made
     // the debug info depend on where the caller writes its output - which broke the
@@ -3248,10 +3287,11 @@ fn compile_self_to(prefix: string) {
     let ir = codegen_ll.generate_ir(tree, "miko-self");
     write_file(prefix + ".ll", ir);
     print("success");
+    return 0;
 }
 
-fn compile_self() {
-    compile_self_to("out/whole_program");
+fn compile_self(): i32 {
+    return compile_self_to("out/whole_program");
 }
 
 fn usage() {
@@ -3294,11 +3334,9 @@ fn main(): i32 {
         }
         if mode == "--self" {
             if arg_count() >= 2 {
-                compile_self_to(arg_at(1));
-                return 0;
+                return compile_self_to(arg_at(1));
             }
-            compile_self();
-            return 0;
+            return compile_self();
         }
         if mode == "--emit-ir" {
             if arg_count() >= 3 {
@@ -3317,6 +3355,5 @@ fn main(): i32 {
     if arg_count() == 2 {
         return compile_file(arg_at(0), arg_at(1), true);
     }
-    compile_self();
-    return 0;
+    return compile_self();
 }
