@@ -111,19 +111,30 @@
         Note    = 'An array of pointer-free structs is supposed to work: docs/T16_PLAN.md puts [T; N] with a pointer-free T on the original malloc path with no overhead, so this is the case that shape is entitled to. cpp compiles it and reads back garbage: writing {11,22}{33,44}{55,66} into [Wide{i64,i64}; 3] and reading back by index gave 4297063168 / 0 / 4297063184 / 140718370100033 / 4297063200 / 0 - the first field of each element looks like an address and the second is zero, with no diagnostic. Two element widths are covered on purpose: {i64,i64} is aligned and a stride bug can survive it by accident, while {i64,i32} is 16 bytes with 4 bytes of tail padding and an element size summed from declared field widths (12) walks through it wrongly from the second element on. Values are distinct and non-zero in every field because all zeros cannot distinguish "never written" from "written correctly", and that ambiguity is exactly what cpp returns today. This case asserts results only and says so in its own header: miko-runtime measured `let a: [Cell; 3];` producing `alloca i64`, one scalar rather than three elements, and a backend writing and reading through the same wrong offsets would print the right numbers. The allocation shape is verified on the -emit-ir side (T47a criterion 6: alloca [3 x %struct.Wide]), not here. self also fails this case, as REJECT, for a different reason - see 60, which exists so that each mechanism has its own name.'
     }
 
-    '59_struct_array_with_pointer_rejected' = @{
-        Backend = 'cpp'
-        Kind    = 'ACCEPTED'
-        Owner   = 'miko-runtime'
-        Task    = 'T47b'
-        Note    = 'An array whose element type holds a managed pointer must be refused at compile time in Miko terms. Measured 2026-11-30: cpp accepts the program with no diagnostic, and the resulting binary then dies with exit -1073741819 (0xC0000005, access violation). This is stronger evidence than a wrong answer: the compiler does not merely fail to stop the program, it hands the user a crash. The stance this case inherits says the backend should decline rather than corrupt; today it does neither - it corrupts and then crashes. self rejects, but its rejection is the field-count bug described in 60 ("array of length 2 initialised with 4 element(s)") and therefore is not evidence about pointer safety; the case does not count that as the boundary being honoured. interp is excluded deliberately and that exclusion is the content of the case: the interpreter has no collector, so nothing can be freed, so it runs this correctly - an engine boundary, not a type boundary, the same stance 44_vec_struct_element_rejected takes and the same wording it uses, "declines rather than corrupts". The rejection must arrive as a Miko compile error; a clang message about LLVM struct types is the error being outsourced, not reported.'
-    }
-
     '60_struct_array_literal_field_count' = @{
         Backend = 'self'
         Kind    = 'REJECT'
         Owner   = 'miko-frontend'
         Task    = 'T50'
         Note    = 'The self-hosted front end rejects a legitimate program, and the message it rejects it with is wrong about what it counted: "error: array of length 2 initialised with 4 element(s)". The array has length 2 and the literal has 2 elements; 4 is the number of FIELDS. So struct fields are flattened into elements before the comparison against the declared length, and the flattened count is then reported as element(s) - a diagnostic that misnames its own measurement. Both lengths 2 and 3 are in the case because a count bug that divides evenly for one length would pass with only one. This is a front-end counting defect that fires on the literal alone, before any IR exists, which is why it is not the same entry as 58 even though both involve arrays of structs: 58 is cpp reading through wrong offsets, this is an element count in the front end. cpp is not named in the case, deliberately: it fails the same program for 58 reason, and 58 is where that is written down. The omission is scoping, not a claim that cpp is fine - run this file through cpp and it returns garbage.'
+    }
+
+    # 61_struct_array_with_pointer_on_stack is NOT here, and its absence is a finding rather than an
+    # oversight: it is green. It replaced 59_struct_array_with_pointer_rejected, which required a
+    # rejection for a hazard that measurement could not find. The argument had been inherited from
+    # 44_vec_struct_element_rejected, where it is correct - vec's backing store is malloc'd and
+    # unscanned - and it was transferred because the two shapes are spelled almost the same. What it
+    # actually depends on is where the elements live: vec is heap and unscanned, [T; N] is alloca and
+    # conservatively scanned. Same element type, opposite verdicts, and no reading of the declarations
+    # distinguishes them. That dependency is written into 61 as its third paragraph (T56), because a
+    # safety that holds only while [T; N] cannot be heap-allocated expires the moment it can, and the
+    # expiry will arrive looking like a feature rather than a defect.
+
+    '63_struct_array_pointer_literal_init' = @{
+        Backend = 'cpp'
+        Kind    = 'RUN'
+        Owner   = 'miko-runtime'
+        Task    = 'T57'
+        Note    = 'Deleting 59 would have deleted a real defect with it, so this case keeps it. An array of pointer-bearing structs initialised with a LITERAL reads back wrong on cpp, while the same declaration initialised by function calls is correct - so the initialisation form decides the answer, on one element type, in one backend. Measured 2026-11-30, and the symptom is not even stable, which is itself part of the finding. Direct runs of a locally built binary, five times identically: "lit=/" with "lit_flag=false,true" where true,false was written - empty strings AND the two elements fields crossed over. Under difftest, which builds the same source its own way: "out of memory allocating string of 140696503931004 bytes", exit 1. Two symptoms, one cause: the element values are read out of storage that was never written, so what appears depends on what garbage happened to be there and on how the build laid the stack out. The number 140696503931004 has the shape of an address, the same family as the 140718370033 that 58 reports, which is consistent with a pointer being read where a length belongs. Empty strings are worse than garbage for diagnosis: garbage announces itself, while an empty string looks like a normal value and sends the reader to inspect their input. The case carries the function-call form in the same program as a control, so a failure of the literal line cannot be blamed on the element type or on pointer handling in arrays generally. self is not named here: it rejects the program with the field-count bug from 60, which fires before any of this applies.'
     }
 }

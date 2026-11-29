@@ -1,0 +1,4 @@
+[backends=interp,cpp-llvm]
+lit=50/60
+lit_flag=true,false
+cal=50/60

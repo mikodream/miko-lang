@@ -1,0 +1,69 @@
+// Guardrail, written BEFORE T52 touches abs_i64, so that fixing abs cannot silently
+// break gcd and lcm. Nothing here is a specification of correct behaviour - read the
+// per-value notes, because the values below fall into three different categories and only
+// one of them is "right".
+//
+// Why a guard is needed at all: gcd_i64 calls abs_i64 to make its operands non-negative,
+// and Euclid needs that. abs_i64(INT64_MIN) returns -9223372036854775808 - the negation
+// wraps and comes back negative, because |INT64_MIN| is not representable in i64. The
+// algorithm then runs on a negative operand and still lands on the right answer for the
+// inputs below, through the sign behaviour of C-style truncating modulo. It is right by
+// coincidence, not by construction.
+//
+// T52 proposes to make abs_i64 saturate to INT64_MAX. When that happens, the operand
+// passed to the loop changes and these answers change with it - silently, in a commit
+// about abs. That is the failure this file exists to catch: fixing A quietly breaking B.
+// With these values pinned, the abs change turns this case red instead of turning gcd
+// quietly wrong.
+//
+// Three categories, and the distinction is the point:
+//
+//   RIGHT, by coincidence      gcd(INT64_MIN, 2) = 2, gcd(*, 1) = 1, gcd(*, 4) = 4
+//                              These are the guardrail. They are correct today and the
+//                              reason is not the reason. Do NOT read them as evidence that
+//                              abs_i64 is correct - they pass despite abs, not because of it.
+//
+//   ALREADY WRONG             gcd(INT64_MIN, INT64_MIN) = -9223372036854775808
+//                              A gcd is non-negative by definition. This one is negative,
+//                              so the contract is already broken before any change. Pinned
+//                              so that T52 must decide what it becomes, rather than let it
+//                              drift to a different wrong number unnoticed.
+//
+//   ALREADY WRONG, same cause lcm(INT64_MIN, 2) = -9223372036854775808
+//                              Same reasoning: a least common multiple of two integers is
+//                              non-negative, and this is not.
+//
+// All three engines produce these eleven values identically today (interp, cpp on
+// e75b4e9e, self on d7039194), which is why this can be a diff case at all. Agreement
+// across engines says the same code ran three times; it says nothing about the values
+// being right - see the two categories above that are wrong while all three agree.
+import core.math as math;
+
+fn main() {
+    let i64_min: i64 = -9223372036854775807 - 1;
+
+    // The dependency itself, stated rather than implied: abs at the minimum is negative.
+    print("abs_min=" + to_string_i64(math.abs_i64(i64_min)));
+
+    // Guardrail: right answer, wrong reason. These change if abs_i64 changes.
+    print("gcd_min_2=" + to_string_i64(math.gcd_i64(i64_min, 2)));
+    print("gcd_min_1=" + to_string_i64(math.gcd_i64(i64_min, 1)));
+    print("gcd_min_4=" + to_string_i64(math.gcd_i64(i64_min, 4)));
+
+    // Guardrail: ordinary inputs, where no boundary is involved. These must not move at
+    // all - if they do, the change reached further than the boundary.
+    print("gcd_neg_neg=" + to_string_i64(math.gcd_i64(-12, -18)));
+    print("lcm_4_6=" + to_string_i64(math.lcm_i64(4, 6)));
+    print("lcm_neg_4_6=" + to_string_i64(math.lcm_i64(-4, 6)));
+
+    // Already wrong, pinned so the wrongness cannot migrate. T52 has to decide what these
+    // become; leaving them unpinned lets them change from one wrong value to another and
+    // look like a fix.
+    print("gcd_min_min=" + to_string_i64(math.gcd_i64(i64_min, i64_min)));
+    print("lcm_min_2=" + to_string_i64(math.lcm_i64(i64_min, 2)));
+
+    // Parity at the minimum, included because it does not depend on abs at all and is
+    // therefore the control: if this line moves, something reached beyond the boundary.
+    print("is_even_min=" + to_string_bool(math.is_even_i64(i64_min)));
+    print("is_odd_neg_3=" + to_string_bool(math.is_odd_i64(-3)));
+}

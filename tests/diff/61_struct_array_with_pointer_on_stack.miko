@@ -1,0 +1,116 @@
+// This case used to require a REJECTION. It required one for a reason that sounded right
+// and was never measured, and it now requires a correct result instead. What changed is not
+// the code - it is that someone ran the experiment.
+//
+// 1. WHAT WAS DEMANDED, AND WHY IT SEEMED RIGHT
+//
+// A previous version of this file, 59_struct_array_with_pointer_rejected, required an array
+// whose element type holds a managed pointer to be refused at compile time. The argument was
+// inherited verbatim from 44_vec_struct_element_rejected, where refusing really is correct:
+// vec's backing store is malloc'd memory the collector does not scan, so a pointer living
+// only inside it is unreachable, and the backend "declines rather than corrupts" (that case
+// says so in exactly those words - supporting the shape would need a scan callback per
+// struct layout, and until that exists it cannot be made safe).
+//
+// The argument was transferred because the two shapes look alike: vec<T> and [T; N] are
+// almost the same syntax with an element type that holds a pointer. That transfer was the
+// mistake. The reasoning in 44 is attached to WHERE THE ELEMENTS LIVE, not to how the
+// declaration is spelled:
+//
+//   vec<T>    backing store is malloc'd, collector does not scan it  -> pointer unreachable
+//   [T; N]    alloca'd on the stack, and the stack is scanned conservatively -> reachable
+//
+// So the same element type is a hazard in one container and fine in the other, and no amount
+// of looking at the declarations tells you which. Only the storage location does.
+//
+// 2. WHAT THE MEASUREMENT SHOWED
+//
+// Measured by miko-runtime and reproduced here: a stack array of two structs whose string
+// fields are the only reference to those strings, held live across 30000 allocations, comes
+// back with the right values after the collector has run repeatedly - 38 collections in
+// their run, 4 in this smaller one, and in both the strings are still "50" and "60"
+// afterwards. A collection that could not see the pointers through the stack array would
+// have freed them, and the reads below would return garbage or crash.
+//
+// The first attempt at this measurement used string literals: "50" and "60" written directly
+// into the array initialiser. That proves nothing - literals are static, they do not pass
+// through the collector, and an experiment whose subject never touches the machinery under
+// test is not evidence about that machinery. The values here are produced by a function call
+// so that the strings are allocated at run time and the collector has something to lose.
+//
+// The program deliberately does NOT print the allocation byte count or the exact collection
+// count. Measured: the same program on cpp and self reported alloc_bytes differing by 61,
+// because bookkeeping differs between the two runtimes. A test that pins a number like that
+// fails for reasons unrelated to the property, and then gets "fixed" by widening the
+// tolerance. What is asserted is the boolean "the collector ran at all" plus the values,
+// because those are the two facts the claim actually rests on.
+//
+// 3. WHAT THE SAFETY DEPENDS ON
+//
+// This is safe BECAUSE the array is on the stack, and only while it is. If [T; N] ever
+// becomes heap-allocated - as a field of a heap struct, or as an element of a vec - the
+// pointers inside it leave the conservatively scanned region and the 44 argument applies
+// again, unchanged and immediately. At that point this case must go back to requiring a
+// rejection, and the change that makes [T; N] heap-allocatable is the change that must also
+// update this file. Written down here because a safety that depends on "you can only use it
+// this way for now" expires silently the moment that limit is lifted, and the expiry will not
+// look like a defect - it will look like a feature landing.
+//
+// Tracked as T56. The dependency is on the storage location, not on this file and not on the
+// syntax.
+//
+// One more thing this case does not cover, stated so its green is not over-read: the
+// function-call form is used for initialisation, because that is the form that works. The
+// literal form of the same declaration is broken elsewhere - measured, cpp silently produces
+// empty strings for a literal-initialised array of pointer-bearing structs, and the
+// self-hosted front end rejects it with the field-count bug described in
+// 60_struct_array_literal_field_count. Neither of those is evidence about collector safety,
+// and folding them in here would make this file red for reasons it is not about.
+struct Owned {
+    flag: bool,
+    name: string,
+}
+
+fn make(i: i64): Owned {
+    if i % 2 == 0 {
+        return Owned { flag: true, name: "50" };
+    }
+    return Owned { flag: false, name: "60" };
+}
+
+// Each iteration allocates real bytes so that the collector is actually driven to run. The
+// first version of this experiment allocated only small strings and reported zero
+// collections - a reading that proves nothing about a collector that never ran.
+fn filler(n: i64): string {
+    let s: string = "";
+    let i: i64 = 0;
+    while i < n {
+        s = s + "abcdefghij";
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() {
+    let a: [Owned; 2] = [make(0), make(1)];
+    let before: i64 = gc_stat("collections");
+
+    let i: i64 = 0;
+    while i < 30000 {
+        let junk: string = filler(10) + to_string_i64(i);
+        // Keep the value reachable so the loop cannot be optimised away, without printing it:
+        // printing 30000 lines would bury the two lines that matter.
+        if len(junk) < 0 {
+            print(junk);
+        }
+        i = i + 1;
+    }
+
+    let after: i64 = gc_stat("collections");
+
+    // The property: the only references to "50" and "60" are inside a stack array, and they
+    // survived a collector that ran.
+    print(a[0].name + "/" + a[1].name);
+    print("flag0=" + to_string_bool(a[0].flag));
+    print("collections_ran=" + to_string_bool(after > before));
+}

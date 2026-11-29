@@ -1,0 +1,12 @@
+[backends=interp,cpp-llvm,self-llvm]
+abs_min=-9223372036854775808
+gcd_min_2=2
+gcd_min_1=1
+gcd_min_4=4
+gcd_neg_neg=6
+lcm_4_6=12
+lcm_neg_4_6=12
+gcd_min_min=-9223372036854775808
+lcm_min_2=-9223372036854775808
+is_even_min=true
+is_odd_neg_3=true
