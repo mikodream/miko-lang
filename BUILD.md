@@ -334,6 +334,18 @@ cmake --build build
 
 启用 LLVM 后，`miko.exe` 可以把 `.miko` 文件编译成本地可执行文件。
 
+**不启用 LLVM 的构建不经过版本闸门，也不经过链接探针。** `MIKO_ENABLE_LLVM` 默认 `OFF`，而两道检查都在 `if(MIKO_ENABLE_LLVM)` 里（`find_package(LLVM)` 本身就在这个分支内，不启用时它根本不执行）。这是有意的 —— 纯前端构建（lexer/parser/类型检查/解释器）不需要 LLVM，没有理由为它装一个 —— 但它有个容易踩的后果：
+
+```powershell
+# 这样什么都验不到：没有 LLVM 行，exit 0，闸门和探针都没跑
+cmake -S . -B build -DLLVM_DIR="C:\llvmtest\xz22\lib\cmake\llvm"
+
+# 要验 LLVM 相关的东西，必须显式打开
+cmake -S . -B build -DMIKO_ENABLE_LLVM=ON -DLLVM_DIR="..."
+```
+
+前者会安静地成功，日志里一条 LLVM 相关的行都没有。**"configure 通过了"不等于"这台机器的 LLVM 被检查过"** —— 判断办法是看输出里有没有 `Found LLVM <版本>` 和 `LLVM link probe:` 这两行。
+
 当前 Windows 环境里的 LLVM 是 MSVC 工具链构建的，所以要使用 Visual Studio 生成器。不要用默认 Ninja/MinGW 去链接这个 LLVM 包。
 
 示例命令：
@@ -393,6 +405,33 @@ cmake --build build-vs --config Release
 `--emit-ir`、`--emit-obj`、`--emit-asm` 一次只能选择一个。`--emit-obj` 和 `--emit-asm` 会先生成临时 LLVM IR，再调用 clang 输出目标格式；如果需要保留中间 IR，可以加 `--keep-ir`。
 
 ## 9. 当前能力说明
+
+### 安装布局：可执行文件在安装根目录，不在 `bin/`
+
+用 `cmake --install` 或解压发布包之后，`miko`（Windows 上是 `miko.exe`）就在**根目录**，和 `runtime/`、`stdlib/`、`compiler/` 并排：
+
+```
+<安装根>/
+  miko.exe          ← 在这里
+  miko-link.bat
+  miko.toolchain
+  BUILDINFO
+  runtime/miko_runtime.c
+  runtime/miko_runtime.h
+  stdlib/core/
+  compiler/
+```
+
+**不是 `bin/miko.exe`。** 这不是风格选择：编译器按**相对自身**的路径去找 `runtime/miko_runtime.c`（链接时要把它编进去）和 `stdlib/core/*.miko`（`import` 时要用）。放进 `bin/` 而让 `runtime/` 留在根上，两样都找不到 —— 包能装干净，然后在第一个程序上失败。
+
+**对 PATH 的后果**：把 `<安装根>/bin` 加进 PATH 是**找不到 miko** 的。要把 `<安装根>` 本身加进去：
+
+```powershell
+$env:PATH = "C:\path\to\miko;" + $env:PATH     # 对，根目录
+# $env:PATH = "C:\path\to\miko\bin;" + ...     # 错，那里没有 miko.exe
+```
+
+`tools/package-check.ps1` 会断言这条布局：二进制不在根上、或者出现在 `bin/` 里，都会报红。
 
 目前 `miko.exe` 已支持：
 

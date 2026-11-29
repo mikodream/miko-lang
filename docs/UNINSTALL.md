@@ -1,5 +1,26 @@
 # Uninstalling miko
 
+## Where the binary lives, before anything else
+
+`miko` (`miko.exe` on Windows) sits at the **root of the install**, beside `runtime/` and
+`stdlib/` — not in `bin/`.
+
+```
+<prefix>/
+  miko.exe
+  miko-link.bat
+  miko.toolchain
+  BUILDINFO
+  runtime/miko_runtime.c
+  stdlib/core/
+  compiler/
+```
+
+This matters twice over. The compiler resolves `runtime/miko_runtime.c` and
+`stdlib/core/*.miko` relative to itself, so a binary in `bin/` cannot find either and the
+install would be inert. And it means **putting `<prefix>/bin` on `PATH` does not find
+miko** — put `<prefix>` itself on `PATH`.
+
 There is no uninstaller. That is a limitation of the packaging tool rather than a
 decision, and it is written here instead of being worked around badly.
 
