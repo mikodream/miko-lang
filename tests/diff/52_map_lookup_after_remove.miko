@@ -1,0 +1,60 @@
+// map_lookup must describe the map as it is now, and must pair the right key with
+// the right value.
+//
+// Two failure modes this case is aimed at, neither of which the two cases before it
+// can see:
+//
+// 1. A lookup that caches or reconstructs existence from something other than the
+//    live key list. After map_remove the key is gone; found must flip to false and
+//    the value must stop being reported. A stale answer here would be worse than no
+//    answer, because it looks authoritative.
+//
+// 2. A key/value misalignment. map_find returns an index into keys, and the value
+//    is read at that same index in values. If the two vecs ever diverge - by a
+//    partial removal, or by a set that pushes to one and not the other - then
+//    found stays true and the value silently belongs to a different key. A single
+//    key cannot show that; several can.
+//
+// The keys are inserted out of order on purpose. Insertion order and value order
+// agreeing would let an implementation that returns values positionally pass.
+//
+// Expected values are literals written out below, not derived from the helpers
+// under test.
+//
+// interp and cpp-llvm only: StringMap is built on vec<T>, which the LLVM IR
+// backend declines by design.
+import core.collections as collections;
+
+fn part(text: string): string {
+    return text + "|";
+}
+
+fn main() {
+    let m = collections.map_new();
+    collections.map_set(m, "gamma", "third");
+    collections.map_set(m, "alpha", "first");
+    collections.map_set(m, "beta", "second");
+
+    // Alignment: three keys, each must come back with its own value.
+    let gamma = collections.map_lookup(m, "gamma");
+    let alpha = collections.map_lookup(m, "alpha");
+    let beta = collections.map_lookup(m, "beta");
+
+    // Removal: the same key must stop being found.
+    let removed = collections.map_remove(m, "alpha");
+    let alpha_after = collections.map_lookup(m, "alpha");
+
+    // The survivors must be untouched by the removal of a neighbour.
+    let beta_after = collections.map_lookup(m, "beta");
+    let gamma_after = collections.map_lookup(m, "gamma");
+
+    let line = part(gamma.value) + part(alpha.value) + part(beta.value)
+        + to_string_bool(gamma.found) + "|"
+        + to_string_bool(beta.found) + "|"
+        + to_string_bool(removed) + "|"
+        + to_string_bool(alpha_after.found) + "|"
+        + to_string_i64(len(alpha_after.value)) + "|"
+        + part(beta_after.value) + part(gamma_after.value)
+        + to_string_i64(collections.map_len(m));
+    print(line);
+}

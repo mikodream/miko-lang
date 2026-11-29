@@ -1,0 +1,48 @@
+// map_lookup answers the question map_get cannot: did this key exist?
+//
+// map_get returns "" both for a key that was stored with the value "" and for a key
+// that was never stored. Those are different facts about the map, and the same
+// answer for both means a caller cannot distinguish "the field is present and
+// empty" from "the field is missing" without a second call.
+//
+// The trap this case exists to prevent: map_has followed by map_get is not the same
+// as a lookup. Two calls answer about two states of the map - if anything could
+// mutate between them, the pair can be read together in a combination that never
+// existed. Here nothing mutates in between, so the assertions below hold either
+// way, but the API being tested is the single-pass one, and a future implementation
+// that reverts to two calls would still pass. What this case pins is the contract
+// (found says existence, value carries content), not the implementation shape.
+//
+// Assertions are external literals: the first two lines come from map_get and are
+// both "0" lengths, which is the defect being named - not an expected result that
+// was computed with the helper under test.
+//
+// Why interp and cpp-llvm only: StringMap is built on vec<T>, and the LLVM IR
+// backend declines vec by design (codegen_ll: vec<T> is not supported by the LLVM
+// IR backend). Same boundary as 47_stringmap_across_gc, which is why this case
+// carries the same backends= declaration instead of claiming a third engine.
+import core.collections as collections;
+
+fn part(text: string): string {
+    return text + "|";
+}
+
+fn main() {
+    let m = collections.map_new();
+    collections.map_set(m, "empty", "");
+    collections.map_set(m, "full", "x");
+
+    let present_empty = collections.map_lookup(m, "empty");
+    let absent = collections.map_lookup(m, "missing");
+    let present_full = collections.map_lookup(m, "full");
+
+    let line = to_string_i64(len(collections.map_get(m, "empty"))) + "|"
+        + to_string_i64(len(collections.map_get(m, "missing"))) + "|"
+        + to_string_bool(present_empty.found) + "|"
+        + to_string_i64(len(present_empty.value)) + "|"
+        + to_string_bool(absent.found) + "|"
+        + to_string_i64(len(absent.value)) + "|"
+        + to_string_bool(present_full.found) + "|"
+        + part(present_full.value);
+    print(line);
+}

@@ -16,6 +16,33 @@ struct IntMap {
     values: vec<i64>,
 }
 
+// Lookup: what map_lookup returns. `found` says whether the key existed; `value`
+// is only meaningful when found is true. This exists because map_get answers two
+// different questions with the same value: a stored "" and an absent key both
+// come back as "". Read `found`, not `value`, when absence matters.
+//
+// Why value comes before found, which reads backwards: the cpp-llvm backend
+// currently copies a returned struct with a byte count that sums the declared
+// field widths (bool as 4) instead of using the type's real size, so a struct laid
+// out { bool, i64 } is 16 bytes but only 12 are copied and the i64's upper half
+// arrives uninitialised. The same shape applies to { bool, string }, where it
+// only appears to work because Windows heap addresses fit in 32 bits today.
+// Putting the wide field first means the copy always covers it. This is a
+// workaround, not a layout preference: when the backend copies whole values, the
+// natural order { found, value } should come back, and this note should go.
+struct Lookup {
+    value: string,
+    found: bool,
+}
+
+// IntLookup: same contract for IntMap, where map_get reports absence as 0.
+// Field order is value-then-found in both structs for the reason above.
+struct IntLookup {
+    value: i64,
+    found: bool,
+}
+
+
 pub fn map_new(): StringMap {
     let m = StringMap { keys: vec_new(), values: vec_new() };
     return m;
@@ -83,6 +110,34 @@ pub fn int_map_get(m: IntMap, key: string): i64 {
         return 0;
     }
     return m.values[index];
+}
+
+// map_lookup tells absence apart from a stored value. map_get cannot: set a key
+// to "" and ask for it, and you get ""; ask for a key that was never set, and you
+// get "" too. This returns found=false in the second case only.
+//
+// One pass, not map_has followed by map_get: two lookups would answer about two
+// different states of the map if anything could mutate it in between.
+pub fn map_lookup(m: StringMap, key: string): Lookup {
+    let index = map_find(m, key);
+    if index < 0 {
+        let absent = Lookup { found: false, value: "" };
+        return absent;
+    }
+    let present = Lookup { found: true, value: m.values[index] };
+    return present;
+}
+
+// int_map_lookup: the same contract for IntMap, where map_get reports absence as
+// 0 and a stored 0 is therefore indistinguishable from a missing key.
+pub fn int_map_lookup(m: IntMap, key: string): IntLookup {
+    let index = int_map_find(m, key);
+    if index < 0 {
+        let absent = IntLookup { found: false, value: 0 };
+        return absent;
+    }
+    let present = IntLookup { found: true, value: m.values[index] };
+    return present;
 }
 
 pub fn map_get_or(m: StringMap, key: string, fallback: string): string {

@@ -1,0 +1,37 @@
+// int_map_lookup: the same contract where the colliding sentinel is 0.
+//
+// int_map_get reports absence as 0, so a stored 0 and a missing key are the same
+// answer. A counter that legitimately reaches 0 - a delta, an offset, a balance -
+// cannot be read back with int_map_get without a second call to int_map_has.
+//
+// This is deliberately a separate case from 50 even though the shape is identical:
+// the two maps are separate types with separate find helpers (map_find and
+// int_map_find), so a fix to one is not evidence about the other. A single case
+// covering both would pass while one of the two was still wrong.
+//
+// Assertions are external literals: the stored value is 0 and the missing key
+// reports 0, which is the collision being named.
+//
+// interp and cpp-llvm only: IntMap is built on vec<T> as well, and the LLVM IR
+// backend declines vec by design.
+import core.collections as collections;
+
+fn main() {
+    let m = collections.int_map_new();
+    collections.int_map_set(m, "zero", 0);
+    collections.int_map_set(m, "seven", 7);
+
+    let present_zero = collections.int_map_lookup(m, "zero");
+    let absent = collections.int_map_lookup(m, "missing");
+    let present_seven = collections.int_map_lookup(m, "seven");
+
+    let line = to_string_i64(collections.int_map_get(m, "zero")) + "|"
+        + to_string_i64(collections.int_map_get(m, "missing")) + "|"
+        + to_string_bool(present_zero.found) + "|"
+        + to_string_i64(present_zero.value) + "|"
+        + to_string_bool(absent.found) + "|"
+        + to_string_i64(absent.value) + "|"
+        + to_string_bool(present_seven.found) + "|"
+        + to_string_i64(present_seven.value);
+    print(line);
+}
