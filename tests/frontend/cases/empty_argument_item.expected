@@ -1,0 +1,38 @@
+SORTCHECK ok
+NODE Program 0..112
+NODE Program/Function[0] 0..49
+NODE Program/Function[0]/Block 30..49
+NODE Program/Function[0]/Block/Stmt[0] 34..47
+NODE Program/Function[0]/Block/Stmt[0]/Value 41..46
+NODE Program/Function[0]/Block/Stmt[0]/Value/Left 41..42
+NODE Program/Function[0]/Block/Stmt[0]/Value/Right 45..46
+NODE Program/Function[1] 51..111
+NODE Program/Function[1]/Block 68..111
+NODE Program/Function[1]/Block/Stmt[0] 72..97
+NODE Program/Function[1]/Block/Stmt[0]/Init 85..96
+NODE Program/Function[1]/Block/Stmt[0]/Init/Arg[0] 89..90
+NODE Program/Function[1]/Block/Stmt[0]/Init/Arg[1] 92..93
+NODE Program/Function[1]/Block/Stmt[0]/Init/Arg[2] 94..95
+NODE Program/Function[1]/Block/Stmt[1] 100..109
+NODE Program/Function[1]/Block/Stmt[1]/Value 107..108
+DUMP
+Program
+  FunctionDecl add -> i64
+    Parameter a: i64
+    Parameter b: i64
+    BlockStmt
+      ReturnStmt
+        BinaryExpr +
+          VariableExpr a
+          VariableExpr b
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt x: i64
+        CallExpr add
+          IntegerExpr 1
+          VariableExpr <error>
+          IntegerExpr 2
+      ReturnStmt
+        VariableExpr x
+DIAG E_PARSE_EXPECTED_EXPRESSION error 6:23 6:24 92 93 expected expression
+SUMMARY nodes=16 diagnostics=1 legacy=1 tooMany=false

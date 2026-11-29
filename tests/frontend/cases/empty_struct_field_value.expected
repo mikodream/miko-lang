@@ -1,0 +1,24 @@
+SORTCHECK ok
+NODE Program 0..94
+NODE Program/Struct[0] 0..26
+NODE Program/Function[0] 28..93
+NODE Program/Function[0]/Block 45..93
+NODE Program/Function[0]/Block/Stmt[0] 49..77
+NODE Program/Function[0]/Block/Stmt[0]/Init 64..76
+NODE Program/Function[0]/Block/Stmt[1] 80..91
+NODE Program/Function[0]/Block/Stmt[1]/Value 87..90
+DUMP
+Program
+  StructDecl Point
+    Parameter x: i64
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt p: Point
+        StructLiteralExpr Point
+          x
+            VariableExpr <error>
+      ReturnStmt
+        FieldAccessExpr .x
+          VariableExpr p
+DIAG E_PARSE_EXPECTED_EXPRESSION error 6:29 6:30 75 76 expected expression
+SUMMARY nodes=8 diagnostics=1 legacy=1 tooMany=false

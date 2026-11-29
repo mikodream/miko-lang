@@ -1,0 +1,13 @@
+// Boundary case: the empty token stream.
+//
+// Every loop is guarded by isAtEnd(), so a parser fed nothing must return an empty
+// program instead of reading tokens_[0] or tokens_[-1]. The driver runs this file
+// twice -- once through the normal path, once with the token vector emptied -- and
+// the emptied run is the one this case exists for: it is the only way to reach
+// previous() with index_ == 0 and current() with an empty vector.
+//
+// Kept deliberately trivial: one declaration, no expressions, so a failure here is
+// about the stream length and nothing else.
+fn main() -> i64 {
+  return 0;
+}

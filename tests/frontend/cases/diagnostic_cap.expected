@@ -1,0 +1,514 @@
+SORTCHECK ok
+NODE Program 0..2073
+NODE Program/Function[0] 0..2073
+NODE Program/Function[0]/Block 17..2073
+NODE Program/Function[0]/Block/Stmt[0] 21..35
+NODE Program/Function[0]/Block/Stmt[0]/Init 34..35
+NODE Program/Function[0]/Block/Stmt[1] 38..52
+NODE Program/Function[0]/Block/Stmt[1]/Init 51..52
+NODE Program/Function[0]/Block/Stmt[2] 55..69
+NODE Program/Function[0]/Block/Stmt[2]/Init 68..69
+NODE Program/Function[0]/Block/Stmt[3] 72..86
+NODE Program/Function[0]/Block/Stmt[3]/Init 85..86
+NODE Program/Function[0]/Block/Stmt[4] 89..103
+NODE Program/Function[0]/Block/Stmt[4]/Init 102..103
+NODE Program/Function[0]/Block/Stmt[5] 106..120
+NODE Program/Function[0]/Block/Stmt[5]/Init 119..120
+NODE Program/Function[0]/Block/Stmt[6] 123..137
+NODE Program/Function[0]/Block/Stmt[6]/Init 136..137
+NODE Program/Function[0]/Block/Stmt[7] 140..154
+NODE Program/Function[0]/Block/Stmt[7]/Init 153..154
+NODE Program/Function[0]/Block/Stmt[8] 157..171
+NODE Program/Function[0]/Block/Stmt[8]/Init 170..171
+NODE Program/Function[0]/Block/Stmt[9] 174..188
+NODE Program/Function[0]/Block/Stmt[9]/Init 187..188
+NODE Program/Function[0]/Block/Stmt[10] 191..205
+NODE Program/Function[0]/Block/Stmt[10]/Init 204..205
+NODE Program/Function[0]/Block/Stmt[11] 208..222
+NODE Program/Function[0]/Block/Stmt[11]/Init 221..222
+NODE Program/Function[0]/Block/Stmt[12] 225..239
+NODE Program/Function[0]/Block/Stmt[12]/Init 238..239
+NODE Program/Function[0]/Block/Stmt[13] 242..256
+NODE Program/Function[0]/Block/Stmt[13]/Init 255..256
+NODE Program/Function[0]/Block/Stmt[14] 259..273
+NODE Program/Function[0]/Block/Stmt[14]/Init 272..273
+NODE Program/Function[0]/Block/Stmt[15] 276..290
+NODE Program/Function[0]/Block/Stmt[15]/Init 289..290
+NODE Program/Function[0]/Block/Stmt[16] 293..307
+NODE Program/Function[0]/Block/Stmt[16]/Init 306..307
+NODE Program/Function[0]/Block/Stmt[17] 310..324
+NODE Program/Function[0]/Block/Stmt[17]/Init 323..324
+NODE Program/Function[0]/Block/Stmt[18] 327..341
+NODE Program/Function[0]/Block/Stmt[18]/Init 340..341
+NODE Program/Function[0]/Block/Stmt[19] 344..358
+NODE Program/Function[0]/Block/Stmt[19]/Init 357..358
+NODE Program/Function[0]/Block/Stmt[20] 361..375
+NODE Program/Function[0]/Block/Stmt[20]/Init 374..375
+NODE Program/Function[0]/Block/Stmt[21] 378..392
+NODE Program/Function[0]/Block/Stmt[21]/Init 391..392
+NODE Program/Function[0]/Block/Stmt[22] 395..409
+NODE Program/Function[0]/Block/Stmt[22]/Init 408..409
+NODE Program/Function[0]/Block/Stmt[23] 412..426
+NODE Program/Function[0]/Block/Stmt[23]/Init 425..426
+NODE Program/Function[0]/Block/Stmt[24] 429..443
+NODE Program/Function[0]/Block/Stmt[24]/Init 442..443
+NODE Program/Function[0]/Block/Stmt[25] 446..460
+NODE Program/Function[0]/Block/Stmt[25]/Init 459..460
+NODE Program/Function[0]/Block/Stmt[26] 463..477
+NODE Program/Function[0]/Block/Stmt[26]/Init 476..477
+NODE Program/Function[0]/Block/Stmt[27] 480..494
+NODE Program/Function[0]/Block/Stmt[27]/Init 493..494
+NODE Program/Function[0]/Block/Stmt[28] 497..511
+NODE Program/Function[0]/Block/Stmt[28]/Init 510..511
+NODE Program/Function[0]/Block/Stmt[29] 514..528
+NODE Program/Function[0]/Block/Stmt[29]/Init 527..528
+NODE Program/Function[0]/Block/Stmt[30] 531..545
+NODE Program/Function[0]/Block/Stmt[30]/Init 544..545
+NODE Program/Function[0]/Block/Stmt[31] 548..562
+NODE Program/Function[0]/Block/Stmt[31]/Init 561..562
+NODE Program/Function[0]/Block/Stmt[32] 565..579
+NODE Program/Function[0]/Block/Stmt[32]/Init 578..579
+NODE Program/Function[0]/Block/Stmt[33] 582..596
+NODE Program/Function[0]/Block/Stmt[33]/Init 595..596
+NODE Program/Function[0]/Block/Stmt[34] 599..613
+NODE Program/Function[0]/Block/Stmt[34]/Init 612..613
+NODE Program/Function[0]/Block/Stmt[35] 616..630
+NODE Program/Function[0]/Block/Stmt[35]/Init 629..630
+NODE Program/Function[0]/Block/Stmt[36] 633..647
+NODE Program/Function[0]/Block/Stmt[36]/Init 646..647
+NODE Program/Function[0]/Block/Stmt[37] 650..664
+NODE Program/Function[0]/Block/Stmt[37]/Init 663..664
+NODE Program/Function[0]/Block/Stmt[38] 667..681
+NODE Program/Function[0]/Block/Stmt[38]/Init 680..681
+NODE Program/Function[0]/Block/Stmt[39] 684..698
+NODE Program/Function[0]/Block/Stmt[39]/Init 697..698
+NODE Program/Function[0]/Block/Stmt[40] 701..715
+NODE Program/Function[0]/Block/Stmt[40]/Init 714..715
+NODE Program/Function[0]/Block/Stmt[41] 718..732
+NODE Program/Function[0]/Block/Stmt[41]/Init 731..732
+NODE Program/Function[0]/Block/Stmt[42] 735..749
+NODE Program/Function[0]/Block/Stmt[42]/Init 748..749
+NODE Program/Function[0]/Block/Stmt[43] 752..766
+NODE Program/Function[0]/Block/Stmt[43]/Init 765..766
+NODE Program/Function[0]/Block/Stmt[44] 769..783
+NODE Program/Function[0]/Block/Stmt[44]/Init 782..783
+NODE Program/Function[0]/Block/Stmt[45] 786..800
+NODE Program/Function[0]/Block/Stmt[45]/Init 799..800
+NODE Program/Function[0]/Block/Stmt[46] 803..817
+NODE Program/Function[0]/Block/Stmt[46]/Init 816..817
+NODE Program/Function[0]/Block/Stmt[47] 820..834
+NODE Program/Function[0]/Block/Stmt[47]/Init 833..834
+NODE Program/Function[0]/Block/Stmt[48] 837..851
+NODE Program/Function[0]/Block/Stmt[48]/Init 850..851
+NODE Program/Function[0]/Block/Stmt[49] 854..868
+NODE Program/Function[0]/Block/Stmt[49]/Init 867..868
+NODE Program/Function[0]/Block/Stmt[50] 871..885
+NODE Program/Function[0]/Block/Stmt[50]/Init 884..885
+NODE Program/Function[0]/Block/Stmt[51] 888..902
+NODE Program/Function[0]/Block/Stmt[51]/Init 901..902
+NODE Program/Function[0]/Block/Stmt[52] 905..919
+NODE Program/Function[0]/Block/Stmt[52]/Init 918..919
+NODE Program/Function[0]/Block/Stmt[53] 922..936
+NODE Program/Function[0]/Block/Stmt[53]/Init 935..936
+NODE Program/Function[0]/Block/Stmt[54] 939..953
+NODE Program/Function[0]/Block/Stmt[54]/Init 952..953
+NODE Program/Function[0]/Block/Stmt[55] 956..970
+NODE Program/Function[0]/Block/Stmt[55]/Init 969..970
+NODE Program/Function[0]/Block/Stmt[56] 973..987
+NODE Program/Function[0]/Block/Stmt[56]/Init 986..987
+NODE Program/Function[0]/Block/Stmt[57] 990..1004
+NODE Program/Function[0]/Block/Stmt[57]/Init 1003..1004
+NODE Program/Function[0]/Block/Stmt[58] 1007..1021
+NODE Program/Function[0]/Block/Stmt[58]/Init 1020..1021
+NODE Program/Function[0]/Block/Stmt[59] 1024..1038
+NODE Program/Function[0]/Block/Stmt[59]/Init 1037..1038
+NODE Program/Function[0]/Block/Stmt[60] 1041..1055
+NODE Program/Function[0]/Block/Stmt[60]/Init 1054..1055
+NODE Program/Function[0]/Block/Stmt[61] 1058..1072
+NODE Program/Function[0]/Block/Stmt[61]/Init 1071..1072
+NODE Program/Function[0]/Block/Stmt[62] 1075..1089
+NODE Program/Function[0]/Block/Stmt[62]/Init 1088..1089
+NODE Program/Function[0]/Block/Stmt[63] 1092..1106
+NODE Program/Function[0]/Block/Stmt[63]/Init 1105..1106
+NODE Program/Function[0]/Block/Stmt[64] 1109..1123
+NODE Program/Function[0]/Block/Stmt[64]/Init 1122..1123
+NODE Program/Function[0]/Block/Stmt[65] 1126..1140
+NODE Program/Function[0]/Block/Stmt[65]/Init 1139..1140
+NODE Program/Function[0]/Block/Stmt[66] 1143..1157
+NODE Program/Function[0]/Block/Stmt[66]/Init 1156..1157
+NODE Program/Function[0]/Block/Stmt[67] 1160..1174
+NODE Program/Function[0]/Block/Stmt[67]/Init 1173..1174
+NODE Program/Function[0]/Block/Stmt[68] 1177..1191
+NODE Program/Function[0]/Block/Stmt[68]/Init 1190..1191
+NODE Program/Function[0]/Block/Stmt[69] 1194..1208
+NODE Program/Function[0]/Block/Stmt[69]/Init 1207..1208
+NODE Program/Function[0]/Block/Stmt[70] 1211..1225
+NODE Program/Function[0]/Block/Stmt[70]/Init 1224..1225
+NODE Program/Function[0]/Block/Stmt[71] 1228..1242
+NODE Program/Function[0]/Block/Stmt[71]/Init 1241..1242
+NODE Program/Function[0]/Block/Stmt[72] 1245..1259
+NODE Program/Function[0]/Block/Stmt[72]/Init 1258..1259
+NODE Program/Function[0]/Block/Stmt[73] 1262..1276
+NODE Program/Function[0]/Block/Stmt[73]/Init 1275..1276
+NODE Program/Function[0]/Block/Stmt[74] 1279..1293
+NODE Program/Function[0]/Block/Stmt[74]/Init 1292..1293
+NODE Program/Function[0]/Block/Stmt[75] 1296..1310
+NODE Program/Function[0]/Block/Stmt[75]/Init 1309..1310
+NODE Program/Function[0]/Block/Stmt[76] 1313..1327
+NODE Program/Function[0]/Block/Stmt[76]/Init 1326..1327
+NODE Program/Function[0]/Block/Stmt[77] 1330..1344
+NODE Program/Function[0]/Block/Stmt[77]/Init 1343..1344
+NODE Program/Function[0]/Block/Stmt[78] 1347..1361
+NODE Program/Function[0]/Block/Stmt[78]/Init 1360..1361
+NODE Program/Function[0]/Block/Stmt[79] 1364..1378
+NODE Program/Function[0]/Block/Stmt[79]/Init 1377..1378
+NODE Program/Function[0]/Block/Stmt[80] 1381..1395
+NODE Program/Function[0]/Block/Stmt[80]/Init 1394..1395
+NODE Program/Function[0]/Block/Stmt[81] 1398..1412
+NODE Program/Function[0]/Block/Stmt[81]/Init 1411..1412
+NODE Program/Function[0]/Block/Stmt[82] 1415..1429
+NODE Program/Function[0]/Block/Stmt[82]/Init 1428..1429
+NODE Program/Function[0]/Block/Stmt[83] 1432..1446
+NODE Program/Function[0]/Block/Stmt[83]/Init 1445..1446
+NODE Program/Function[0]/Block/Stmt[84] 1449..1463
+NODE Program/Function[0]/Block/Stmt[84]/Init 1462..1463
+NODE Program/Function[0]/Block/Stmt[85] 1466..1480
+NODE Program/Function[0]/Block/Stmt[85]/Init 1479..1480
+NODE Program/Function[0]/Block/Stmt[86] 1483..1497
+NODE Program/Function[0]/Block/Stmt[86]/Init 1496..1497
+NODE Program/Function[0]/Block/Stmt[87] 1500..1514
+NODE Program/Function[0]/Block/Stmt[87]/Init 1513..1514
+NODE Program/Function[0]/Block/Stmt[88] 1517..1531
+NODE Program/Function[0]/Block/Stmt[88]/Init 1530..1531
+NODE Program/Function[0]/Block/Stmt[89] 1534..1548
+NODE Program/Function[0]/Block/Stmt[89]/Init 1547..1548
+NODE Program/Function[0]/Block/Stmt[90] 1551..1565
+NODE Program/Function[0]/Block/Stmt[90]/Init 1564..1565
+NODE Program/Function[0]/Block/Stmt[91] 1568..1582
+NODE Program/Function[0]/Block/Stmt[91]/Init 1581..1582
+NODE Program/Function[0]/Block/Stmt[92] 1585..1599
+NODE Program/Function[0]/Block/Stmt[92]/Init 1598..1599
+NODE Program/Function[0]/Block/Stmt[93] 1602..1616
+NODE Program/Function[0]/Block/Stmt[93]/Init 1615..1616
+NODE Program/Function[0]/Block/Stmt[94] 1619..1633
+NODE Program/Function[0]/Block/Stmt[94]/Init 1632..1633
+NODE Program/Function[0]/Block/Stmt[95] 1636..1650
+NODE Program/Function[0]/Block/Stmt[95]/Init 1649..1650
+NODE Program/Function[0]/Block/Stmt[96] 1653..1667
+NODE Program/Function[0]/Block/Stmt[96]/Init 1666..1667
+NODE Program/Function[0]/Block/Stmt[97] 1670..1684
+NODE Program/Function[0]/Block/Stmt[97]/Init 1683..1684
+NODE Program/Function[0]/Block/Stmt[98] 1687..1701
+NODE Program/Function[0]/Block/Stmt[98]/Init 1700..1701
+NODE Program/Function[0]/Block/Stmt[99] 1704..1718
+NODE Program/Function[0]/Block/Stmt[99]/Init 1717..1718
+NODE Program/Function[0]/Block/Stmt[100] 1721..1735
+NODE Program/Function[0]/Block/Stmt[100]/Init 1734..1735
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+      LetStmt v: i64
+        VariableExpr <error>
+DIAG E_PARSE_EXPECTED_EXPRESSION error 2:16 2:17 34 35 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 3:16 3:17 51 52 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 4:16 4:17 68 69 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 5:16 5:17 85 86 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 6:16 6:17 102 103 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 7:16 7:17 119 120 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 8:16 8:17 136 137 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 9:16 9:17 153 154 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 10:16 10:17 170 171 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 11:16 11:17 187 188 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 12:16 12:17 204 205 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 13:16 13:17 221 222 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 14:16 14:17 238 239 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 15:16 15:17 255 256 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 16:16 16:17 272 273 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 17:16 17:17 289 290 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 18:16 18:17 306 307 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 19:16 19:17 323 324 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 20:16 20:17 340 341 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 21:16 21:17 357 358 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 22:16 22:17 374 375 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 23:16 23:17 391 392 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 24:16 24:17 408 409 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 25:16 25:17 425 426 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 26:16 26:17 442 443 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 27:16 27:17 459 460 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 28:16 28:17 476 477 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 29:16 29:17 493 494 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 30:16 30:17 510 511 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 31:16 31:17 527 528 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 32:16 32:17 544 545 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 33:16 33:17 561 562 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 34:16 34:17 578 579 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 35:16 35:17 595 596 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 36:16 36:17 612 613 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 37:16 37:17 629 630 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 38:16 38:17 646 647 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 39:16 39:17 663 664 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 40:16 40:17 680 681 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 41:16 41:17 697 698 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 42:16 42:17 714 715 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 43:16 43:17 731 732 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 44:16 44:17 748 749 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 45:16 45:17 765 766 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 46:16 46:17 782 783 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 47:16 47:17 799 800 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 48:16 48:17 816 817 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 49:16 49:17 833 834 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 50:16 50:17 850 851 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 51:16 51:17 867 868 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 52:16 52:17 884 885 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 53:16 53:17 901 902 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 54:16 54:17 918 919 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 55:16 55:17 935 936 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 56:16 56:17 952 953 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 57:16 57:17 969 970 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 58:16 58:17 986 987 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 59:16 59:17 1003 1004 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 60:16 60:17 1020 1021 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 61:16 61:17 1037 1038 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 62:16 62:17 1054 1055 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 63:16 63:17 1071 1072 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 64:16 64:17 1088 1089 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 65:16 65:17 1105 1106 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 66:16 66:17 1122 1123 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 67:16 67:17 1139 1140 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 68:16 68:17 1156 1157 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 69:16 69:17 1173 1174 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 70:16 70:17 1190 1191 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 71:16 71:17 1207 1208 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 72:16 72:17 1224 1225 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 73:16 73:17 1241 1242 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 74:16 74:17 1258 1259 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 75:16 75:17 1275 1276 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 76:16 76:17 1292 1293 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 77:16 77:17 1309 1310 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 78:16 78:17 1326 1327 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 79:16 79:17 1343 1344 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 80:16 80:17 1360 1361 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 81:16 81:17 1377 1378 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 82:16 82:17 1394 1395 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 83:16 83:17 1411 1412 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 84:16 84:17 1428 1429 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 85:16 85:17 1445 1446 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 86:16 86:17 1462 1463 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 87:16 87:17 1479 1480 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 88:16 88:17 1496 1497 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 89:16 89:17 1513 1514 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 90:16 90:17 1530 1531 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 91:16 91:17 1547 1548 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 92:16 92:17 1564 1565 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 93:16 93:17 1581 1582 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 94:16 94:17 1598 1599 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 95:16 95:17 1615 1616 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 96:16 96:17 1632 1633 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 97:16 97:17 1649 1650 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 98:16 98:17 1666 1667 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 99:16 99:17 1683 1684 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 100:16 100:17 1700 1701 expected expression
+DIAG E_PARSE_EXPECTED_EXPRESSION error 101:16 101:17 1717 1718 expected expression
+DIAG E_PARSE_TOO_MANY_ERRORS error 124:1 124:1 2073 2073 too many parse errors; stopping
+SUMMARY nodes=205 diagnostics=101 legacy=101 tooMany=true

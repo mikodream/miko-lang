@@ -19,7 +19,13 @@ enum class DiagnosticCode {
     LexUnterminatedChar,
     LexUnterminatedComment,
     LexInvalidEscape,
-    LexInvalidNumber
+    LexInvalidNumber,
+    ParseUnexpectedToken,
+    ParseExpectedToken,
+    ParseExpectedDeclaration,
+    ParseExpectedExpression,
+    ParseInvalidCallTarget,
+    ParseTooManyErrors
 };
 
 struct Diagnostic {
@@ -38,6 +44,12 @@ public:
     void clear();
     void add(Diagnostic diagnostic);
     void error(DiagnosticCode code, SourceSpan span, std::string message);
+
+    // Orders diagnostics by span start offset, keeping production order for
+    // diagnostics that share an offset. Parser recovery reports a parent failure
+    // after the child failures that caused it, so production order is not offset
+    // order; anything that renders or asserts diagnostics wants offset order.
+    void sortBySpanStartStable();
 
     bool empty() const;
     std::size_t errorCount() const;

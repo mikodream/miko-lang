@@ -1,5 +1,6 @@
 #include "miko/diagnostic/Diagnostic.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace miko {
@@ -18,6 +19,18 @@ const char* diagnosticCodeName(DiagnosticCode code) {
         return "E_LEX_INVALID_ESCAPE";
     case DiagnosticCode::LexInvalidNumber:
         return "E_LEX_INVALID_NUMBER";
+    case DiagnosticCode::ParseUnexpectedToken:
+        return "E_PARSE_UNEXPECTED_TOKEN";
+    case DiagnosticCode::ParseExpectedToken:
+        return "E_PARSE_EXPECTED_TOKEN";
+    case DiagnosticCode::ParseExpectedDeclaration:
+        return "E_PARSE_EXPECTED_DECLARATION";
+    case DiagnosticCode::ParseExpectedExpression:
+        return "E_PARSE_EXPECTED_EXPRESSION";
+    case DiagnosticCode::ParseInvalidCallTarget:
+        return "E_PARSE_INVALID_CALL_TARGET";
+    case DiagnosticCode::ParseTooManyErrors:
+        return "E_PARSE_TOO_MANY_ERRORS";
     }
 
     return "E_UNKNOWN";
@@ -46,6 +59,13 @@ void DiagnosticBag::add(Diagnostic diagnostic) {
 
 void DiagnosticBag::error(DiagnosticCode code, SourceSpan span, std::string message) {
     add(Diagnostic{DiagnosticSeverity::Error, code, std::move(span), std::move(message), {}});
+}
+
+void DiagnosticBag::sortBySpanStartStable() {
+    std::stable_sort(diagnostics_.begin(), diagnostics_.end(),
+                     [](const Diagnostic& left, const Diagnostic& right) {
+                         return left.span.start.offset < right.span.start.offset;
+                     });
 }
 
 bool DiagnosticBag::empty() const {

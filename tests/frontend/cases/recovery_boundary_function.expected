@@ -1,0 +1,14 @@
+SORTCHECK ok
+NODE Program 0..31
+NODE Program/Function[0] 0..30
+NODE Program/Function[0]/Block 19..30
+NODE Program/Function[0]/Block/Stmt[0] 19..28
+NODE Program/Function[0]/Block/Stmt[0]/Value 26..27
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      ReturnStmt
+        IntegerExpr 0
+DIAG E_PARSE_EXPECTED_TOKEN error 2:3 2:9 19 25 expected '{' before block
+SUMMARY nodes=5 diagnostics=1 legacy=1 tooMany=false

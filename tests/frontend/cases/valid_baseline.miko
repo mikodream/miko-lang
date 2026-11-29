@@ -1,0 +1,36 @@
+// Valid baseline: every statement kind this harness watches, all well formed.
+// The probe must report no diagnostic and every node must satisfy INV1-INV5, so
+// this file is the anchor the other sixteen cases are contrasted against.
+struct Point {
+  x: i64;
+  y: i64;
+}
+
+enum Color {
+  Red,
+  Green
+}
+
+fn add(a: i64, b: i64) -> i64 {
+  return a + b;
+}
+
+fn main() -> i64 {
+  let p: Point = Point { x: 1, y: 2 };
+  let c: Color = Color::Red;
+  let total: i64 = add(p.x, p.y);
+  let items: [i64; 3] = [1, 2, 3];
+  let first: i64 = items[0];
+  if (total > 0) {
+    total = total + first;
+  } else {
+    total = 0 - total;
+  }
+  while (total > 100) {
+    total = total - 1;
+  }
+  for (let i: i64 = 0; i < 2; i = i + 1) {
+    total = total + i;
+  }
+  return total;
+}

@@ -14,7 +14,9 @@ void writeIndent(std::ostream& out, int indent) {
 
 } // namespace
 
-AstNode::AstNode(SourceLocation location) : location_(std::move(location)) {
+// `location` is copied, not moved: span_ is initialised from the same parameter
+// and a moved-from std::string in location_.file would leave a span with no file.
+AstNode::AstNode(SourceLocation location) : location_(location), span_{location, location} {
 }
 
 const SourceLocation& AstNode::location() const {
@@ -22,7 +24,30 @@ const SourceLocation& AstNode::location() const {
 }
 
 void AstNode::setLocation(SourceLocation location) {
-    location_ = std::move(location);
+    location_ = location;
+    // An unset span starts life as the empty range at the anchor. Nodes that get
+    // a real range afterwards go through setSpan(); this only keeps the
+    // half-open invariant start <= end while the end is still unknown.
+    span_.start = location;
+    if (span_.end.offset < span_.start.offset) {
+        span_.end = span_.start;
+    }
+}
+
+const SourceSpan& AstNode::span() const {
+    return span_;
+}
+
+void AstNode::setSpan(SourceSpan span) {
+    // Normalise once, here, so every reader can assume a half-open ordered range
+    // instead of defending against start > end.
+    if (span.end.offset < span.start.offset) {
+        span.end = span.start;
+    }
+    // Deliberately does not touch location_: see the AstNode::location() comment
+    // in Ast.h. Sema reports carets from location(), and a BinaryExpr's anchor is
+    // its operator, which is not span().start.
+    span_ = span;
 }
 
 IntegerExpr::IntegerExpr(std::string value) : value_(std::move(value)) {

@@ -1,0 +1,19 @@
+SORTCHECK ok
+NODE Program 0..37
+NODE Program/Function[0] 0..36
+NODE Program/Function[0]/Block 17..36
+NODE Program/Function[0]/Block/Stmt[0] 21..22
+NODE Program/Function[0]/Block/Stmt[0]/Expr 21..22
+NODE Program/Function[0]/Block/Stmt[1] 25..34
+NODE Program/Function[0]/Block/Stmt[1]/Value 32..33
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      ExprStmt
+        VariableExpr <error>
+      ReturnStmt
+        IntegerExpr 0
+DIAG E_PARSE_EXPECTED_EXPRESSION error 2:3 2:4 21 22 expected expression
+DIAG E_PARSE_EXPECTED_TOKEN error 2:3 2:4 21 22 expected ';' after expression
+SUMMARY nodes=7 diagnostics=2 legacy=2 tooMany=false

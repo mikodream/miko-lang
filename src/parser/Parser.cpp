@@ -15,9 +15,53 @@ std::unique_ptr<T> makeLocatedNode(const SourceLocation& location, Args&&... arg
     return node;
 }
 
+// A token's span is usable when its start agrees with the legacy location field
+// and the range is ordered. Lexer::makeToken (src/lexer/Lexer.cpp:269) passes one
+// `start` into both fields, so every token the lexer produces satisfies this.
+// Tokens built by hand (probe drivers, a synthesised EndOfFile) may not, and for
+// those the honest answer is an empty range at the real location -- not a range
+// at offset 0, and not a guess keyed on an empty file name.
+SourceSpan tokenSpan(const Token& token) {
+    const SourceSpan& span = token.span;
+    const bool startAgrees = span.start.offset == token.location.offset
+                          && span.start.line == token.location.line
+                          && span.start.column == token.location.column;
+    const bool ordered = span.end.offset >= span.start.offset;
+    if (!startAgrees || !ordered) {
+        return SourceSpan{token.location, token.location};
+    }
+    return span;
+}
+
+void setNodeSpan(AstNode& node, const SourceSpan& span) {
+    node.setSpan(span);
+}
+
+// A parent range may never end before one of its children. lastConsumedEnd_ alone
+// is not enough: a failed consume() that does not advance leaves it behind a child
+// that was parsed successfully, so the parent would claim a range that excludes its
+// own content. Taking the later of the two keeps the nesting property true for every
+// input, including the ones where recovery jumps to EndOfFile.
+SourceLocation laterEnd(SourceLocation consumed, const AstNode& child) {
+    const SourceLocation& childEnd = child.span().end;
+    return childEnd.offset > consumed.offset ? childEnd : consumed;
+}
+
 } // namespace
 
 Parser::Parser(std::vector<Token> tokens) : tokens_(std::move(tokens)) {
+    // Every loop below is guarded by isAtEnd(), and previous()/current() assume the
+    // stream ends with EndOfFile. Callers that hand over a token vector without one
+    // get it appended at the end of the last real token, which is the insertion
+    // point a "missing token at end of file" diagnostic should point at.
+    if (tokens_.empty() || tokens_.back().kind != TokenKind::EndOfFile) {
+        const SourceLocation location = tokens_.empty() ? SourceLocation{} : tokenSpan(tokens_.back()).end;
+        tokens_.push_back(Token{TokenKind::EndOfFile, "", location, SourceSpan{location, location}});
+    }
+    lastConsumedEnd_ = tokenSpan(tokens_.back()).start;
+    errorToken_ = tokens_.back();
+    errorToken_.kind = TokenKind::Invalid;
+    errorToken_.lexeme.clear();
 }
 
 std::unique_ptr<Program> Parser::parseProgram() {
@@ -58,11 +102,10 @@ std::unique_ptr<Program> Parser::parseProgram() {
                 functions.push_back(std::move(function));
             }
         } else {
-            std::ostringstream message;
-            message << current().location.file << ':' << current().location.line << ':' << current().location.column
-                    << ": expected declaration";
-            errors_.push_back(message.str());
-            synchronize();
+            const Token offending = current();
+            recordLegacyError(offending, "expected declaration");
+            report(DiagnosticCode::ParseExpectedDeclaration, offending, "expected declaration");
+            synchronizeDeclaration();
         }
     }
 
@@ -70,6 +113,25 @@ std::unique_ptr<Program> Parser::parseProgram() {
     if (!tokens_.empty()) {
         program->setLocation(tokens_.front().location);
     }
+    // Program covers the whole token stream: from the first non-EndOfFile token to
+    // the insertion point of the synthesised EndOfFile. An empty program is an empty
+    // range at that insertion point rather than a range starting at offset 0.
+    {
+        const Token& eof = tokens_.empty() ? errorToken_ : tokens_.back();
+        const SourceLocation insertion = tokenSpan(eof).start;
+        SourceLocation first = insertion;
+        for (const Token& token : tokens_) {
+            if (token.kind != TokenKind::EndOfFile) {
+                first = tokenSpan(token).start;
+                break;
+            }
+        }
+        setNodeSpan(*program, SourceSpan{first, insertion});
+    }
+    // Recovery reports a parent failure after the child failures that caused it,
+    // so hand the bag out in offset order. Stable, so diagnostics that share an
+    // offset keep the order they were produced in.
+    diagnostics_.sortBySpanStartStable();
     return program;
 }
 
@@ -77,8 +139,12 @@ const std::vector<std::string>& Parser::errors() const {
     return errors_;
 }
 
+const DiagnosticBag& Parser::diagnostics() const {
+    return diagnostics_;
+}
+
 const Token& Parser::current() const {
-    return tokens_[index_];
+    return tokens_[std::min(index_, tokens_.size() - 1)];
 }
 
 const Token& Parser::peek(std::size_t lookahead) const {
@@ -91,6 +157,11 @@ const Token& Parser::peek(std::size_t lookahead) const {
 }
 
 const Token& Parser::previous() const {
+    // index_ is 0 for an empty file and for a parse that was cut short before the
+    // first advance; tokens_[index_ - 1] would index outside the vector.
+    if (index_ == 0) {
+        return tokens_.front();
+    }
     return tokens_[index_ - 1];
 }
 
@@ -118,6 +189,11 @@ bool Parser::match(TokenKind kind) {
 const Token& Parser::advance() {
     if (!isAtEnd()) {
         ++index_;
+        // Recorded here and nowhere else: it is the end of the last token that was
+        // actually consumed, which is what every construct's span end needs. A
+        // failed consume() does not advance, so previous() cannot answer that
+        // question afterwards.
+        lastConsumedEnd_ = tokenSpan(previous()).end;
     }
 
     return previous();
@@ -128,31 +204,141 @@ const Token& Parser::consume(TokenKind kind, const std::string& message) {
         return advance();
     }
 
-    std::ostringstream error;
-    error << current().location.file << ':' << current().location.line << ':' << current().location.column
-          << ": " << message << ", got " << tokenKindName(current().kind);
-    errors_.push_back(error.str());
-
-    static const Token invalidToken{TokenKind::Invalid, "", {}};
-    return invalidToken;
+    const Token offending = current();
+    if (offending.kind == TokenKind::Invalid) {
+        // The lexer already rejected this position. A second diagnostic here would
+        // be the parser re-reporting a lexical error, which docs/F2_PARSER_AST_PLAN.md
+        // keeps out of the parser's remit; the token is consumed only so recovery
+        // still moves forward.
+        advance();
+        errorToken_ = offending;
+        errorToken_.kind = TokenKind::Invalid;
+        errorToken_.lexeme.clear();
+        return errorToken_;
+    }
+    recordLegacyError(offending, message + ", got " + tokenKindName(offending.kind));
+    report(DiagnosticCode::ParseExpectedToken, offending, message);
+    errorToken_ = offending;
+    errorToken_.kind = TokenKind::Invalid;
+    errorToken_.lexeme.clear();
+    return errorToken_;
 }
 
-void Parser::synchronize() {
-    if (!isAtEnd()) {
+void Parser::recordLegacyError(const Token& token, const std::string& message) {
+    // The legacy channel is what the CLI prints, so it needs the same bound as the
+    // bag. Without this the cap only muted the DiagnosticBag and the command line
+    // still emitted one line per failure.
+    if (tooManyErrors_ || errors_.size() >= kMaxParseDiagnostics) {
+        return;
+    }
+    std::ostringstream error;
+    error << token.location.file << ':' << token.location.line << ':' << token.location.column << ": " << message;
+    errors_.push_back(error.str());
+}
+
+void Parser::report(DiagnosticCode code, const Token& token, const std::string& message) {
+    if (tooManyErrors_) {
+        return;
+    }
+    if (diagnosticCount_ >= kMaxParseDiagnostics) {
+        reportTooManyErrors();
+        return;
+    }
+    const SourceSpan span = tokenSpan(token);
+    // (offset, code), not "the previous offset": the same token may legitimately
+    // carry two different codes, and the same code must not repeat at one offset.
+    if (!diagnosticKeys_.insert({span.start.offset, static_cast<int>(code)}).second) {
+        return;
+    }
+    diagnostics_.error(code, span, message);
+    ++diagnosticCount_;
+}
+
+void Parser::reportTooManyErrors() {
+    if (tooManyErrors_) {
+        return;
+    }
+    const Token& eof = tokens_.back();
+    // Written directly rather than through recordLegacyError: that helper stops at
+    // the cap, and this is the line that explains why the output stops.
+    std::ostringstream announcement;
+    announcement << eof.location.file << ':' << eof.location.line << ':' << eof.location.column
+                 << ": too many parse errors; stopping";
+    errors_.push_back(announcement.str());
+    tooManyErrors_ = true;
+    diagnostics_.error(DiagnosticCode::ParseTooManyErrors, tokenSpan(eof), "too many parse errors; stopping");
+    // Every recovery loop is guarded by isAtEnd(), so jumping to the last token
+    // makes each of them exit on its next iteration and unwinds the call stack.
+    if (tokens_.size() > 1) {
+        index_ = tokens_.size() - 1;
+    }
+}
+
+bool Parser::isStatementStart(TokenKind kind) const {
+    return kind == TokenKind::KwLet || kind == TokenKind::KwConst || kind == TokenKind::KwIf
+        || kind == TokenKind::KwWhile || kind == TokenKind::KwFor || kind == TokenKind::KwBreak
+        || kind == TokenKind::KwContinue || kind == TokenKind::KwReturn;
+}
+
+void Parser::synchronizeDeclaration() {
+    while (!isAtEnd()) {
+        if (current().kind == TokenKind::KwImport || current().kind == TokenKind::KwStruct
+            || current().kind == TokenKind::KwEnum || current().kind == TokenKind::KwFn
+            || current().kind == TokenKind::KwPub) {
+            return;
+        }
+        if (current().kind == TokenKind::Semicolon) {
+            advance();
+            return;
+        }
         advance();
     }
+}
 
+void Parser::synchronizeBlock() {
+    synchronize(SyncContext::Block);
+}
+
+void Parser::synchronizeStatement() {
+    synchronize(SyncContext::Statement);
+}
+
+void Parser::synchronize(SyncContext context) {
+    // Recovery stops at the boundary that belongs to the construct being parsed,
+    // and at EndOfFile. Every stop point is a token some enclosing parser owns;
+    // stopping anywhere else leaves that parser demanding a token it will never
+    // see, which is what produced cascades of "expected ';'" in the first place.
     while (!isAtEnd()) {
-        if (previous().kind == TokenKind::Semicolon) {
+        const TokenKind kind = current().kind;
+        switch (context) {
+        case SyncContext::Block:
+        case SyncContext::Statement:
+            if (kind == TokenKind::RightBrace || isStatementStart(kind)) {
+                return;
+            }
+            break;
+        case SyncContext::Arguments:
+        case SyncContext::StructLiteralFields:
+            if (kind == TokenKind::RightParen || kind == TokenKind::RightBrace || kind == TokenKind::Comma) {
+                return;
+            }
+            break;
+        case SyncContext::ArrayElements:
+            if (kind == TokenKind::RightBracket || kind == TokenKind::Comma) {
+                return;
+            }
+            break;
+        case SyncContext::ForClause:
+            if (kind == TokenKind::LeftParen || kind == TokenKind::RightParen || kind == TokenKind::Semicolon
+                || kind == TokenKind::LeftBrace) {
+                return;
+            }
+            break;
+        }
+        if (kind == TokenKind::Semicolon) {
+            advance();
             return;
         }
-
-        if (current().kind == TokenKind::KwFn || current().kind == TokenKind::KwPub || current().kind == TokenKind::KwStruct || current().kind == TokenKind::KwEnum || current().kind == TokenKind::KwLet || current().kind == TokenKind::KwConst
-            || current().kind == TokenKind::KwImport || current().kind == TokenKind::KwReturn || current().kind == TokenKind::KwBreak
-            || current().kind == TokenKind::KwContinue) {
-            return;
-        }
-
         advance();
     }
 }
@@ -185,7 +371,9 @@ std::unique_ptr<ImportDecl> Parser::parseImport() {
     }
 
     consume(TokenKind::Semicolon, "expected ';' after import");
-    return makeLocatedNode<ImportDecl>(importToken.location, std::move(path), std::move(alias), isStringPath);
+    auto node = makeLocatedNode<ImportDecl>(importToken.location, std::move(path), std::move(alias), isStringPath);
+    setNodeSpan(*node, SourceSpan{tokenSpan(importToken).start, lastConsumedEnd_});
+    return node;
 }
 
 std::unique_ptr<StructDecl> Parser::parseStruct(bool isPublic) {
@@ -208,7 +396,9 @@ std::unique_ptr<StructDecl> Parser::parseStruct(bool isPublic) {
     }
 
     consume(TokenKind::RightBrace, "expected '}' after struct declaration");
-    return makeLocatedNode<StructDecl>(location, name.lexeme, std::move(fields), isPublic);
+    auto node = makeLocatedNode<StructDecl>(location, name.lexeme, std::move(fields), isPublic);
+    setNodeSpan(*node, SourceSpan{tokenSpan(structToken).start, lastConsumedEnd_});
+    return node;
 }
 
 std::unique_ptr<EnumDecl> Parser::parseEnum(bool isPublic) {
@@ -224,9 +414,10 @@ std::unique_ptr<EnumDecl> Parser::parseEnum(bool isPublic) {
     while (!check(TokenKind::RightBrace) && !isAtEnd()) {
         const Token& member = consume(TokenKind::Identifier, "expected enum member name");
         if (std::find(members.begin(), members.end(), member.lexeme) != members.end()) {
-            errors_.push_back(member.location.file + ":" + std::to_string(member.location.line) + ":"
-                              + std::to_string(member.location.column) + ": enum '" + name.lexeme
-                              + "' already has a member named '" + member.lexeme + "'");
+            const std::string duplicate = "enum '" + name.lexeme
+                + "' already has a member named '" + member.lexeme + "'";
+            recordLegacyError(member, duplicate);
+            report(DiagnosticCode::ParseUnexpectedToken, member, duplicate);
         } else {
             members.push_back(member.lexeme);
         }
@@ -236,7 +427,9 @@ std::unique_ptr<EnumDecl> Parser::parseEnum(bool isPublic) {
     }
 
     consume(TokenKind::RightBrace, "expected '}' after enum declaration");
-    return makeLocatedNode<EnumDecl>(location, name.lexeme, std::move(members), isPublic);
+    auto node = makeLocatedNode<EnumDecl>(location, name.lexeme, std::move(members), isPublic);
+    setNodeSpan(*node, SourceSpan{tokenSpan(enumToken).start, lastConsumedEnd_});
+    return node;
 }
 
 std::unique_ptr<FunctionDecl> Parser::parseFunction() {
@@ -260,6 +453,12 @@ std::unique_ptr<FunctionDecl> Parser::parseFunction() {
         } while (match(TokenKind::Comma));
     }
 
+    // A parameter list that runs into something other than ')' is skipped to the
+    // boundary this construct owns. Without it the walk continued into the body
+    // and reported a missing '(' there instead, one error per token.
+    if (!check(TokenKind::RightParen)) {
+        synchronize(SyncContext::Arguments);
+    }
     consume(TokenKind::RightParen, "expected ')' after parameter list");
 
     std::string returnType;
@@ -268,7 +467,10 @@ std::unique_ptr<FunctionDecl> Parser::parseFunction() {
     }
 
     auto body = parseBlock();
-    return makeLocatedNode<FunctionDecl>(location, name.lexeme, std::move(parameters), std::move(returnType), std::move(body), isPublic);
+    const SourceLocation declarationEnd = laterEnd(lastConsumedEnd_, *body);
+    auto node = makeLocatedNode<FunctionDecl>(location, name.lexeme, std::move(parameters), std::move(returnType), std::move(body), isPublic);
+    setNodeSpan(*node, SourceSpan{tokenSpan(functionToken).start, declarationEnd});
+    return node;
 }
 
 Parameter Parser::parseParameter() {
@@ -282,15 +484,32 @@ std::unique_ptr<BlockStmt> Parser::parseBlock() {
 
     std::vector<StmtPtr> statements;
     while (!check(TokenKind::RightBrace) && !isAtEnd()) {
-        if (auto statement = parseStatement()) {
-            statements.push_back(std::move(statement));
-        } else {
-            synchronize();
+        // parseStatement() has no null path: every branch ends in a parse that
+        // returns a node, the last one being an expression statement. The recovery
+        // call that used to sit in the else branch therefore never ran, and a
+        // statement parse that consumed nothing would have spun here forever.
+        // The progress guard is what keeps this loop finite for any input.
+        const std::size_t before = index_;
+        statements.push_back(parseStatement());
+        if (index_ == before && !isAtEnd()) {
+            advance();
         }
     }
 
+    // A block that never closed ends at the EndOfFile insertion point, not at the
+    // last token it managed to read: the range then covers every statement inside
+    // it and still starts and ends on token boundaries. The last statement can also
+    // reach past that point when its own parse was cut short, so the later of the
+    // two wins.
+    const bool hasClosingBrace = check(TokenKind::RightBrace);
     consume(TokenKind::RightBrace, "expected '}' after block");
-    return makeLocatedNode<BlockStmt>(blockToken.location, std::move(statements));
+    SourceLocation blockEnd = hasClosingBrace ? lastConsumedEnd_ : tokenSpan(tokens_.back()).start;
+    if (!statements.empty() && statements.back()) {
+        blockEnd = laterEnd(blockEnd, *statements.back());
+    }
+    auto node = makeLocatedNode<BlockStmt>(blockToken.location, std::move(statements));
+    setNodeSpan(*node, SourceSpan{tokenSpan(blockToken).start, blockEnd});
+    return node;
 }
 
 StmtPtr Parser::parseStatement() {
@@ -362,7 +581,13 @@ StmtPtr Parser::parseVariableDeclaration(bool isConst, bool consumeTerminator) {
     if (consumeTerminator) {
         consume(TokenKind::Semicolon, isConst ? "expected ';' after const statement" : "expected ';' after let statement");
     }
-    return makeLocatedNode<LetStmt>(declarationToken.location, name.lexeme, std::move(explicitType), std::move(initializer), isConst);
+    SourceLocation statementEnd = lastConsumedEnd_;
+    if (initializer) {
+        statementEnd = laterEnd(statementEnd, *initializer);
+    }
+    auto node = makeLocatedNode<LetStmt>(declarationToken.location, name.lexeme, std::move(explicitType), std::move(initializer), isConst);
+    setNodeSpan(*node, SourceSpan{tokenSpan(declarationToken).start, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseAssignStatement(bool consumeTerminator) {
@@ -372,7 +597,13 @@ StmtPtr Parser::parseAssignStatement(bool consumeTerminator) {
     if (consumeTerminator) {
         consume(TokenKind::Semicolon, "expected ';' after assignment");
     }
-    return makeLocatedNode<AssignStmt>(name.location, name.lexeme, std::move(value));
+    SourceLocation statementEnd = lastConsumedEnd_;
+    if (value) {
+        statementEnd = laterEnd(statementEnd, *value);
+    }
+    auto node = makeLocatedNode<AssignStmt>(name.location, name.lexeme, std::move(value));
+    setNodeSpan(*node, SourceSpan{tokenSpan(name).start, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseIndexAssignStatement(bool consumeTerminator) {
@@ -385,7 +616,16 @@ StmtPtr Parser::parseIndexAssignStatement(bool consumeTerminator) {
     if (consumeTerminator) {
         consume(TokenKind::Semicolon, "expected ';' after array element assignment");
     }
-    return makeLocatedNode<IndexAssignStmt>(name.location, name.lexeme, std::move(index), std::move(value));
+    SourceLocation statementEnd = lastConsumedEnd_;
+    if (index) {
+        statementEnd = laterEnd(statementEnd, *index);
+    }
+    if (value) {
+        statementEnd = laterEnd(statementEnd, *value);
+    }
+    auto node = makeLocatedNode<IndexAssignStmt>(name.location, name.lexeme, std::move(index), std::move(value));
+    setNodeSpan(*node, SourceSpan{tokenSpan(name).start, statementEnd});
+    return node;
 }
 
 std::unique_ptr<BlockStmt> Parser::parseElseBlock() {
@@ -397,9 +637,16 @@ std::unique_ptr<BlockStmt> Parser::parseElseBlock() {
     if (check(TokenKind::KwIf)) {
         const SourceLocation location = peek().location;
         StmtPtr nested = parseIfStatement();
+        // The synthetic block exists only to keep the two-branch AST shape, so it
+        // claims exactly the range of the if statement it wraps. Giving it its own
+        // braces-derived range would describe tokens that are not in the source.
+        const SourceSpan nestedSpan = nested->span();
         std::vector<StmtPtr> statements;
         statements.push_back(std::move(nested));
-        return std::make_unique<BlockStmt>(std::move(statements));
+        auto wrapper = std::make_unique<BlockStmt>(std::move(statements));
+        wrapper->setLocation(location);
+        setNodeSpan(*wrapper, nestedSpan);
+        return wrapper;
     }
     return parseBlock();
 }
@@ -414,7 +661,10 @@ StmtPtr Parser::parseIfStatement() {
         if (match(TokenKind::KwElse)) {
             elseBlock = parseElseBlock();
         }
-        return makeLocatedNode<IfStmt>(ifToken.location, std::move(condition), std::move(thenBlock), std::move(elseBlock));
+        const SourceLocation statementEnd = lastConsumedEnd_;
+        auto node = makeLocatedNode<IfStmt>(ifToken.location, std::move(condition), std::move(thenBlock), std::move(elseBlock));
+        setNodeSpan(*node, SourceSpan{tokenSpan(ifToken).start, statementEnd});
+        return node;
     }
 
     ExprPtr condition = parseExpression();
@@ -423,7 +673,10 @@ StmtPtr Parser::parseIfStatement() {
     if (match(TokenKind::KwElse)) {
         elseBlock = parseElseBlock();
     }
-    return makeLocatedNode<IfStmt>(ifToken.location, std::move(condition), std::move(thenBlock), std::move(elseBlock));
+    const SourceLocation statementEnd = lastConsumedEnd_;
+    auto node = makeLocatedNode<IfStmt>(ifToken.location, std::move(condition), std::move(thenBlock), std::move(elseBlock));
+    setNodeSpan(*node, SourceSpan{tokenSpan(ifToken).start, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseWhileStatement() {
@@ -431,11 +684,19 @@ StmtPtr Parser::parseWhileStatement() {
     if (match(TokenKind::LeftParen)) {
         ExprPtr condition = parseExpression();
         consume(TokenKind::RightParen, "expected ')' after while condition");
-        return makeLocatedNode<WhileStmt>(whileToken.location, std::move(condition), parseBlock());
+        auto body = parseBlock();
+        const SourceLocation statementEnd = lastConsumedEnd_;
+        auto node = makeLocatedNode<WhileStmt>(whileToken.location, std::move(condition), std::move(body));
+        setNodeSpan(*node, SourceSpan{tokenSpan(whileToken).start, statementEnd});
+        return node;
     }
 
     ExprPtr condition = parseExpression();
-    return makeLocatedNode<WhileStmt>(whileToken.location, std::move(condition), parseBlock());
+    auto body = parseBlock();
+    const SourceLocation statementEnd = lastConsumedEnd_;
+    auto node = makeLocatedNode<WhileStmt>(whileToken.location, std::move(condition), std::move(body));
+    setNodeSpan(*node, SourceSpan{tokenSpan(whileToken).start, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseForStatement() {
@@ -462,6 +723,9 @@ StmtPtr Parser::parseForStatement() {
     if (!check(TokenKind::Semicolon)) {
         condition = parseExpression();
     }
+    if (!check(TokenKind::Semicolon)) {
+        synchronize(SyncContext::ForClause);
+    }
     consume(TokenKind::Semicolon, "expected ';' after for condition");
 
     StmtPtr increment;
@@ -470,22 +734,33 @@ StmtPtr Parser::parseForStatement() {
     }
 
     if (hasParen) {
+        if (!check(TokenKind::RightParen)) {
+            synchronize(SyncContext::ForClause);
+        }
         consume(TokenKind::RightParen, "expected ')' after for clauses");
     }
 
-    return makeLocatedNode<ForStmt>(forToken.location, std::move(initializer), std::move(condition), std::move(increment), parseBlock());
+    auto body = parseBlock();
+    const SourceLocation statementEnd = body->span().end;
+    auto node = makeLocatedNode<ForStmt>(forToken.location, std::move(initializer), std::move(condition), std::move(increment), std::move(body));
+    setNodeSpan(*node, SourceSpan{tokenSpan(forToken).start, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseBreakStatement() {
     const Token& breakToken = consume(TokenKind::KwBreak, "expected 'break'");
     consume(TokenKind::Semicolon, "expected ';' after break");
-    return makeLocatedNode<BreakStmt>(breakToken.location);
+    auto node = makeLocatedNode<BreakStmt>(breakToken.location);
+    setNodeSpan(*node, SourceSpan{tokenSpan(breakToken).start, lastConsumedEnd_});
+    return node;
 }
 
 StmtPtr Parser::parseContinueStatement() {
     const Token& continueToken = consume(TokenKind::KwContinue, "expected 'continue'");
     consume(TokenKind::Semicolon, "expected ';' after continue");
-    return makeLocatedNode<ContinueStmt>(continueToken.location);
+    auto node = makeLocatedNode<ContinueStmt>(continueToken.location);
+    setNodeSpan(*node, SourceSpan{tokenSpan(continueToken).start, lastConsumedEnd_});
+    return node;
 }
 
 StmtPtr Parser::parseReturnStatement() {
@@ -497,16 +772,28 @@ StmtPtr Parser::parseReturnStatement() {
     }
 
     consume(TokenKind::Semicolon, "expected ';' after return statement");
-    return makeLocatedNode<ReturnStmt>(returnToken.location, std::move(value));
+    SourceLocation statementEnd = lastConsumedEnd_;
+    if (value) {
+        statementEnd = laterEnd(statementEnd, *value);
+    }
+    auto node = makeLocatedNode<ReturnStmt>(returnToken.location, std::move(value));
+    setNodeSpan(*node, SourceSpan{tokenSpan(returnToken).start, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseExpressionStatement(bool consumeTerminator) {
     ExprPtr expression = parseExpression();
     const SourceLocation location = expression->location();
+    // The statement starts where its expression starts, which for a parenthesised
+    // expression is the '(' rather than the inner operand.
+    const SourceLocation statementStart = expression->span().start;
     if (consumeTerminator) {
         consume(TokenKind::Semicolon, "expected ';' after expression");
     }
-    return makeLocatedNode<ExprStmt>(location, std::move(expression));
+    const SourceLocation statementEnd = laterEnd(lastConsumedEnd_, *expression);
+    auto node = makeLocatedNode<ExprStmt>(location, std::move(expression));
+    setNodeSpan(*node, SourceSpan{statementStart, statementEnd});
+    return node;
 }
 
 StmtPtr Parser::parseForIncrement() {
@@ -530,7 +817,11 @@ ExprPtr Parser::parseBinaryExpression(int minPrecedence) {
         const Token op = advance();
         const int opPrecedence = precedence(op.kind);
         ExprPtr right = parseBinaryExpression(opPrecedence + 1);
-        left = makeLocatedNode<BinaryExpr>(op.location, op.lexeme, std::move(left), std::move(right));
+        const SourceSpan leftSpan = left->span();
+        const SourceSpan rightSpan = right->span();
+        auto node = makeLocatedNode<BinaryExpr>(op.location, op.lexeme, std::move(left), std::move(right));
+        setNodeSpan(*node, SourceSpan{leftSpan.start, rightSpan.end});
+        left = std::move(node);
     }
 
     return left;
@@ -539,7 +830,11 @@ ExprPtr Parser::parseBinaryExpression(int minPrecedence) {
 ExprPtr Parser::parseUnaryExpression() {
     if (match(TokenKind::Bang) || match(TokenKind::Minus)) {
         const Token op = previous();
-        return makeLocatedNode<UnaryExpr>(op.location, op.lexeme, parseUnaryExpression());
+        ExprPtr operand = parseUnaryExpression();
+        const SourceSpan operandSpan = operand->span();
+        auto node = makeLocatedNode<UnaryExpr>(op.location, op.lexeme, std::move(operand));
+        setNodeSpan(*node, SourceSpan{tokenSpan(op).start, operandSpan.end});
+        return node;
     }
 
     return parsePostfixExpression();
@@ -552,15 +847,23 @@ ExprPtr Parser::parsePostfixExpression() {
         if (match(TokenKind::LeftParen)) {
             auto* callee = dynamic_cast<VariableExpr*>(expression.get());
             if (!callee) {
-                errors_.push_back(previous().location.file + ":" + std::to_string(previous().location.line) + ":"
-                                  + std::to_string(previous().location.column) + ": only named functions can be called");
+                const Token offending = previous();
+                recordLegacyError(offending, "only named functions can be called");
+                report(DiagnosticCode::ParseInvalidCallTarget, offending, "only named functions can be called");
                 parseArguments();
                 continue;
             }
 
             const SourceLocation location = expression->location();
+            const SourceSpan receiverSpan = expression->span();
             std::string name = callee->name();
-            expression = makeLocatedNode<CallExpr>(location, std::move(name), parseArguments());
+            // The sub-parse runs first, then the end is read: leaving both inside
+            // the setNodeSpan call would make the read order unspecified.
+            std::vector<ExprPtr> arguments = parseArguments();
+            const SourceLocation callEnd = lastConsumedEnd_;
+            auto node = makeLocatedNode<CallExpr>(location, std::move(name), std::move(arguments));
+            setNodeSpan(*node, SourceSpan{receiverSpan.start, callEnd});
+            expression = std::move(node);
             continue;
         }
 
@@ -568,7 +871,11 @@ ExprPtr Parser::parsePostfixExpression() {
             const Token bracket = previous();
             ExprPtr index = parseExpression();
             consume(TokenKind::RightBracket, "expected ']' after index expression");
-            expression = makeLocatedNode<IndexExpr>(bracket.location, std::move(expression), std::move(index));
+            const SourceLocation indexEnd = lastConsumedEnd_;
+            const SourceSpan targetSpan = expression->span();
+            auto node = makeLocatedNode<IndexExpr>(bracket.location, std::move(expression), std::move(index));
+            setNodeSpan(*node, SourceSpan{targetSpan.start, indexEnd});
+            expression = std::move(node);
             continue;
         }
 
@@ -579,18 +886,26 @@ ExprPtr Parser::parsePostfixExpression() {
                 || (peek().kind == TokenKind::Identifier && peek(2).kind == TokenKind::Colon))) {
                 auto* qualifier = dynamic_cast<VariableExpr*>(expression.get());
                 if (!qualifier) {
-                    errors_.push_back(field.location.file + ":" + std::to_string(field.location.line) + ":"
-                                      + std::to_string(field.location.column) + ": struct literal type must be a name");
+                    recordLegacyError(field, "struct literal type must be a name");
+                    report(DiagnosticCode::ParseUnexpectedToken, field, "struct literal type must be a name");
                     advance();
-                    expression = makeLocatedNode<StructLiteralExpr>(field.location, field.lexeme, parseStructLiteralFields());
+                    const SourceSpan targetSpan = expression->span();
+                    std::vector<StructFieldInit> fields = parseStructLiteralFields();
+                    const SourceLocation literalEnd = lastConsumedEnd_;
+                    auto node = makeLocatedNode<StructLiteralExpr>(field.location, field.lexeme, std::move(fields));
+                    setNodeSpan(*node, SourceSpan{targetSpan.start, literalEnd});
+                    expression = std::move(node);
                     continue;
                 }
 
                 advance();
-                expression = makeLocatedNode<StructLiteralExpr>(
-                    qualifier->location(),
-                    qualifier->name() + "." + field.lexeme,
-                    parseStructLiteralFields());
+                const SourceSpan targetSpan = expression->span();
+                std::vector<StructFieldInit> fields = parseStructLiteralFields();
+                const SourceLocation literalEnd = lastConsumedEnd_;
+                auto node = makeLocatedNode<StructLiteralExpr>(
+                    qualifier->location(), qualifier->name() + "." + field.lexeme, std::move(fields));
+                setNodeSpan(*node, SourceSpan{targetSpan.start, literalEnd});
+                expression = std::move(node);
                 continue;
             }
 
@@ -598,15 +913,21 @@ ExprPtr Parser::parsePostfixExpression() {
                 auto* qualifier = dynamic_cast<VariableExpr*>(expression.get());
                 if (qualifier) {
                     advance();
-                    expression = makeLocatedNode<CallExpr>(
-                        qualifier->location(),
-                        qualifier->name() + "." + field.lexeme,
-                        parseArguments());
+                    const SourceSpan targetSpan = expression->span();
+                    std::vector<ExprPtr> arguments = parseArguments();
+                    const SourceLocation callEnd = lastConsumedEnd_;
+                    auto node = makeLocatedNode<CallExpr>(
+                        qualifier->location(), qualifier->name() + "." + field.lexeme, std::move(arguments));
+                    setNodeSpan(*node, SourceSpan{targetSpan.start, callEnd});
+                    expression = std::move(node);
                     continue;
                 }
             }
 
-            expression = makeLocatedNode<FieldAccessExpr>(field.location, std::move(expression), field.lexeme);
+            const SourceSpan targetSpan = expression->span();
+            auto node = makeLocatedNode<FieldAccessExpr>(field.location, std::move(expression), field.lexeme);
+            setNodeSpan(*node, SourceSpan{targetSpan.start, tokenSpan(field).end});
+            expression = std::move(node);
             continue;
         }
 
@@ -619,35 +940,53 @@ ExprPtr Parser::parsePostfixExpression() {
 ExprPtr Parser::parsePrimary() {
     if (match(TokenKind::LeftBracket)) {
         const Token bracket = previous();
-        return makeLocatedNode<ArrayExpr>(bracket.location, parseArrayElements());
+        std::vector<ExprPtr> elements = parseArrayElements();
+        const SourceLocation arrayEnd = lastConsumedEnd_;
+        auto node = makeLocatedNode<ArrayExpr>(bracket.location, std::move(elements));
+        setNodeSpan(*node, SourceSpan{tokenSpan(bracket).start, arrayEnd});
+        return node;
     }
 
     if (match(TokenKind::IntegerLiteral)) {
         const Token token = previous();
-        return makeLocatedNode<IntegerExpr>(token.location, token.lexeme);
+        auto node = makeLocatedNode<IntegerExpr>(token.location, token.lexeme);
+        setNodeSpan(*node, tokenSpan(token));
+        return node;
     }
 
     if (match(TokenKind::FloatLiteral)) {
         const Token token = previous();
-        return makeLocatedNode<FloatExpr>(token.location, token.lexeme);
+        auto node = makeLocatedNode<FloatExpr>(token.location, token.lexeme);
+        setNodeSpan(*node, tokenSpan(token));
+        return node;
     }
 
     if (match(TokenKind::StringLiteral)) {
         const Token token = previous();
-        return makeLocatedNode<StringExpr>(token.location, token.lexeme);
+        auto node = makeLocatedNode<StringExpr>(token.location, token.lexeme);
+        setNodeSpan(*node, tokenSpan(token));
+        return node;
     }
 
     if (match(TokenKind::CharLiteral)) {
         const Token token = previous();
-        return makeLocatedNode<CharExpr>(token.location, token.lexeme);
+        auto node = makeLocatedNode<CharExpr>(token.location, token.lexeme);
+        setNodeSpan(*node, tokenSpan(token));
+        return node;
     }
 
     if (match(TokenKind::KwTrue)) {
-        return makeLocatedNode<BoolExpr>(previous().location, true);
+        const Token token = previous();
+        auto node = makeLocatedNode<BoolExpr>(token.location, true);
+        setNodeSpan(*node, tokenSpan(token));
+        return node;
     }
 
     if (match(TokenKind::KwFalse)) {
-        return makeLocatedNode<BoolExpr>(previous().location, false);
+        const Token token = previous();
+        auto node = makeLocatedNode<BoolExpr>(token.location, false);
+        setNodeSpan(*node, tokenSpan(token));
+        return node;
     }
 
     if (match(TokenKind::Identifier)) {
@@ -676,34 +1015,70 @@ ExprPtr Parser::parsePrimary() {
                 break;
             }
             if (check(TokenKind::DoubleColon) || qualified.find("::") != std::string::npos) {
-                return makeLocatedNode<VariableExpr>(name.location, qualified);
+                const SourceLocation qualifiedEnd = lastConsumedEnd_;
+                auto node = makeLocatedNode<VariableExpr>(name.location, qualified);
+                setNodeSpan(*node, SourceSpan{tokenSpan(name).start, qualifiedEnd});
+                return node;
             }
         }
 
         if (check(TokenKind::LeftBrace) && (peek().kind == TokenKind::RightBrace
             || (peek().kind == TokenKind::Identifier && peek(2).kind == TokenKind::Colon))) {
             advance();
-            return makeLocatedNode<StructLiteralExpr>(name.location, name.lexeme, parseStructLiteralFields());
+            std::vector<StructFieldInit> fields = parseStructLiteralFields();
+            const SourceLocation literalEnd = lastConsumedEnd_;
+            auto node = makeLocatedNode<StructLiteralExpr>(name.location, name.lexeme, std::move(fields));
+            setNodeSpan(*node, SourceSpan{tokenSpan(name).start, literalEnd});
+            return node;
         }
-        return makeLocatedNode<VariableExpr>(name.location, name.lexeme);
+        auto node = makeLocatedNode<VariableExpr>(name.location, name.lexeme);
+        setNodeSpan(*node, tokenSpan(name));
+        return node;
     }
 
     if (match(TokenKind::LeftParen)) {
+        const Token openToken = previous();
         ExprPtr expression = parseExpression();
         consume(TokenKind::RightParen, "expected ')' after expression");
+        // The node keeps its own type -- the AST shape is what Sema and the
+        // backends dispatch on -- but its range grows to the parentheses, which is
+        // the region the source actually shows. dump() never prints a span, so this
+        // is invisible to the AST text. When the ')' is missing, lastConsumedEnd_
+        // is the end of what was read, which stays a token boundary.
+        setNodeSpan(*expression, SourceSpan{tokenSpan(openToken).start, lastConsumedEnd_});
         return expression;
     }
 
-    std::ostringstream error;
-    error << current().location.file << ':' << current().location.line << ':' << current().location.column
-          << ": expected expression, got " << tokenKindName(current().kind);
-    errors_.push_back(error.str());
-
-    if (!isAtEnd()) {
+    const Token offending = current();
+    if (offending.kind == TokenKind::Invalid) {
+        // Same rule as consume(): an Invalid token is a recovery marker whose
+        // diagnostic belongs to the lexer. Placeholder keeps callers non-null.
+        if (!isAtEnd()) {
+            advance();
+        }
+        auto placeholder = makeLocatedNode<VariableExpr>(offending.location, "<error>");
+        setNodeSpan(*placeholder, tokenSpan(offending));
+        return placeholder;
+    }
+    recordLegacyError(offending, "expected expression, got " + std::string(tokenKindName(offending.kind)));
+    report(DiagnosticCode::ParseExpectedExpression, offending, "expected expression");
+    // A closing token belongs to the construct that is being parsed, not to the
+    // expression that failed. Consuming it made the enclosing parser report its own
+    // missing terminator on top of this error, which is the cascade that turned
+    // `P { x: }` into two diagnostics. Leaving it in place costs nothing: every
+    // caller either stops at the boundary or consumes it as its own terminator.
+    if (!isAtEnd() && !isExpressionBoundary(offending.kind)) {
         advance();
     }
 
-    return makeLocatedNode<VariableExpr>(current().location, "<error>");
+    auto placeholder = makeLocatedNode<VariableExpr>(offending.location, "<error>");
+    setNodeSpan(*placeholder, tokenSpan(offending));
+    return placeholder;
+}
+
+bool Parser::isExpressionBoundary(TokenKind kind) const {
+    return kind == TokenKind::RightParen || kind == TokenKind::RightBracket || kind == TokenKind::RightBrace
+        || kind == TokenKind::Comma || kind == TokenKind::Semicolon;
 }
 
 std::vector<ExprPtr> Parser::parseArguments() {
@@ -715,6 +1090,9 @@ std::vector<ExprPtr> Parser::parseArguments() {
         } while (match(TokenKind::Comma));
     }
 
+    if (!check(TokenKind::RightParen)) {
+        synchronize(SyncContext::Arguments);
+    }
     consume(TokenKind::RightParen, "expected ')' after arguments");
     return arguments;
 }
@@ -728,6 +1106,9 @@ std::vector<ExprPtr> Parser::parseArrayElements() {
         } while (match(TokenKind::Comma));
     }
 
+    if (!check(TokenKind::RightBracket)) {
+        synchronize(SyncContext::ArrayElements);
+    }
     consume(TokenKind::RightBracket, "expected ']' after array literal");
     return elements;
 }
@@ -743,6 +1124,9 @@ std::vector<StructFieldInit> Parser::parseStructLiteralFields() {
         } while (match(TokenKind::Comma));
     }
 
+    if (!check(TokenKind::RightBrace)) {
+        synchronize(SyncContext::StructLiteralFields);
+    }
     consume(TokenKind::RightBrace, "expected '}' after struct literal");
     return fields;
 }

@@ -1,10 +1,13 @@
 #pragma once
 
 #include "miko/ast/Ast.h"
+#include "miko/diagnostic/Diagnostic.h"
 #include "miko/lexer/Token.h"
 
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace miko {
@@ -15,6 +18,7 @@ public:
 
     std::unique_ptr<Program> parseProgram();
     const std::vector<std::string>& errors() const;
+    const DiagnosticBag& diagnostics() const;
 
 private:
     const Token& current() const;
@@ -25,7 +29,34 @@ private:
     bool match(TokenKind kind);
     const Token& advance();
     const Token& consume(TokenKind kind, const std::string& message);
-    void synchronize();
+
+    // The boundary a recovery loop must not cross. Each value names the construct
+    // whose own parser consumes the closing token, so recovery hands control back
+    // instead of walking over it.
+    enum class SyncContext {
+        Declaration,
+        Block,
+        Statement,
+        Arguments,
+        ArrayElements,
+        StructLiteralFields,
+        ForClause,
+    };
+
+    void synchronize(SyncContext context);
+    void synchronizeDeclaration();
+    void synchronizeBlock();
+    void synchronizeStatement();
+    void report(DiagnosticCode code, const Token& token, const std::string& message);
+    void reportTooManyErrors();
+    void recordLegacyError(const Token& token, const std::string& message);
+    bool isStatementStart(TokenKind kind) const;
+    bool isExpressionBoundary(TokenKind kind) const;
+
+    // A single input may not produce unbounded output. Reaching the cap appends
+    // one E_PARSE_TOO_MANY_ERRORS and jumps to EndOfFile so the remaining
+    // recovery loops unwind instead of scanning the rest of the file.
+    static constexpr std::size_t kMaxParseDiagnostics = 100;
 
     std::unique_ptr<ImportDecl> parseImport();
     std::unique_ptr<StructDecl> parseStruct(bool isPublic = false);
@@ -67,6 +98,21 @@ private:
     std::vector<Token> tokens_;
     std::size_t index_ = 0;
     std::vector<std::string> errors_;
+    DiagnosticBag diagnostics_;
+    Token errorToken_;
+
+    // Deduplication key is (start offset, code), per docs/F2_PARSER_AST_PLAN.md:
+    // one token can legitimately carry two different codes, and the same code
+    // must not repeat for the same offset. A single "last offset" cannot express
+    // either half of that.
+    std::set<std::pair<std::size_t, int>> diagnosticKeys_;
+    std::size_t diagnosticCount_ = 0;
+    bool tooManyErrors_ = false;
+
+    // End of the most recently *consumed* token. Every node's span end reads this
+    // instead of previous().end, because a failed consume() does not advance and
+    // previous() would then point at an unrelated token.
+    SourceLocation lastConsumedEnd_;
 };
 
 } // namespace miko

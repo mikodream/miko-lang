@@ -16,11 +16,28 @@ public:
     explicit AstNode(SourceLocation location);
     virtual ~AstNode() = default;
     virtual void dump(std::ostream& out, int indent = 0) const = 0;
+
+    // `location()` is the legacy single-point anchor. Diagnostics outside the
+    // parser (Sema::report at src/sema/Sema.cpp:1105) turn it into
+    // `file:line:column`, so its meaning must not drift: a BinaryExpr keeps the
+    // operator position, an IndexExpr keeps the '[', a FieldAccessExpr keeps the
+    // field name. Changing it would move user-visible carets.
     const SourceLocation& location() const;
     void setLocation(SourceLocation location);
 
+    // `span()` is the additive half-open range [start, end) in the F1 convention
+    // (0-based byte offsets, 1-based line/column). Parser diagnostics point here.
+    //
+    // The two are deliberately allowed to disagree about `start`: a BinaryExpr
+    // reports its operator through location() but spans from its left operand,
+    // because the operator is not the first byte of the expression. Neither
+    // accessor is printed by dump(), so AST dumps stay byte-identical.
+    const SourceSpan& span() const;
+    void setSpan(SourceSpan span);
+
 private:
     SourceLocation location_;
+    SourceSpan span_;
 };
 
 class Expr : public AstNode {

@@ -1,0 +1,145 @@
+SORTCHECK ok
+NODE Program 235..763
+NODE Program/Struct[0] 235..271
+NODE Program/Enum[0] 273..302
+NODE Program/Function[0] 304..353
+NODE Program/Function[0]/Block 334..353
+NODE Program/Function[0]/Block/Stmt[0] 338..351
+NODE Program/Function[0]/Block/Stmt[0]/Value 345..350
+NODE Program/Function[0]/Block/Stmt[0]/Value/Left 345..346
+NODE Program/Function[0]/Block/Stmt[0]/Value/Right 349..350
+NODE Program/Function[1] 355..762
+NODE Program/Function[1]/Block 372..762
+NODE Program/Function[1]/Block/Stmt[0] 376..412
+NODE Program/Function[1]/Block/Stmt[0]/Init 391..411
+NODE Program/Function[1]/Block/Stmt[1] 415..441
+NODE Program/Function[1]/Block/Stmt[1]/Init 430..440
+NODE Program/Function[1]/Block/Stmt[2] 444..475
+NODE Program/Function[1]/Block/Stmt[2]/Init 461..474
+NODE Program/Function[1]/Block/Stmt[2]/Init/Arg[0] 465..468
+NODE Program/Function[1]/Block/Stmt[2]/Init/Arg[1] 470..473
+NODE Program/Function[1]/Block/Stmt[3] 478..510
+NODE Program/Function[1]/Block/Stmt[3]/Init 500..509
+NODE Program/Function[1]/Block/Stmt[3]/Init/Elem[0] 501..502
+NODE Program/Function[1]/Block/Stmt[3]/Init/Elem[1] 504..505
+NODE Program/Function[1]/Block/Stmt[3]/Init/Elem[2] 507..508
+NODE Program/Function[1]/Block/Stmt[4] 513..539
+NODE Program/Function[1]/Block/Stmt[4]/Init 530..538
+NODE Program/Function[1]/Block/Stmt[4]/Init/Target 530..535
+NODE Program/Function[1]/Block/Stmt[4]/Init/Index 536..537
+NODE Program/Function[1]/Block/Stmt[5] 542..623
+NODE Program/Function[1]/Block/Stmt[5]/Cond 546..555
+NODE Program/Function[1]/Block/Stmt[5]/Cond/Left 546..551
+NODE Program/Function[1]/Block/Stmt[5]/Cond/Right 554..555
+NODE Program/Function[1]/Block/Stmt[5]/Then 557..589
+NODE Program/Function[1]/Block/Stmt[5]/Then/Stmt[0] 563..585
+NODE Program/Function[1]/Block/Stmt[5]/Else 595..623
+NODE Program/Function[1]/Block/Stmt[5]/Else/Stmt[0] 601..619
+NODE Program/Function[1]/Block/Stmt[6] 626..674
+NODE Program/Function[1]/Block/Stmt[6]/Cond 633..644
+NODE Program/Function[1]/Block/Stmt[6]/Cond/Left 633..638
+NODE Program/Function[1]/Block/Stmt[6]/Cond/Right 641..644
+NODE Program/Function[1]/Block/Stmt[6]/Body 646..674
+NODE Program/Function[1]/Block/Stmt[6]/Body/Stmt[0] 652..670
+NODE Program/Function[1]/Block/Stmt[7] 677..744
+NODE Program/Function[1]/Block/Stmt[7]/Init 682..696
+NODE Program/Function[1]/Block/Stmt[7]/Init/Init 695..696
+NODE Program/Function[1]/Block/Stmt[7]/Cond 698..703
+NODE Program/Function[1]/Block/Stmt[7]/Cond/Left 698..699
+NODE Program/Function[1]/Block/Stmt[7]/Cond/Right 702..703
+NODE Program/Function[1]/Block/Stmt[7]/Increment 705..714
+NODE Program/Function[1]/Block/Stmt[7]/Body 716..744
+NODE Program/Function[1]/Block/Stmt[7]/Body/Stmt[0] 722..740
+NODE Program/Function[1]/Block/Stmt[8] 747..760
+NODE Program/Function[1]/Block/Stmt[8]/Value 754..759
+DUMP
+Program
+  StructDecl Point
+    Parameter x: i64
+    Parameter y: i64
+  EnumDecl Color (Red, Green)
+  FunctionDecl add -> i64
+    Parameter a: i64
+    Parameter b: i64
+    BlockStmt
+      ReturnStmt
+        BinaryExpr +
+          VariableExpr a
+          VariableExpr b
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt p: Point
+        StructLiteralExpr Point
+          x
+            IntegerExpr 1
+          y
+            IntegerExpr 2
+      LetStmt c: Color
+        VariableExpr Color::Red
+      LetStmt total: i64
+        CallExpr add
+          FieldAccessExpr .x
+            VariableExpr p
+          FieldAccessExpr .y
+            VariableExpr p
+      LetStmt items: [i64; 3]
+        ArrayExpr
+          IntegerExpr 1
+          IntegerExpr 2
+          IntegerExpr 3
+      LetStmt first: i64
+        IndexExpr
+          Target
+            VariableExpr items
+          Index
+            IntegerExpr 0
+      IfStmt
+        Condition
+          BinaryExpr >
+            VariableExpr total
+            IntegerExpr 0
+        Then
+          BlockStmt
+            AssignStmt total
+              BinaryExpr +
+                VariableExpr total
+                VariableExpr first
+        Else
+          BlockStmt
+            AssignStmt total
+              BinaryExpr -
+                IntegerExpr 0
+                VariableExpr total
+      WhileStmt
+        Condition
+          BinaryExpr >
+            VariableExpr total
+            IntegerExpr 100
+        Body
+          BlockStmt
+            AssignStmt total
+              BinaryExpr -
+                VariableExpr total
+                IntegerExpr 1
+      ForStmt
+        Initializer
+          LetStmt i: i64
+            IntegerExpr 0
+        Condition
+          BinaryExpr <
+            VariableExpr i
+            IntegerExpr 2
+        Increment
+          AssignStmt i
+            BinaryExpr +
+              VariableExpr i
+              IntegerExpr 1
+        Body
+          BlockStmt
+            AssignStmt total
+              BinaryExpr +
+                VariableExpr total
+                VariableExpr i
+      ReturnStmt
+        VariableExpr total
+SUMMARY nodes=53 diagnostics=0 legacy=0 tooMany=false

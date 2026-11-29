@@ -1,0 +1,18 @@
+SORTCHECK ok
+LEXDIAG E_LEX_INVALID_CHARACTER error 2:16 34 35 invalid character '@'
+NODE Program 0..51
+NODE Program/Function[0] 0..50
+NODE Program/Function[0]/Block 17..50
+NODE Program/Function[0]/Block/Stmt[0] 21..36
+NODE Program/Function[0]/Block/Stmt[0]/Init 34..35
+NODE Program/Function[0]/Block/Stmt[1] 39..48
+NODE Program/Function[0]/Block/Stmt[1]/Value 46..47
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt x: i64
+        VariableExpr <error>
+      ReturnStmt
+        IntegerExpr 0
+SUMMARY nodes=7 diagnostics=0 legacy=0 tooMany=false

@@ -1,0 +1,25 @@
+SORTCHECK ok
+NODE Program 0..61
+NODE Program/Function[0] 0..60
+NODE Program/Function[0]/Block 17..60
+NODE Program/Function[0]/Block/Stmt[0] 21..46
+NODE Program/Function[0]/Block/Stmt[0]/Init 34..45
+NODE Program/Function[0]/Block/Stmt[0]/Init/Left 34..41
+NODE Program/Function[0]/Block/Stmt[0]/Init/Left/Left 35..36
+NODE Program/Function[0]/Block/Stmt[0]/Init/Left/Right 39..40
+NODE Program/Function[0]/Block/Stmt[0]/Init/Right 44..45
+NODE Program/Function[0]/Block/Stmt[1] 49..58
+NODE Program/Function[0]/Block/Stmt[1]/Value 56..57
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt x: i64
+        BinaryExpr *
+          BinaryExpr +
+            IntegerExpr 1
+            IntegerExpr 2
+          IntegerExpr 3
+      ReturnStmt
+        VariableExpr x
+SUMMARY nodes=11 diagnostics=0 legacy=0 tooMany=false

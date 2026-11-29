@@ -1,0 +1,13 @@
+SORTCHECK ok
+NODE Program 575..608
+NODE Program/Function[0] 575..607
+NODE Program/Function[0]/Block 592..607
+NODE Program/Function[0]/Block/Stmt[0] 596..605
+NODE Program/Function[0]/Block/Stmt[0]/Value 603..604
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      ReturnStmt
+        IntegerExpr 0
+SUMMARY nodes=5 diagnostics=0 legacy=0 tooMany=false

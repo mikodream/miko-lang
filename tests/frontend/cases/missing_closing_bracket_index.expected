@@ -1,0 +1,30 @@
+SORTCHECK ok
+NODE Program 0..74
+NODE Program/Function[0] 0..73
+NODE Program/Function[0]/Block 17..73
+NODE Program/Function[0]/Block/Stmt[0] 21..53
+NODE Program/Function[0]/Block/Stmt[0]/Init 43..52
+NODE Program/Function[0]/Block/Stmt[0]/Init/Elem[0] 44..45
+NODE Program/Function[0]/Block/Stmt[0]/Init/Elem[1] 47..48
+NODE Program/Function[0]/Block/Stmt[0]/Init/Elem[2] 50..51
+NODE Program/Function[0]/Block/Stmt[1] 56..71
+NODE Program/Function[0]/Block/Stmt[1]/Value 63..70
+NODE Program/Function[0]/Block/Stmt[1]/Value/Target 63..68
+NODE Program/Function[0]/Block/Stmt[1]/Value/Index 69..70
+DUMP
+Program
+  FunctionDecl main -> i64
+    BlockStmt
+      LetStmt items: [i64; 3]
+        ArrayExpr
+          IntegerExpr 1
+          IntegerExpr 2
+          IntegerExpr 3
+      ReturnStmt
+        IndexExpr
+          Target
+            VariableExpr items
+          Index
+            IntegerExpr 0
+DIAG E_PARSE_EXPECTED_TOKEN error 3:17 3:18 70 71 expected ']' after index expression
+SUMMARY nodes=12 diagnostics=1 legacy=1 tooMany=false
