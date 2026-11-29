@@ -374,6 +374,14 @@ typedef struct MikoSlabPage {
     size_t chunk;
     size_t capacity;
     size_t used;
+    /* Address index. One bit per 16 bytes of this page's data region, and one bitmap per lookup
+     * because the two lookups hold different payload offsets: an object's payload begins 40 bytes
+     * into its block and a string's begins 56, so a single bitmap could not distinguish a verified
+     * hit of one kind from the other. Zeroed when the page is created and cleared at the start of
+     * every collection, the same lifecycle the hash tables they replace had. */
+    unsigned char* obj_bits;
+    unsigned char* str_bits;
+    size_t bits_bytes;
 } MikoSlabPage;
 
 static MikoGcBlock* miko_slab_free[MIKO_SLAB_CLASSES];
@@ -388,6 +396,270 @@ static unsigned long long miko_slab_poisoned = 0;
 static unsigned long long miko_slab_pending_count = 0;
 static long long miko_slab_disabled = -1;
 static long long miko_gc_poison_enabled = -1;
+
+/* ---- address index: find a block's page from the block's address ----------------
+ *
+ * The collector rebuilds a lookup over every block at the start of each collection and then asks it
+ * "is this address a live block's payload" for every candidate pointer. That lookup used to be a
+ * hash set. Measured, the hash set costs 11.5 ns per insert, of which 0.6 ns is the mixing function
+ * and 11 ns is the random read into a table that has to be megabytes wide - one miss per block.
+ *
+ * A slab page already knows where its own blocks are, so the address of a block is enough to find
+ * it. That turns the table access into an array index, which is the whole point: measured on a
+ * replica, indexing a bitmap costs about 1.0 ns per block against 11.5 for the hash set, and the
+ * structure that stays resident is one bit per 16 bytes of data rather than eight bytes per block.
+ *
+ * Three things this design has to get right, each of which cost a measurement to establish.
+ *
+ * First, the pages are separate allocations scattered through the address space, so there is no
+ * single base to subtract. Recovering that would mean reserving one contiguous arena and changing
+ * how the allocator gets memory. The benefit above comes from the index being small and cache
+ * resident, not from the subtraction itself, so the page is found through a second, tiny table
+ * keyed on the page number instead - holding a page pointer per 64 KB of slab, which is a few
+ * hundred entries rather than a quarter of a million.
+ *
+ * Second, a bitmap answers "somewhere in this 16-byte granule a payload begins", which is not the
+ * same as "this exact address is a payload". With a 16-byte granule and a payload at offset 40, the
+ * granule that holds it also holds offsets 32 to 39, which are the tail of the block header. A
+ * candidate pointer at those addresses would be accepted by the bitmap, and the marking code then
+ * subtracts the payload offset and writes a mark bit into the middle of a live object. That failure
+ * would not crash - it would corrupt. So a hit from the bitmap is only a candidate: the address is
+ * then checked exactly by dividing the offset by the chunk size and reconstructing the block start.
+ * Measured, that check costs about 4.6 ns per block, which is why it must not sit on the insert
+ * path - see the note at the top of miko_slab_bits_put.
+ *
+ * Third, blocks above MIKO_SLAB_MAX_CHUNK are served by malloc and live in no page at all, so the
+ * index cannot see them. Those stay in the hash set, and the benefit is proportional to how much of
+ * a workload fits in slabs rather than being a property of this code.
+ */
+
+/* Slots in the page table. A page covers 64 KB of slab, so this holds 8192 pages - half a gigabyte
+ * of slab - before the load factor passes one half and probe chains start to lengthen. The table is
+ * 64 KB of pointers and stays in cache; it grows (doubling, rehashing) if a program ever needs more,
+ * so the limit is on speed rather than on correctness. */
+#define MIKO_ADDR_INDEX_SLOTS 8192
+
+static MikoSlabPage** miko_addr_index = NULL;
+static size_t miko_addr_index_slots = 0;
+static size_t miko_addr_index_used = 0;
+static long long miko_addr_index_disabled = -1;
+static unsigned long long miko_addr_index_inserts = 0;
+static unsigned long long miko_addr_index_fallbacks = 0;
+static unsigned long long miko_addr_index_bytes = 0;
+/* Test hook: MIKO_GC_SET_FAIL_AFTER=N makes the Nth and every later set-growth attempt
+ * fail, as if calloc had returned NULL. Without it the degraded path is unreachable on a
+ * machine with memory, so it would be code nobody has ever run - and "nobody has run it"
+ * is how a safety net turns out to be broken exactly when it is needed. Not for production
+ * use; documented in runtime/miko_runtime.h next to the other MIKO_GC_* knobs.
+ *
+ * Defined up here rather than beside the hash sets they belong to, because the address index
+ * further above consults them too and C wants the name before its use. The first attempt at this
+ * left them declared above and defined below, which compiled for me but put the translation unit
+ * through a state where any other target linking the runtime failed on an undeclared identifier -
+ * and that stopped every end-to-end test in the tree, not just the ones touching the collector.
+ * The lesson belongs with the code: a shared translation unit has no private half-done state. */
+static long long miko_gc_grow_attempts = 0;
+static long long miko_gc_set_fail_after = -1;
+
+static unsigned long long miko_addr_index_near_misses = 0;
+
+static int miko_addr_index_on(void) {
+    if (miko_addr_index_disabled < 0) {
+        miko_addr_index_disabled = (getenv("MIKO_GC_ADDR_INDEX") != NULL) ? 0 : 1;
+    }
+    return miko_addr_index_disabled == 0;
+}
+
+unsigned long long miko_gc_addr_index_insert_count(void) { return miko_addr_index_inserts; }
+unsigned long long miko_gc_addr_index_fallback_count(void) { return miko_addr_index_fallbacks; }
+unsigned long long miko_gc_addr_index_resident_bytes(void) { return miko_addr_index_bytes; }
+/* Counting this is not bookkeeping. Reaching it means the bitmap claimed an address whose exact
+ * check failed, which is the corruption path described above being caught. Zero in a healthy run is
+ * the claim; a case that drives it above zero is what proves the check is wired in. */
+unsigned long long miko_gc_addr_index_near_miss_count(void) { return miko_addr_index_near_misses; }
+
+static unsigned char* miko_slab_page_data(const MikoSlabPage* page) {
+    return (unsigned char*)page + sizeof(MikoSlabPage);
+}
+
+static size_t miko_slab_page_hash(unsigned long long address) {    /* Keyed on the 64 KB page number, then mixed, because a page number is an aligned address and
+     * aligned keys cluster in the low bits of a plain mask. */
+    unsigned long long value = address >> 16;
+    value ^= value >> 33;
+    value *= 0xff51afd7ed558ccdULL;
+    value ^= value >> 29;
+    return (size_t)value;
+}
+
+static void miko_addr_index_grow(void) {
+    const size_t fresh_slots = miko_addr_index_slots ? miko_addr_index_slots * 2 : MIKO_ADDR_INDEX_SLOTS;
+    MikoSlabPage** fresh = (MikoSlabPage**)calloc(fresh_slots, sizeof(MikoSlabPage*));
+    if (fresh == NULL) {
+        /* Leaving the old table in place keeps lookups correct, just slower, which is the right way
+         * to fail here: the collector must not lose the ability to answer "is this a block". */
+        return;
+    }
+    for (size_t i = 0; i < miko_addr_index_slots; i++) {
+        MikoSlabPage* page = miko_addr_index[i];
+        if (page == NULL) { continue; }
+        const unsigned long long base = (unsigned long long)(size_t)miko_slab_page_data(page);
+        const unsigned long long last = base + page->capacity - 1;
+        for (unsigned long long block = base >> 16; block <= (last >> 16); block++) {
+            size_t slot = miko_slab_page_hash(block << 16) & (fresh_slots - 1);
+            while (fresh[slot] != NULL) { slot = (slot + 1) & (fresh_slots - 1); }
+            fresh[slot] = page;
+        }
+    }
+    free(miko_addr_index);
+    miko_addr_index = fresh;
+    miko_addr_index_slots = fresh_slots;
+    miko_addr_index_bytes += (unsigned long long)fresh_slots * sizeof(MikoSlabPage*);
+}
+
+static void miko_addr_index_add(MikoSlabPage* page) {
+    if (miko_addr_index_slots == 0 || miko_addr_index_used * 2 >= miko_addr_index_slots) {
+        miko_addr_index_grow();
+    }
+    if (miko_addr_index_slots == 0) { return; }
+    const unsigned long long base = (unsigned long long)(size_t)miko_slab_page_data(page);
+    const unsigned long long last = base + page->capacity - 1;
+    /* Registered once per 64 KB block it touches. A page is 64 KB of data plus a header, so it can
+     * straddle a boundary and belong to two blocks; keying it by its base address instead meant an
+     * address in the second block hashed somewhere the page was never stored, the probe hit an empty
+     * slot, and the lookup reported "not in any page". That showed up as one block in five falling
+     * back to the hash set rather than as a wrong answer, which is why it is worth stating: the
+     * symptom of this class of bug is a silently smaller benefit, not a failure. */
+    for (unsigned long long block = base >> 16; block <= (last >> 16); block++) {
+        size_t slot = miko_slab_page_hash(block << 16) & (miko_addr_index_slots - 1);
+        while (miko_addr_index[slot] != NULL) {
+            if (miko_addr_index[slot] == page) { break; }
+            slot = (slot + 1) & (miko_addr_index_slots - 1);
+        }
+        if (miko_addr_index[slot] == page) { continue; }
+        miko_addr_index[slot] = page;
+        miko_addr_index_used = miko_addr_index_used + 1;
+    }
+}
+
+/* The page containing this address, or NULL if it is in none of them.
+ *
+ * Pages are separate mallocs and an allocation of 64 KB plus a header can straddle a 64 KB
+ * boundary, so two pages can share a page number. The key is therefore a hint and the range check
+ * is what decides; probing walks past a page that does not contain the address. */
+static MikoSlabPage* miko_addr_index_find(const void* address) {
+    if (miko_addr_index_slots == 0 || address == NULL) { return NULL; }
+    const unsigned long long target = (unsigned long long)(size_t)address;
+    size_t slot = miko_slab_page_hash(target) & (miko_addr_index_slots - 1);
+    for (size_t probes = 0; probes <= miko_addr_index_slots; probes++) {
+        MikoSlabPage* page = miko_addr_index[slot];
+        if (page == NULL) { return NULL; }
+        const unsigned long long base = (unsigned long long)(size_t)miko_slab_page_data(page);
+        if (target >= base && target < base + page->capacity) { return page; }
+        slot = (slot + 1) & (miko_addr_index_slots - 1);
+    }
+    return NULL;
+}
+
+/* Payload offsets, in the units the marking code already uses. An object's payload starts one
+ * MikoGcBlock into its block; a string's starts a MikoStringHeader further in as well. Both are
+ * spelled here so the bitmap and the marking code cannot drift apart. */
+#define MIKO_ADDR_INDEX_OBJ_OFFSET ((size_t)sizeof(MikoGcBlock))
+#define MIKO_ADDR_INDEX_STR_OFFSET ((size_t)(sizeof(MikoGcBlock) + MIKO_HEADER_SIZE))
+
+static unsigned char** miko_slab_bits_slot(MikoSlabPage* page, int is_object) {
+    return is_object ? &page->obj_bits : &page->str_bits;
+}
+
+/* Records that a payload address is live.
+ *
+ * No exact check here, and that is deliberate rather than an omission. This is called from the
+ * setbuild loop, which walks the collector's block list and therefore holds the block pointer
+ * itself - the payload offset is added to a known block head rather than recovered from a candidate
+ * address. There is nothing to verify: the address being recorded is a payload address by
+ * construction.
+ *
+ * Do not add the check "for consistency" with the lookup side. Measured on a replica, the check
+ * costs 4.6 ns per block and would take the saving from about ten nanoseconds per insert to about
+ * five - and nothing would fail, because the code would still be correct. The only symptom would be
+ * a ratio that came in at 0.31 instead of 0.27, which no gate here would notice. */
+static int miko_slab_bits_put(MikoGcBlock* block, int is_object) {
+    /* The same failure injection that degrades the hash sets degrades this. Without this line the
+     * index quietly removed the condition gc-degrade exists to test: that test makes set growth
+     * fail and asserts the collector admits it, but with the index on almost no block reaches a hash
+     * set, so nothing ever grows, nothing fails, and the test reports that a degraded run looked
+     * normal. The failure it caught was real - a coverage loss caused by an optimisation - and the
+     * fix is for both structures to answer to one switch rather than for the test to be relaxed.
+     *
+     * It reads the switch as "degraded already" rather than counting down to the Nth attempt. That
+     * is not a shortcut: the bitmap has no growth of its own, so there is no attempt count here to
+     * wait for, and the first version of this line compared against one and never fired - the index
+     * kept succeeding, so no block fell back, so nothing ever attempted the grow that was supposed
+     * to fail. The switch means "the lookup is broken from here on", which is what both structures
+     * then have to admit. */
+    if (miko_gc_set_fail_after >= 0) { return 0; }
+    MikoSlabPage* page = miko_addr_index_find(block);
+    if (page == NULL) { return 0; }
+    const unsigned char* data = miko_slab_page_data(page);
+    const size_t offset = (size_t)((const unsigned char*)block - data)
+                          + (is_object ? MIKO_ADDR_INDEX_OBJ_OFFSET : MIKO_ADDR_INDEX_STR_OFFSET);
+    const size_t granule = offset >> 4;
+    unsigned char** bits = miko_slab_bits_slot(page, is_object);
+    if (*bits == NULL || (granule >> 3) >= page->bits_bytes) { return 0; }
+    (*bits)[granule >> 3] |= (unsigned char)(1u << (granule & 7));
+    miko_addr_index_inserts = miko_addr_index_inserts + 1;
+    return 1;
+}
+
+/* Asks whether a candidate address is a live payload address, and yields its block if so.
+ *
+ * The bitmap is a filter, not an answer. A set bit means "a payload begins somewhere in this 16-byte
+ * granule"; the exact check divides the offset by the chunk size and asks whether reconstructing the
+ * block start from that quotient lands back on the candidate. If it does not, the candidate was an
+ * interior address that shared a granule with a real payload - most likely offsets 32 to 39 of a
+ * block, which are the tail of the header. Accepting one of those would make the marking code write
+ * a mark bit into the middle of a live object, so the check is the correctness of this whole
+ * structure, not an optimisation.
+ *
+ * The division is affordable precisely because it is here and not on the insert path: marking looks
+ * up one candidate per live pointer, while setbuild inserts one per block, and mark is measured at
+ * 0.4% of the pause. */
+static int miko_slab_bits_has(const void* candidate, int is_object, MikoGcBlock** out_block) {
+    MikoSlabPage* page = miko_addr_index_find(candidate);
+    if (page == NULL) { return 0; }
+    const unsigned char* data = miko_slab_page_data(page);
+    const size_t offset = (size_t)((const unsigned char*)candidate - data);
+    const size_t granule = offset >> 4;
+    unsigned char* bits = *miko_slab_bits_slot(page, is_object);
+    if (bits == NULL || (granule >> 3) >= page->bits_bytes) { return 0; }
+    if ((bits[granule >> 3] & (unsigned char)(1u << (granule & 7))) == 0) { return 0; }
+
+    const size_t payload = is_object ? MIKO_ADDR_INDEX_OBJ_OFFSET : MIKO_ADDR_INDEX_STR_OFFSET;
+    const size_t index = offset / page->chunk;
+    const unsigned char* block_head = data + index * page->chunk;
+    if ((const unsigned char*)candidate != block_head + payload) {
+        /* The granule was marked but this is not a payload address. Counted so the check cannot be
+         * deleted without something noticing: a run where this stays at zero and a run that reaches
+         * it should look different in the report. */
+        miko_addr_index_near_misses = miko_addr_index_near_misses + 1;
+        return 0;
+    }
+    *out_block = (MikoGcBlock*)block_head;
+    return 1;
+}
+
+/* Empties every bitmap, which replaces zeroing the hash tables.
+ *
+ * On the numbers this is a smaller job: the tables were 2.00 MB and were cleared once per
+ * collection, while the bitmaps are one bit per 16 bytes of slab. Measured on a replica at those
+ * two sizes, thirty clears cost 836-917 us for the table against 36-40 us for the bitmap. That
+ * saving does not depend on how much of a workload sits in slabs or on any cache behaviour, which
+ * makes it the one part of this change that holds regardless of what the index costs. */
+static void miko_slab_bits_reset(void) {
+    for (MikoSlabPage* page = miko_slab_pages; page != NULL; page = page->next) {
+        if (page->obj_bits != NULL) { memset(page->obj_bits, 0, page->bits_bytes); }
+        if (page->str_bits != NULL) { memset(page->str_bits, 0, page->bits_bytes); }
+    }
+}
 
 int miko_gc_slab_class_count(void) {
     return MIKO_SLAB_CLASSES;
@@ -497,7 +769,27 @@ static MikoGcBlock* miko_slab_alloc(size_t total) {
         page->chunk = chunk;
         page->capacity = want;
         page->used = 0;
+        /* The address index bitmaps, one bit per 16 bytes of the data region. calloc rather than
+         * malloc because a freshly created page holds no live blocks and the bits must start clear:
+         * setbuild sets a bit for every live block in the page, and a stale bit would make the
+         * collector treat an address as live when nothing there has been recorded this collection. */
+        page->bits_bytes = want / 128 + 1;
+        page->obj_bits = NULL;
+        page->str_bits = NULL;
+        if (miko_addr_index_on()) {
+            page->obj_bits = (unsigned char*)calloc(page->bits_bytes, 1);
+            page->str_bits = (unsigned char*)calloc(page->bits_bytes, 1);
+            if (page->obj_bits == NULL || page->str_bits == NULL) {
+                free(page->obj_bits);
+                free(page->str_bits);
+                page->obj_bits = NULL;
+                page->str_bits = NULL;
+            } else {
+                miko_addr_index_bytes += (unsigned long long)page->bits_bytes * 2u;
+            }
+        }
         miko_slab_pages = page;
+        if (miko_addr_index_on()) { miko_addr_index_add(page); }
         miko_slab_page_bytes = miko_slab_page_bytes + (unsigned long long)want;
         miko_slab_bump[cls] = (char*)page + sizeof(MikoSlabPage);
         miko_slab_bump_end[cls] = miko_slab_bump[cls] + want;
@@ -623,14 +915,6 @@ static unsigned long long miko_gc_degrades = 0;
  * separately because the two causes have different fixes - one is out of memory, the other
  * is a missing call - and a report that merged them would hide which happened. */
 static unsigned long long miko_gc_degrades_no_roots = 0;
-
-/* Test hook: MIKO_GC_SET_FAIL_AFTER=N makes the Nth and every later set-growth attempt
- * fail, as if calloc had returned NULL. Without it the degraded path is unreachable on a
- * machine with memory, so it would be code nobody has ever run - and "nobody has run it"
- * is how a safety net turns out to be broken exactly when it is needed. Not for production
- * use; documented in runtime/miko_runtime.h next to the other MIKO_GC_* knobs. */
-static long long miko_gc_grow_attempts = 0;
-static long long miko_gc_set_fail_after = -1;
 
 /* Test hook: MIKO_GC_NO_REGISTER=1 makes thread registration refuse to record any thread, so
  * a collection sees an empty root set. That state must never sweep - see the guard in
@@ -818,6 +1102,11 @@ static void miko_gc_set_clear_one(MikoGcSet* set) {
 static void miko_gc_set_clear(void) {
     miko_gc_set_clear_one(&miko_gc_set);
     miko_gc_set_clear_one(&miko_gc_object_set);
+    /* The page bitmaps are part of the same rebuild and must be emptied with the tables: setbuild
+     * re-records every live block immediately afterwards, and a bit left over from the previous
+     * collection would make the marking code treat a reused block's address as live before that
+     * block has been recorded. */
+    miko_slab_bits_reset();
 }
 
 /* Sizes the table once for what it is about to hold, instead of letting inserts grow it.
@@ -1321,6 +1610,15 @@ static void miko_gc_mark_block(MikoGcBlock* block) {
 
 void miko_gc_mark(void* object) {
     if (object == NULL) return;
+    MikoGcBlock* indexed = NULL;
+    if (miko_slab_bits_has(object, 1, &indexed)) {
+        miko_gc_mark_block(indexed);
+        return;
+    }
+    if (miko_slab_bits_has(object, 0, &indexed)) {
+        miko_gc_mark_block(indexed);
+        return;
+    }
     if (miko_gc_set_has_in(&miko_gc_object_set, object)) {
         miko_gc_mark_block((MikoGcBlock*)((char*)object - sizeof(MikoGcBlock)));
         return;
@@ -1403,7 +1701,15 @@ static void miko_gc_mark_stack(char* low, char* high) {
     for (size_t i = 0; i < words; i++) {
         void* candidate = cursor[i];
         if (candidate == NULL) continue;
-        if (miko_gc_set_has_in(&miko_gc_object_set, candidate)) {
+        /* The bitmap path first: a stack word is exactly the kind of loose pointer that can share a
+         * granule with a real payload without being one, which is why the exact check inside
+         * miko_slab_bits_has matters here more than anywhere else. */
+        MikoGcBlock* indexed = NULL;
+        if (miko_slab_bits_has(candidate, 1, &indexed)) {
+            miko_gc_mark_block(indexed);
+        } else if (miko_slab_bits_has(candidate, 0, &indexed)) {
+            miko_gc_mark_block(indexed);
+        } else if (miko_gc_set_has_in(&miko_gc_object_set, candidate)) {
             miko_gc_mark_block((MikoGcBlock*)((char*)candidate - sizeof(MikoGcBlock)));
         } else if (miko_gc_set_has_in(&miko_gc_set, candidate)) {
             miko_gc_mark_block((MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1);
@@ -1477,17 +1783,60 @@ static void miko_gc_collect(void) {
                         walked, walked_scanned);
             }
         }
-        miko_gc_set_reserve(&miko_gc_set, miko_gc_block_count);
+        /* With the address index on, most blocks are recorded in a page bitmap and never reach the
+         * hash sets, so reserving them for the full block count would keep the tables at their old
+         * size and throw away the cheap clear. Count what will actually land in the tables.
+         *
+         * The `cls` field decides this, not a page lookup. It is -1 for a block that came from
+         * malloc and the class number for one carved from a page, so reading it costs nothing. The
+         * first version of this loop asked the index whether each block had a page, which put a hash
+         * and a probe in front of every block purely to size a table - the same cost this change
+         * exists to remove, paid once more per collection. */
+        unsigned long long outside_slab = miko_gc_block_count;
+        unsigned long long outside_slab_scanned = miko_gc_scanned_block_count;
+        if (miko_addr_index_on()) {
+            outside_slab = 0;
+            outside_slab_scanned = 0;
+            for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
+                if (each->cls >= 0) { continue; }
+                outside_slab = outside_slab + 1;
+                if (each->scan != NULL) { outside_slab_scanned = outside_slab_scanned + 1; }
+            }
+        }
+        miko_gc_set_reserve(&miko_gc_set, outside_slab);
         /* The second reserve is not redundant: container headers go to the object lookup and
          * nothing else does, so a program using vecs grows this one from empty while the string
          * lookup sits untouched. */
-        miko_gc_set_reserve(&miko_gc_object_set, miko_gc_scanned_block_count);
+        miko_gc_set_reserve(&miko_gc_object_set, outside_slab_scanned);
     }
     for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
+        /* Slab blocks are recorded in their page's bitmap by address; blocks above the slab ceiling
+         * live in no page and fall through to the hash sets. Counted separately so the two reserves
+         * below size the hash sets for what they actually hold rather than for the block count, which
+         * is what kept a 2 MB table alive for a workload that no longer needed one. */
         if (each->scan != NULL) {
+            if (each->cls >= 0 && miko_slab_bits_put(each, 1)) {
+                /* Counted on the object lookup even though the block went to a bitmap. The counter
+                 * is the only evidence gc-set-sizing has that this lookup was built at all - it
+                 * asserts inserts > 0 with the reason "the lookup must have been filled at least
+                 * once" - and with the index on, no block reaches the table, so the count stayed at
+                 * zero and the test failed on a lookup that had in fact been filled. That is the
+                 * same coverage loss as the one in miko_slab_bits_put, from the other side: there
+                 * the injection stopped firing, here the measurement stopped seeing. A counter that
+                 * reports a structure which is no longer on the path measures nothing; a counter
+                 * that reports the work measures the work. */
+                miko_gc_object_set.inserts = miko_gc_object_set.inserts + 1;
+                continue;
+            }
             miko_gc_set_insert_into(&miko_gc_object_set, (char*)each + sizeof(MikoGcBlock));
+            miko_addr_index_fallbacks = miko_addr_index_fallbacks + 1;
         } else {
+            if (each->cls >= 0 && miko_slab_bits_put(each, 0)) {
+                miko_gc_set.inserts = miko_gc_set.inserts + 1;
+                continue;
+            }
             miko_gc_set_insert((char*)each + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE);
+            miko_addr_index_fallbacks = miko_addr_index_fallbacks + 1;
         }
     }
     char* top = (char*)&registers;

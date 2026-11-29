@@ -235,6 +235,30 @@ unsigned long long miko_gc_slab_pending_count(void);
 unsigned long long miko_gc_slab_reuse_count(void);
 unsigned long long miko_gc_slab_fresh_count(void);
 
+/* Address index counters, for experiments and for the gate.
+ *
+ * The index records a slab block's payload address in its page's bitmap instead of hashing it into
+ * a table, so that the collector's per-block lookup becomes an array index. It is off unless
+ * MIKO_GC_ADDR_INDEX is set; with it off the collector behaves exactly as before, which is what lets
+ * the two states be compared inside one round rather than across rounds.
+ *
+ * `fallback_count` is the number of blocks that could not be indexed because they live above the
+ * slab ceiling and therefore in no page. The benefit of the index is proportional to the share that
+ * is *not* counted here, so a workload with large blocks gets less of it - that is a property of the
+ * design and is reported rather than assumed away.
+ *
+ * `near_miss_count` is the one that matters for correctness. A bitmap records one bit per 16 bytes,
+ * so a set bit only means "a payload begins in this granule"; the lookup then checks the address
+ * exactly. This counts the cases where the bit was set and the exact check refused, which are
+ * interior addresses - typically the eight bytes just before a payload, which belong to the block
+ * header. Accepting one of those would make the marker write a mark bit into the middle of a live
+ * object, so this figure staying at zero is the correctness claim, and a test that drives it above
+ * zero is what shows the check is actually reachable. */
+unsigned long long miko_gc_addr_index_insert_count(void);
+unsigned long long miko_gc_addr_index_fallback_count(void);
+unsigned long long miko_gc_addr_index_resident_bytes(void);
+unsigned long long miko_gc_addr_index_near_miss_count(void);
+
 /* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and
  * terminate the process with exit status 1.
  *
