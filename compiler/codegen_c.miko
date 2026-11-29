@@ -1,4 +1,5 @@
 import "symbols.miko" as symbols;
+import "ast.miko" as ast;
 
 fn find_char(text: string, start: i64, target: char): i64 {
     let i = start;
@@ -30,9 +31,36 @@ fn trim_indent(line: string): string {
     return substring(line, i, n - i);
 }
 
+// One AST line, indentation removed and source position removed.
+//
+// The parser appends " @<line>" to the nodes a diagnostic can point at. The LLVM
+// backend (ast.strip_pos, 6 sites in codegen_ll.miko) and the diagnostics
+// (5 sites in main_ll.miko) strip it. This backend did not, so the marker
+// travelled into the C it emitted - `static long long add @1(`, `i32 @1 a`,
+// and, worst, into token scanning that ate the character after the marker
+// (`(total ) @))`). See T32.
+//
+// The marker is always at the END of a line when it is read: the parser writes
+// one node per line and appends the suffix last. Markers that end up in the
+// middle of the C output (`add @1(`) are this file's own doing - it takes a
+// substring of a line and concatenates - so stripping the line is enough and the
+// substring sites need no separate treatment.
+//
+// Every line this backend reads passes through here, OR through the same
+// `ast.strip_pos(trim_indent(...))` pair at the four places that inline the read
+// rather than call this function. Those four, by enclosing function, are:
+//
+//     collect_enums             - the "Enum " pass
+//     rewrite_enum_types        - the indent-aware pass
+//     collect_function_returns  - twice, the main emit loop and the struct pass
+//
+// That is a count taken by scanning this file for every '\n' read, not an
+// assumption. When adding a fifth place, strip its line too: a reader that skips
+// the strip does not fail loudly, it emits " @12" into the C and trips clang
+// somewhere unrelated.
 fn line_at(text: string, start: i64): string {
     let line_end = find_char(text, start, '\n');
-    return trim_indent(substring(text, start, line_end - start));
+    return ast.strip_pos(trim_indent(substring(text, start, line_end - start)));
 }
 
 fn next_line_index(text: string, start: i64): i64 {
@@ -338,7 +366,7 @@ fn collect_enums(tree: string): string {
     let n = len(tree);
     while i < n {
         let line_end = find_char(tree, i, '\n');
-        let line = trim_indent(substring(tree, i, line_end - i));
+        let line = ast.strip_pos(trim_indent(substring(tree, i, line_end - i)));
         if starts_with_at(line, 0, "Enum ") {
             if current != "" {
                 out = out + current + ":" + members + "\n";
@@ -392,8 +420,13 @@ fn rewrite_enum_types(tree: string, enums: string): string {    let out = "";
     while i < n {
         let line_end = find_char(tree, i, '\n');
         let raw = substring(tree, i, line_end - i);
-        let line = trim_indent(raw);
-        let indent = len(raw) - len(line);
+        // indent is the leading-space count, so it has to be measured on the
+        // trimmed-but-not-yet-stripped text. Measuring it against the stripped
+        // line would add the length of " @<line>" to every indented node and
+        // silently flatten the nesting this pass reconstructs.
+        let trimmed_raw = trim_indent(raw);
+        let indent = len(raw) - len(trimmed_raw);
+        let line = ast.strip_pos(trimmed_raw);
         let replacement = "";
         if starts_with_at(line, 0, "Type ") {
             let ty = substring(line, 5, len(line) - 5);
@@ -1158,7 +1191,7 @@ fn collect_function_returns(tree: string): string {
     while i < n {
         let line_end = find_char(tree, i, '\n');
         let raw = substring(tree, i, line_end - i);
-        let line = trim_indent(raw);
+        let line = ast.strip_pos(trim_indent(raw));
 
         if starts_with_at(line, 0, "Function ") {
             current_function = substring(line, 9, len(line) - 9);
@@ -1205,7 +1238,7 @@ pub fn generate_c(tree_input: string): string {
     while i < n {
         let line_end = find_char(tree, i, '\n');
         let raw = substring(tree, i, line_end - i);
-        let line = trim_indent(raw);
+        let line = ast.strip_pos(trim_indent(raw));
 
         if starts_with_at(line, 0, "Struct ") {
             out = close_struct_if_needed(out, in_struct, struct_name);
