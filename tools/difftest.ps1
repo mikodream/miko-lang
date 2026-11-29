@@ -67,6 +67,38 @@ Every artifact a compiler emits is also validated independently with clang -c
 (tools/lib/miko-ir.ps1): exit 0 does not mean the module is legal LLVM, and the
 harness must not take the compiler's word for it.
 
+What a `.error` case does NOT assert, and the trap that follows from it:
+
+  A `.error` case passes when the backend exits non-zero, its stdout matches the
+  .expected file, and stderr is non-empty (Classify-Backend, `$MustFail`). The text
+  of stderr is never compared. So the case asserts "this program failed and said
+  something", not "it failed for this reason".
+
+  That is deliberate and it is enough for the cases it was built for: a case every
+  engine must reject is a claim about behaviour, not about wording, and pinning
+  diagnostic text would make every message improvement a test failure.
+
+  It is not enough to express "only some engines should fail". A weaker engine can
+  satisfy the case for the wrong reason and be scored as agreeing with the others.
+  Measured: 41_gc_stat_unknown_key declares [backends=cpp-llvm,self-llvm] because
+  `gc_stat` is native-only, yet the interpreter - which rejects *every* gc_stat call -
+  failed on it too, with a message about a function that does not exist. stderr was
+  non-empty, stdout matched, so interp "passed" a case that says nothing about interp.
+  The run reported UNEXPECTED-PASS and was right to: the declaration claimed a
+  boundary that the evidence did not show.
+
+  The rule for writing such a case: make the boundary observable on stdout, because
+  stdout is the only channel this harness compares. Print a fact that only an engine
+  that got as far as the feature could print, and let the weaker engine never reach
+  it. The fix applied to the case above was a preceding `print(gc_stat("collections")
+  >= 0)` - a native engine prints `true`; the interpreter dies before that line, so
+  its stdout cannot match, and it now reports DIFF rather than a false agreement.
+
+  Relabelling the case to include the weak engine would also have silenced the
+  warning, and would have been wrong: it would record a boundary as absent when it
+  is real. When UNEXPECTED-PASS fires, the declaration and the evidence disagree -
+  decide which one is lying before changing either.
+
 Cases listed in tools/known-defects.psd1 are reported as "known" instead of
 failing, and *only* when the failure kind matches the ledger. A ledgered case that
 starts passing raises STALE-LEDGER and counts as a failure, so the ledger cannot
