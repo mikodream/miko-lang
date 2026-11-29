@@ -262,15 +262,40 @@ try {
 if (-not $SkipCases) {
     foreach ($file in (Get-ChildItem (Join-Path $RepoRoot 'tests/diff') -Filter *.miko | Sort-Object Name)) {
         $expected = [System.IO.Path]::ChangeExtension($file.FullName, '.expected')
+
+        # A .reject marker decides what a case IS, so it is tested before any question
+        # about which files accompany it. Tested the other way round - .expected first,
+        # .reject only when there is no expectation - the classification depends on which
+        # file happens to exist, and the rule "a compile-time negative never enters this
+        # ladder" holds only by coincidence.
+        #
+        # The coincidence was real and is now gone. Nothing used to give a .reject case an
+        # .expected as well, so every .reject took the no-expectation branch below and was
+        # excluded. A case that needs to declare `backends=` for an engine boundary needs
+        # both files, and under the old order it fell through to the marker parser, landed
+        # in $cases because the declaration names a real engine, and was handed to the
+        # gen-N compiler as a positive case. A compile-time negative run as a positive one
+        # cannot pass: the compiler is supposed to refuse it.
+        #
+        # This loop only ever runs positive cases, so excluding the negative one costs no
+        # coverage. "self accepted a program it should have refused" is already a failure
+        # in difftest, whose .reject criterion is exactly that - compile success fails the
+        # case - so the assertion is made in one place rather than two.
+        #
+        # Consequence for markers, stated because it is not obvious: a .reject case's
+        # `backends=` is validated by difftest and NOT parsed here, since the loop below
+        # never sees these files. An unknown key inside such a .expected therefore does not
+        # throw here; difftest refuses it. That is a division of labour, not a gap - but it
+        # is the kind of thing a reader would assume works in both places.
+        if (Test-Path ([System.IO.Path]::ChangeExtension($file.FullName, '.reject'))) {
+            $rejectCases += $file.BaseName
+            continue
+        }
+
         if (-not (Test-Path $expected)) {
-            # No expectation. That is by design only for a compile-time negative, which
-            # this loop cannot exercise at all. Anything else is a case whose expectation
-            # was never written - it must not be silently dropped, because "no expectation"
-            # and "not checked" look identical from the outside.
-            if (Test-Path ([System.IO.Path]::ChangeExtension($file.FullName, '.reject'))) {
-                $rejectCases += $file.BaseName
-                continue
-            }
+            # No expectation and no .reject marker: a case whose expectation was never
+            # written. It must not be silently dropped, because "no expectation" and "not
+            # checked" look identical from the outside.
             throw "bootstrap: configuration error: $($file.BaseName).miko has no .expected and no .reject, so nothing declares what it should do. Add an expectation, or a .reject marker if it is a compile-time negative."
         }
 
