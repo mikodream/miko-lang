@@ -440,7 +440,14 @@ fn main() {
 }
 ```
 
-解释器会检查数组下标越界。当前 LLVM 原生编译还没有数组越界检查，越界访问属于未定义行为。
+解释器和原生编译都会检查数组下标越界，越界访问是运行期错误而不是未定义行为：
+
+```text
+error: array index out of bounds
+```
+
+原生编译出来的是 `runtime error: array index out of bounds`，进程以非零状态退出。两个引擎措辞不同，行为相同：
+越界不会静默返回垃圾数据。
 
 ### 8.6 结构体
 
@@ -730,17 +737,18 @@ fn max(a: i32, b: i32): i32 {
 
 ## 14. 内置函数
 
-当前内置函数：
+内置函数（builtin）不需要 `import`，直接可用。当前共 **43 个**，按用途分九组。
+本节讲怎么用；完整签名、以及每个内置在三个引擎上的实现位置，见 `docs/BUILTIN_SPEC_INVENTORY.md`。
 
-```text
-print(value)
-len(value)
-input()
-```
+### 14.1 控制台
 
-`print` 接受一个参数，并输出一行。
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `print(value)` | `(any-value) -> void` | 输出一行 |
+| `eprint(s)` | `(string) -> void` | 输出到标准错误，**也带换行** |
+| `input()` | `() -> string` | 读一行（单次最多 4096 字节） |
 
-示例：
+`print` 接受一个参数，`i64`、`f64`、`bool`、`string` 都可以直接打印：
 
 ```miko
 fn main() {
@@ -748,15 +756,6 @@ fn main() {
     print(3.14);
     print(true);
     print("hello");
-}
-```
-
-`len` 支持字符串和数组，返回 `i64`：
-
-```miko
-fn main() {
-    print(len("miko"));
-    print(len([1, 2, 3]));
 }
 ```
 
@@ -769,6 +768,149 @@ fn main() {
     print("hello " + name);
 }
 ```
+
+### 14.2 字符串与字节
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `len(s)` | `(string\|array\|vec) -> i64` | 字符串返回**字节**数 |
+| `char_at(s, i)` | `(string, i64) -> char` | 第 `i` 个**字节**（0..255） |
+| `substring(s, start, len)` | `(string, i64, i64) -> string` | 从**字节**位置 `start` 起取 `len` 字节 |
+| `str_index_of(s, sub)` | `(string, string) -> i64` | 返回**字节**偏移，找不到返回 `-1` |
+| `str_contains(s, sub)` | `(string, string) -> bool` | 是否包含子串 |
+| `append_str(a, b)` | `(string, string) -> string` | 等价于 `a + b` |
+
+**这一组的单位都是字节，不是字符**：`len("中文")` 是 `6`（不是 2），`str_index_of("中文", "文")` 是 `3`。
+一个汉字在 UTF-8 里占 3 个字节，所以按字节数的长度和按眼睛看到的字数不是一回事。
+
+```miko
+fn main() {
+    print(len("miko"));
+    print(len([1, 2, 3]));
+    print(char_at("abc", 1));
+    print(substring("abcdef", 1, 3));
+    print(str_index_of("abc", "bc"));
+    print(str_index_of("abc", "z"));
+}
+```
+
+输出依次是 `4`、`3`、`b`、`bcd`、`1`、`-1`。
+
+### 14.3 类型转换
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `to_string_i64(v)` | `(i64) -> string` | |
+| `to_string_f64(v)` | `(f64) -> string` | |
+| `to_string_bool(v)` | `(bool) -> string` | |
+| `to_string_char(c)` | `(char) -> string` | 单个字节转成长度 1 的字符串 |
+| `str_to_i64(s)` | `(string) -> i64` | **输入非法会终止进程**，见下 |
+| `str_to_f64(s)` | `(string) -> f64` | 同上 |
+| `f64_to_i64(v)` | `(f64) -> i64` | 向零截断：`3.7` → `3`，`-3.7` → `-3` |
+
+**`str_to_i64` / `str_to_f64` 没有"失败返回值"**：语言还没有 `Result` 或异常，所以解析失败会直接报错并终止进程，
+调用之后的语句不会执行：
+
+```text
+$ 程序里写 print(str_to_i64("notanumber"));
+before
+error: invalid integer 'notanumber'
+```
+
+前面的 `before` 打出来了，后面的语句没有执行，进程退出码非零。要处理不可信输入，先用 `str_index_of`
+之类的手段自己校验字符，或者接受"输入坏了程序就停"。
+
+### 14.4 vec
+
+`vec` 是动态数组，类型写作 `vec<i64>`、`vec<string>`。
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `vec_new()` | `() -> vec<T>` | 空 vec |
+| `vec_push(v, x)` | `(vec<T>, T) -> void` | 追加 |
+| `vec_pop(v)` | `(vec<T>) -> T` | 弹出末尾 |
+| `vec_set(v, i, x)` | `(vec<T>, i64, T) -> void` | 按下标写 |
+| `vec_clear(v)` | `(vec<T>) -> void` | 清空 |
+| `vec_reserve(v, n)` | `(vec<T>, i64) -> void` | 预留容量 |
+
+**`vec_new()` 自己看不出元素类型，必须显式标注变量类型**，否则报 `cannot infer type for variable`：
+
+```miko
+fn main() {
+    let v: vec<i64> = vec_new();
+    vec_push(v, 1);
+    vec_push(v, 2);
+    print(len(v));
+    print(v[0]);
+    print(vec_pop(v));
+}
+```
+
+输出 `2`、`1`、`2`。下标读 `v[i]` 与数组同样的越界检查规则（§8.5）。
+
+`vec<T>` 在自举编译器上不可用，这是**已声明的能力边界**而不是缺陷，选引擎前先看 `docs/STDLIB_API.md`。
+
+### 14.5 数学与随机
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `sqrt_f64(v)` | `(f64) -> f64` | 平方根 |
+| `floor_f64(v)` | `(f64) -> f64` | 向下取整 |
+| `ceil_f64(v)` | `(f64) -> f64` | 向上取整 |
+| `round_f64(v)` | `(f64) -> f64` | 四舍五入（`3.5` → `4`） |
+| `seed_i64(n)` | `(i64) -> void` | 设定随机种子 |
+| `rand_i64()` | `() -> i64` | 取一个随机 `i64` |
+
+同一个种子给出同一串随机数，可用来复现：
+
+```miko
+fn main() {
+    seed_i64(12345);
+    print(rand_i64());
+    seed_i64(12345);
+    print(rand_i64());
+}
+```
+
+两行输出相同。
+
+### 14.6 文件与句柄
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `read_file(path)` | `(string) -> string` | 一次读整个文件 |
+| `write_file(path, data)` | `(string, string) -> void` | 一次写整个文件 |
+| `file_exists(path)` | `(string) -> bool` | 文件是否存在 |
+| `file_open(path, mode)` | `(string, string) -> i64` | 打开文件，返回句柄 |
+| `file_read(handle)` | `(i64) -> string` | 读一段 |
+| `file_write(handle, s)` | `(i64, string) -> bool` | 写一段 |
+| `file_close(handle)` | `(i64) -> bool` | 关闭 |
+| `file_is_open(handle)` | `(i64) -> bool` | 是否仍打开 |
+| `file_destroy(handle)` | `(i64) -> void` | 释放句柄 |
+
+`file_open` 返回的句柄是个 `i64`，后面五个函数都用它。读写整份文件用 `read_file` / `write_file` 最省事；
+需要流式读写时用句柄这组。
+
+### 14.7 进程与时间
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `arg_count()` | `() -> i64` | 命令行参数个数 |
+| `arg_at(i)` | `(i64) -> string` | 第 `i` 个参数 |
+| `run_command(cmd)` | `(string) -> i64` | 执行命令，返回退出码 |
+| `exit(code)` | `(i64) -> void` | 以 `code` 结束进程 |
+| `clock_ms()` | `() -> i64` | 墙上时钟，毫秒 |
+| `mono_ms()` | `() -> i64` | 单调时钟，毫秒；测耗时用这个 |
+
+测耗时用 `mono_ms()` 而不是 `clock_ms()`：前者单调递增，不会被系统时间调整影响。
+
+### 14.8 三条约定
+
+1. **字符串相关的函数以字节为单位**，不是以字符为单位。`len`、`char_at`、`substring`、`str_index_of` 都是字节。
+2. **拒绝会拒绝，但措辞不保证一致。** 同一段非法调用，解释器和原生编译可能给出不同的错误文本（例如
+   `substring` 传负长度：解释器说 `substring start/length must be non-negative`，原生说 `substring range out of bounds`），
+   两者都会以非零状态退出。**不要把错误文本当契约去匹配**，要判断就用退出码。
+3. **引擎差异看 `docs/STDLIB_API.md`**，那是唯一声明处。本节不重复那张矩阵。
 
 ## 15. 模块和标准库
 
@@ -970,21 +1112,40 @@ fn main() {
 
 ## 19. 当前已识别但未完整实现的语法
 
-词法分析器已经识别这些关键字：
+词法分析器识别 `extern`，但当前解析器、语义分析和代码生成还没有实现它：
 
 ```text
 extern
-enum
 ```
 
-但当前解析器、语义分析和代码生成还没有完整实现它们。因此现在不要在实际程序中使用这些语法。`import`、`pub`、`as` 和 `struct` 已经可用。
+连 `extern fn f();` 这样的声明都会报 `expected declaration`。因此现在不要在实际程序中使用 `extern`。
+
+`import`、`pub`、`as`、`struct` 和 `enum` 都已经可用。枚举的写法：
+
+```miko
+enum Color { Red, Green, Blue }
+
+fn name_of(c: Color): string {
+    if c == Color::Red { return "red"; }
+    if c == Color::Green { return "green"; }
+    return "blue";
+}
+
+fn main() {
+    print(name_of(Color::Red));
+    print(name_of(Color::Blue));
+}
+```
+
+成员用 `Color::Red` 引用，枚举可作参数类型与 `==` 比较，未知成员在编译期被拒。上面这段在解释器、
+C++ 原生编译和自举编译器上输出都是 `red` / `blue`。
+
+`else if` 也是可用的普通写法，`if` / `else if` / `else` 可以串联。
 
 当前也还没有实现：
 
-- 枚举
-- `else if` 专门语法
-- 函数重载
-- 泛型
+- 函数重载（同名的第二个 `fn` 报 `function 'f' is already declared`）
+- 泛型（`vec<T>` 是内置类型，不支持用户自定义的泛型参数）
 - 类
 - 闭包
 - 异常
@@ -1011,7 +1172,6 @@ enum
 - 需要系统中能找到 clang，或用 `--clang <path>` 指定
 - 字符串拼接当前支持 `string + string`，暂不支持字符串和数字自动拼接
 - `input()` 单次最多读取 4096 字节
-- LLVM 原生编译当前还没有数组越界检查
 - `--emit-ir / --emit-obj / --emit-asm` 已支持真实输出，三个选项一次只能选一个
 
 ## 21. 推荐编码风格
