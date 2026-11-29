@@ -45,6 +45,36 @@ $tests = @(
     # lookup grown into instead of reserved, and unlike a timing it does not move with the machine.
     # It ran red before the lookup was sized (2.56 hashes per insert) and green after (1.00).
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_set_sizing.c') }
+    # The size-class table, checked exhaustively over every request from 1 to the largest chunk
+    # rather than by sampling. A boundary error here hands out a chunk smaller than the request and
+    # corrupts memory later instead of failing here, which is exactly the kind of bug sampling does
+    # not find. The waste bound was calibrated against two measurements - the hybrid granule's worst
+    # case up to 8KB is 5.8%, the doubling scheme it replaced is 47.3% - so 10% separates them
+    # instead of expressing a preference. It was verified able to fail: run against the doubling
+    # scheme it reports nine failures at request 1025.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_class.c') }
+    # What a released block looks like, and what a reused chunk must not contain. Three separate
+    # claims so that none of them can carry the others: the poison was actually written (observed
+    # directly, not inferred from a new block looking clean), no previous owner's bytes reached a new
+    # block, and a chunk released this cycle is still pending rather than reusable. The last one is
+    # what keeps miko_str_resize's move safe, since the collector's address lookup is only rebuilt at
+    # the start of a collection.
+    #
+    # Before the free lists this was red under MIKO_GC_STRESS only: 200 of 200 fresh blocks carried
+    # the previous owner's bytes. With the free lists, reuse is the normal case rather than a
+    # curiosity, so both modes are listed - an assertion that holds in one mode describes that mode.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_poison.c') }
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_poison.c'); Env = @{ MIKO_GC_STRESS = '1' } }
+    # miko_str_resize, tested directly because nothing else reaches it.
+    #
+    # It is called only when fread returns short - never on an ordinary file read - so when it was
+    # rewritten from realloc() to "allocate, copy, splice, release" the entire suite stayed green
+    # without running a line of it. That is the same shape as the four other vacuous passes this
+    # round: a green reading about code that never executed.
+    #
+    # SelfContained: this test #includes runtime/miko_runtime.c so it can call the static function,
+    # so it must be compiled on its own or every symbol is defined twice.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_resize.c'); SelfContained = $true }
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
@@ -64,7 +94,11 @@ if (-not $cc) { throw 'runtime-resource: no C compiler found' }
 for ($i = 0; $i -lt $tests.Count; $i++) {
     $source = $tests[$i].Path
     $exe = Join-Path $outDir "runtime-resource-$i$exeSuffix"
-    $arguments = @('-std=c11', '-O2', '-I', (Join-Path $RepoRoot 'runtime'), $source, $runtime, '-o', $exe)
+    # Entries marked SelfContained include the runtime's own source, so linking runtime/miko_runtime.c
+    # beside them would define every symbol twice.
+    $arguments = @('-std=c11', '-O2', '-I', (Join-Path $RepoRoot 'runtime'), $source)
+    if (-not $tests[$i].ContainsKey('SelfContained')) { $arguments += $runtime }
+    $arguments += @('-o', $exe)
     if ($env:OS -ne 'Windows_NT') { $arguments = @('-pthread') + $arguments }
     & $cc @arguments
     if ($LASTEXITCODE -ne 0) { throw "runtime-resource: compile failed for test $i with exit code $LASTEXITCODE" }

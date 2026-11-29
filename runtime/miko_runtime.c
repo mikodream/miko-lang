@@ -277,6 +277,19 @@ typedef struct MikoGcBlock {
     struct MikoGcBlock* prev;
     size_t bytes;
     int marked;
+    /* Which slab size class this block came from, or -1 when it was too large for a slab and came
+     * straight from malloc. The free path needs it to know where to put the block back, and there is
+     * no way to recover it from the block otherwise: a slab page holds one class, but nothing in the
+     * block points at its page.
+     *
+     * This field costs nothing. `marked` ends at offset 28 and `scan` is a pointer, so it wants to
+     * start at a multiple of 8 - which leaves four bytes of padding at 28..31 that the compiler was
+     * already allocating. sizeof(MikoGcBlock) stays 40 and offsetof(scan) stays 32, which matters
+     * because the scan and mark paths are written in terms of a 40-byte header, and every cost
+     * reading taken before this field existed is still comparable. Any future field of 4 bytes or
+     * fewer belongs here for the same reason; a wider one would change the block and everything
+     * measured against it. Verified rather than assumed: see out/t12a/layout_check.c. */
+    int cls;
     MikoGcScanFn scan;
 } MikoGcBlock;
 
@@ -284,7 +297,236 @@ typedef struct MikoGcBlock {
  * already uses are unchanged: miko_str_header(text) is still text - header size,
  * and a string literal emitted into .data is still a valid miko string with no
  * metadata. Literals are never registered, so they are never freed. */
-static MikoGcBlock miko_gc_head = { &miko_gc_head, &miko_gc_head, 0, 0, NULL };
+static MikoGcBlock miko_gc_head = { &miko_gc_head, &miko_gc_head, 0, 0, -1, NULL };
+
+/* ---- slab allocator, free lists, and the poison on release -----------------
+ *
+ * Blocks used to be one malloc each and one free each. The matrices that follow are about what that
+ * cost, measured on this runtime rather than assumed:
+ *
+ *   walking the block list         15.12 ns per block
+ *   the walk plus the hash insert  31.11 ns per insert   (setbuild)
+ *   the walk plus the free         32.60 ns per block    (sweep)
+ *
+ * and a replica of the same walk over the same 40-byte blocks, laid out contiguously instead of one
+ * malloc each, charged 2.20 ns per block for the walk. So most of that 15 is not work, it is the
+ * memory: following `next` through 40-byte allocations that landed wherever the allocator had room
+ * leaves one cache miss per block, and no amount of looking at the algorithm changes that. The only
+ * fix is for the blocks to be next to each other.
+ *
+ * Hence: blocks come from slabs, slabs are carved into fixed-size chunks, and a released chunk goes
+ * on a free list instead of back to malloc. Nothing is ever returned to the operating system, which
+ * is where the win comes from and also the price: resident memory settles at a high-water mark and
+ * stays there. See the note about page release at the end of this section.
+ *
+ * Size classes are chosen so that a request never wastes much of the chunk it lands in, because the
+ * waste is paid per live block for as long as it lives:
+ *
+ *   16-byte granule   ->      16 ..   1024   64 classes, waste <= 15 bytes
+ *   64-byte granule   ->    1088 ..   8192  112 classes, waste <= 63 bytes
+ *   powers of two     ->   16384 ..  65536    3 classes
+ *
+ * and anything larger goes to malloc with cls = -1. The powers-of-two band wastes up to nearly half
+ * of the chunk (a 32769-byte request gets 65536), and that is deliberate rather than an oversight:
+ * blocks that large are rare, so the waste costs little overall, and a finer granule up there would
+ * multiply the number of classes for a case that does not happen. Do not "fix" it without measuring
+ * what real programs allocate.
+ *
+ * The split at 1KB is not arbitrary either. A doubling scheme for everything above 1024 wasted 47%
+ * on a string with capacity 1023 and 49% on capacity 4096 - exactly the sizes a real program reaches
+ * when it splits text or grows a buffer. The 64-byte granule up to 8KB cuts that to 0.7% and 0.2%.
+ * The exhaustive check in tests/runtime_gc_class.c holds this to 10% below 8KB, and it was verified
+ * able to fail by running it against the doubling scheme first.
+ *
+ * ---- the invariant that makes reuse safe ----
+ *
+ * A released chunk is NOT reusable in the same collection cycle. It is poisoned, then placed on a
+ * pending list, and only at the start of the next collection - after the address lookup has been
+ * cleared and rebuilt - does it move onto the free list.
+ *
+ * The reason is the address lookup, not the allocator. miko_gc_set holds the address of every live
+ * block as of the last collection. miko_str_resize() has to move a block when it grows (a slab chunk
+ * cannot be reallocated), and the old address stays in that lookup: there is no removal, the set is
+ * only rebuilt. If the old chunk were reused immediately, a stale entry would point into a live
+ * block, and marking would write a mark bit at an offset computed for a different block. One cycle
+ * of delay removes the whole class of problem for the cost of splicing two lists once per
+ * collection, and it is cheap enough that there is no reason to be clever about it.
+ *
+ * Poisoning still happens at release, so a use-after-free reads 0xDB immediately rather than at some
+ * later point. "When it becomes reusable" and "when it stops looking like a valid block" are two
+ * different questions, and this is where they were separated.
+ */
+#define MIKO_SLAB_G1 16
+#define MIKO_SLAB_G1_MAX 1024
+#define MIKO_SLAB_C1 (MIKO_SLAB_G1_MAX / MIKO_SLAB_G1)                        /* 64 */
+#define MIKO_SLAB_G2 64
+#define MIKO_SLAB_G2_MAX 8192
+#define MIKO_SLAB_C2 ((MIKO_SLAB_G2_MAX - MIKO_SLAB_G1_MAX) / MIKO_SLAB_G2)   /* 112 */
+#define MIKO_SLAB_C3 3                                                       /* 16K, 32K, 64K */
+#define MIKO_SLAB_CLASSES (MIKO_SLAB_C1 + MIKO_SLAB_C2 + MIKO_SLAB_C3)        /* 179 */
+#define MIKO_SLAB_MAX_CHUNK 65536
+#define MIKO_SLAB_PAGE 65536
+/* next and prev are the two words the free list is threaded through, so they survive the poison. */
+#define MIKO_SLAB_LINK_BYTES 16
+
+typedef struct MikoSlabPage {
+    struct MikoSlabPage* next;
+    size_t chunk;
+    size_t capacity;
+    size_t used;
+} MikoSlabPage;
+
+static MikoGcBlock* miko_slab_free[MIKO_SLAB_CLASSES];
+static MikoGcBlock* miko_slab_pending[MIKO_SLAB_CLASSES];
+static char* miko_slab_bump[MIKO_SLAB_CLASSES];
+static char* miko_slab_bump_end[MIKO_SLAB_CLASSES];
+static MikoSlabPage* miko_slab_pages = NULL;
+static unsigned long long miko_slab_page_bytes = 0;
+static unsigned long long miko_slab_fresh = 0;
+static unsigned long long miko_slab_reuse = 0;
+static unsigned long long miko_slab_poisoned = 0;
+static unsigned long long miko_slab_pending_count = 0;
+static long long miko_slab_disabled = -1;
+static long long miko_gc_poison_enabled = -1;
+
+int miko_gc_slab_class_count(void) {
+    return MIKO_SLAB_CLASSES;
+}
+
+unsigned long long miko_gc_slab_poisoned_count(void) {
+    return miko_slab_poisoned;
+}
+
+unsigned long long miko_gc_slab_pending_count(void) {
+    return miko_slab_pending_count;
+}
+
+size_t miko_gc_slab_chunk_of(int cls) {
+    if (cls < 0) { return 0; }
+    if (cls < MIKO_SLAB_C1) { return (size_t)(cls + 1) * MIKO_SLAB_G1; }
+    if (cls < MIKO_SLAB_C1 + MIKO_SLAB_C2) {
+        return (size_t)MIKO_SLAB_G1_MAX + (size_t)(cls - MIKO_SLAB_C1 + 1) * MIKO_SLAB_G2;
+    }
+    return (size_t)MIKO_SLAB_G2_MAX << (cls - MIKO_SLAB_C1 - MIKO_SLAB_C2 + 1);
+}
+
+/* -1 means "too large for a slab, use malloc". */
+int miko_gc_slab_class_of(size_t bytes) {
+    if (bytes == 0) { return 0; }
+    if (bytes <= MIKO_SLAB_G1_MAX) {
+        return (int)((bytes + MIKO_SLAB_G1 - 1) / MIKO_SLAB_G1) - 1;
+    }
+    if (bytes <= MIKO_SLAB_G2_MAX) {
+        return MIKO_SLAB_C1 + (int)((bytes - MIKO_SLAB_G1_MAX + MIKO_SLAB_G2 - 1) / MIKO_SLAB_G2) - 1;
+    }
+    size_t chunk = (size_t)MIKO_SLAB_G2_MAX;
+    int cls = MIKO_SLAB_C1 + MIKO_SLAB_C2 - 1;
+    while (chunk < bytes && cls + 1 < MIKO_SLAB_CLASSES) { chunk = chunk * 2; cls = cls + 1; }
+    if (chunk < bytes) { return -1; }
+    return cls;
+}
+
+static int miko_slab_on(void) {
+    if (miko_slab_disabled < 0) {
+        miko_slab_disabled = (getenv("MIKO_SLAB_DISABLE") != NULL) ? 1 : 0;
+    }
+    return miko_slab_disabled == 0;
+}
+
+static int miko_slab_poison_on(void) {
+    if (miko_gc_poison_enabled < 0) {
+        miko_gc_poison_enabled = (getenv("MIKO_GC_POISON_DISABLE") != NULL) ? 0 : 1;
+    }
+    return miko_gc_poison_enabled == 1;
+}
+
+static MikoGcBlock* miko_slab_alloc(size_t total) {
+    if (!miko_slab_on()) {
+        MikoGcBlock* block = (MikoGcBlock*)malloc(total);
+        if (block != NULL) { block->cls = -1; }
+        return block;
+    }
+    int cls = miko_gc_slab_class_of(total);
+    if (cls < 0) {
+        MikoGcBlock* block = (MikoGcBlock*)malloc(total);
+        if (block != NULL) { block->cls = -1; }
+        return block;
+    }
+    const size_t chunk = miko_gc_slab_chunk_of(cls);
+
+    MikoGcBlock* block = miko_slab_free[cls];
+    if (block != NULL) {
+        miko_slab_free[cls] = block->next;
+        miko_slab_reuse = miko_slab_reuse + 1;
+        block->cls = cls;
+        return block;
+    }
+
+    if (miko_slab_bump[cls] == NULL ||
+        (size_t)(miko_slab_bump_end[cls] - miko_slab_bump[cls]) < chunk) {
+        size_t want = MIKO_SLAB_PAGE;
+        if (want < chunk * 8) { want = chunk * 8; }
+        MikoSlabPage* page = (MikoSlabPage*)malloc(sizeof(MikoSlabPage) + want);
+        if (page == NULL) { return NULL; }
+        page->next = miko_slab_pages;
+        page->chunk = chunk;
+        page->capacity = want;
+        page->used = 0;
+        miko_slab_pages = page;
+        miko_slab_page_bytes = miko_slab_page_bytes + (unsigned long long)want;
+        miko_slab_bump[cls] = (char*)page + sizeof(MikoSlabPage);
+        miko_slab_bump_end[cls] = miko_slab_bump[cls] + want;
+    }
+
+    block = (MikoGcBlock*)miko_slab_bump[cls];
+    miko_slab_bump[cls] = miko_slab_bump[cls] + chunk;
+    miko_slab_fresh = miko_slab_fresh + 1;
+    block->cls = cls;
+    return block;
+}
+
+/* Release: poison now, but do not let the chunk be handed out again until the next collection.
+ * See the invariant in the header comment above. */
+static void miko_slab_release(MikoGcBlock* block) {
+    if (!miko_slab_on()) {
+        free(block);
+        return;
+    }
+    int cls = block->cls;
+    if (cls < 0) {
+        free(block);
+        return;
+    }
+    const size_t chunk = miko_gc_slab_chunk_of(cls);
+    if (miko_slab_poison_on() && chunk > MIKO_SLAB_LINK_BYTES) {
+        memset((char*)block + MIKO_SLAB_LINK_BYTES, MIKO_GC_POISON_BYTE,
+               chunk - MIKO_SLAB_LINK_BYTES);
+        miko_slab_poisoned = miko_slab_poisoned + 1;
+    }
+    block->prev = NULL;
+    block->next = miko_slab_pending[cls];
+    miko_slab_pending[cls] = block;
+    miko_slab_pending_count = miko_slab_pending_count + 1;
+}
+
+/* Move everything released during the last cycle onto the free lists. Called at the start of a
+ * collection, right after the address lookup is cleared, so no stale entry can outlive the moment a
+ * chunk becomes reusable. */
+static void miko_slab_drain(void) {
+    for (int cls = 0; cls < MIKO_SLAB_CLASSES; cls++) {
+        MikoGcBlock* pending = miko_slab_pending[cls];
+        if (pending == NULL) { continue; }
+        /* Splice the pending chain in front of whatever is already free. Walk to the end of the
+         * pending chain so the tail points at the old free list - one walk per class per
+         * collection, over only the blocks released in that cycle. */
+        MikoGcBlock* tail = pending;
+        while (tail->next != NULL) { tail = tail->next; }
+        tail->next = miko_slab_free[cls];
+        miko_slab_free[cls] = pending;
+        miko_slab_pending[cls] = NULL;
+    }
+    miko_slab_pending_count = 0;
+}
 
 static char* miko_gc_stack_low = NULL;    /* exclusive: lowest address to scan */
 static char* miko_gc_stack_high = NULL;   /* inclusive: highest address to scan */
@@ -1095,8 +1337,18 @@ void miko_gc_scan_vec(void* object, MikoGcMarkFn mark) {
 
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
     miko_gc_step();
-    MikoGcBlock* block = (MikoGcBlock*)calloc(1, sizeof(MikoGcBlock) + bytes);
+    /* Was calloc. The payload is still zeroed because the vec header is three words that the code
+     * generator does not initialise, so callers rely on getting zeros; the block header is written
+     * explicitly below and does not need clearing. Nothing else changes about the contract - this
+     * is still a zeroed allocation - but the bytes now come from a slab instead of the allocator,
+     * which is what makes consecutive container headers adjacent in memory.
+     *
+     * Note that this zeroing is charged to the allocating thread, not to a collection, so it lands
+     * in wall time and never in pause_total_us. Anything measured against the pause/wall ratio is
+     * blind to it, which is why that ratio is never read on its own. */
+    MikoGcBlock* block = miko_slab_alloc(sizeof(MikoGcBlock) + bytes);
     if (block == NULL) return NULL;
+    memset((char*)block + sizeof(MikoGcBlock), 0, bytes);
     block->scan = scan;
     block->bytes = sizeof(MikoGcBlock) + bytes;
     block->next = miko_gc_head.next;
@@ -1163,6 +1415,10 @@ static void miko_gc_collect(void) {
      * covering every frame that is live right now. */
     miko_gc_learn_stack_bounds();
     miko_gc_set_clear();
+    /* The lookup has just been emptied, so this is the only safe moment to make the chunks released
+     * during the last cycle reusable: any address the lookup held for them is gone. Doing this later
+     * would mean a stale entry could outlive the reuse and point into an unrelated live block. */
+    miko_slab_drain();
     /* Size both lookups for what they are about to hold, before a single insert. The block counts
      * are maintained as blocks come and go, so this is a read rather than a pass over the list.
      *
@@ -1317,7 +1573,9 @@ static void miko_gc_collect(void) {
             if (block->scan != NULL) {
                 miko_gc_scanned_block_count = miko_gc_scanned_block_count - 1;
             }
-            free(block);
+            /* Poison and park the chunk; it becomes reusable at the start of the next collection.
+             * Not free(): the memory belongs to a slab page that is never given back. */
+            miko_slab_release(block);
             freed = freed + 1;
         }
         block = following;
@@ -1416,7 +1674,11 @@ static char* miko_str_alloc_cap(size_t length, size_t capacity) {
         capacity = length;
     }
     miko_gc_step();
-    char* block = (char*)malloc(sizeof(MikoGcBlock) + MIKO_HEADER_SIZE + capacity + 1);
+    /* malloc before; now a slab chunk. Still not zeroed, and it never was - the whole payload is
+     * about to be written by the caller or by the copy that follows. That difference between this
+     * path and miko_gc_alloc_object (which zeroes) is long-standing and worth knowing: a string's
+     * bytes past its length are whatever was there before, while a container header is all zeros. */
+    char* block = (char*)miko_slab_alloc(sizeof(MikoGcBlock) + MIKO_HEADER_SIZE + capacity + 1);
     if (!block) {
         fprintf(stderr, "out of memory allocating string of %zu bytes\n", length);
         exit(1);
@@ -1468,22 +1730,49 @@ static char* miko_str_resize(char* text, size_t length) {
         text[length] = 0;
         return text;
     }
-    char* block = text - MIKO_HEADER_SIZE;
-    char* raw = block - sizeof(MikoGcBlock);
+    /* This used to be realloc. It cannot be: the block comes from a slab now, and realloc on a
+     * pointer the allocator did not return is undefined behaviour even when it appears to work. So
+     * the move is explicit - allocate, copy, splice the new block into the place the old one
+     * occupied in the collector's list, then release the old one.
+     *
+     * Two details that are easy to get wrong and are the reason this is spelled out:
+     *
+     *  - The list has to be spliced, not appended. Neighbours point at the old block; if the new one
+     *    simply went to the head, the old block would stay linked and be walked, marked and freed
+     *    after its chunk had been reused. The old code relied on realloc keeping the same address
+     *    often enough, and its own comment admits the moved case left a stale pointer behind.
+     *
+     *  - The old chunk must not be reusable yet. Its address is still in the collector's lookup,
+     *    which is rebuilt only at the start of a collection, so a stale entry would point into
+     *    whatever block took the chunk next. miko_slab_release parks it on the pending list until
+     *    the next collection clears the lookup; see the invariant above the slab section. */
+    MikoGcBlock* old_block = (MikoGcBlock*)(text - MIKO_HEADER_SIZE - sizeof(MikoGcBlock));
+    const size_t total = sizeof(MikoGcBlock) + MIKO_HEADER_SIZE + length + 1;
     miko_gc_step();
-    char* grown = (char*)realloc(raw, sizeof(MikoGcBlock) + MIKO_HEADER_SIZE + length + 1);
-    if (!grown) {
+    MikoGcBlock* fresh = miko_slab_alloc(total);
+    if (!fresh) {
         fprintf(stderr, "out of memory growing string to %zu bytes\n", length);
         exit(1);
     }
-    /* realloc may have moved the block, so the address set has to follow it. The
-     * old address is only reachable as a stale pointer now; dropping it is what
-     * keeps the set from marking a block that no longer exists. */
-    MikoGcBlock* gc = (MikoGcBlock*)grown;
-    size_t previous = gc->bytes;
-    gc->bytes = sizeof(MikoGcBlock) + MIKO_HEADER_SIZE + length + 1;
-    miko_gc_live_bytes = miko_gc_live_bytes - previous + gc->bytes;
-    char* newtext = grown + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE;
+    /* Header and the byte that has to be written are the only parts that must survive; capacity is
+     * rewritten below. length + 1 covers the text and its terminator. */
+    memcpy((char*)fresh + sizeof(MikoGcBlock), (char*)old_block + sizeof(MikoGcBlock),
+           MIKO_HEADER_SIZE + length + 1);
+    fresh->bytes = total;
+    fresh->marked = old_block->marked;
+    fresh->scan = NULL;
+    fresh->prev = old_block->prev;
+    fresh->next = old_block->next;
+    old_block->prev->next = fresh;
+    old_block->next->prev = fresh;
+
+    miko_gc_live_bytes = miko_gc_live_bytes - old_block->bytes + total;
+    miko_gc_alloc_bytes = miko_gc_alloc_bytes + (unsigned long long)total;
+    miko_gc_free_bytes = miko_gc_free_bytes + (unsigned long long)old_block->bytes;
+    /* One block went in and one came out, so the block counts do not move. */
+    miko_slab_release(old_block);
+
+    char* newtext = (char*)fresh + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE;
     MikoStringHeader* grownHeader = (MikoStringHeader*)(newtext - MIKO_HEADER_SIZE);
     grownHeader->length = length;
     grownHeader->capacity = length;

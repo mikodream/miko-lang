@@ -175,7 +175,54 @@ void miko_gc_mark(void* object);
  * another repository. */
 #define MIKO_GC_HAS_OBJECT_GRAPH 1
 
+/* The byte a block is filled with when it is released, and the reason it exists.
+ *
+ * A freed block is not returned to the operating system: its chunk goes back on a free list and
+ * will be handed to the next allocation. Without writing something over it, a use-after-free reads
+ * whatever the previous owner left there - a length field that looks sane, a pointer to a string
+ * that still contains text - and the program carries on with wrong data instead of failing. That is
+ * the expensive kind of memory bug: it does not crash where the mistake was made, it corrupts an
+ * answer several steps later.
+ *
+ * So the payload and the string header are filled with 0xDB on release. If you are looking at a
+ * string whose length is 0xDBDBDBDBDBDBDBDB, or at memory full of db db db, you are reading a block
+ * that has already been freed. It is not a character-encoding problem and it is not uninitialised
+ * memory - the runtime put those bytes there on purpose. The collector's two link words are left
+ * intact because the free list is threaded through them.
+ *
+ * Set MIKO_GC_POISON_DISABLE=1 to turn it off. That exists to measure what the poisoning costs, not
+ * because turning it off is ever a good idea. */
+#define MIKO_GC_POISON_BYTE 0xDB
+
 char* miko_str_alloc(size_t length);
+
+/* The block size classes, exposed so the table can be printed and, more importantly, so the
+ * exhaustive check in tests/runtime_gc_class.c can assert against the functions that actually
+ * allocate rather than against a copy of them. A boundary error here hands out a chunk smaller than
+ * the request, which corrupts memory instead of crashing, and no amount of sampling finds it.
+ *
+ * class_of returns -1 for a request too large for a slab, which the allocator satisfies with malloc.
+ * chunk_of(-1) returns 0. */
+int miko_gc_slab_class_count(void);
+int miko_gc_slab_class_of(size_t bytes);
+size_t miko_gc_slab_chunk_of(int cls);
+
+/* Observables for the two properties the slab has to keep, so a test can see them instead of
+ * inferring them:
+ *
+ *   poisoned_count  how many blocks have had their bytes overwritten on release. A test that only
+ *                   checks "the new block looks clean" passes when nothing is reused at all, so it
+ *                   has to observe the poison separately. This is the same rule as a fault
+ *                   injection: prove the thing happened, not just that the observable outcome looks
+ *                   right.
+ *
+ *   pending_count   how many released chunks are waiting for the next collection before they may be
+ *                   handed out again. It is non-zero right after a collection that released blocks,
+ *                   and that is the point: draining at the end of a collection instead of at the
+ *                   start of the next one would break miko_str_resize's move, and this counter makes
+ *                   the difference visible to a test rather than a comment nobody reads. */
+unsigned long long miko_gc_slab_poisoned_count(void);
+unsigned long long miko_gc_slab_pending_count(void);
 
 /* Fatal runtime diagnostics. Both write to stderr, leave stdout untouched, and
  * terminate the process with exit status 1.
