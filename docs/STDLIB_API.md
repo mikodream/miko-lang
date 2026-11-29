@@ -30,6 +30,11 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `to_string_char`，入参在 `0..255` | ✓ | ✓ | ✓ | 字节语义既定：`char` 是一个字节 |
 | `to_string_char`，入参越界 | 报错 | 报错 | 报错 | **已对齐（T4b，随 T6 落地）** |
 | `gc_stat(name)` | ✗（无 GC，可读错误） | ✓ | ✓ | 能力边界，非缺陷：解释器没有回收器，见下 |
+| `vec<i64>` 等**无指针元素** | ✓ | ✓ | ✗ | 标量元素，零 GC 开销 |
+| `vec<string>` | ✓ | ✓ | ✗ | T16 修好：头部是 GC 对象，元素由 `miko_gc_scan_vec` 标记 |
+| `vec<struct>`（含 `string` 字段） | ✓ | **✗** | ✗ | **T16 新增的 cpp 拒绝**；T16b 第一优先项，理由见下 |
+| `vec<[string; N]>` | ✓ | **✗** | ✗ | 同上；另含 `Type::arrayOf` 的 kind 陷阱，见 `T16_PLAN.md` §2.2 |
+| `vec<vec<T>>`（嵌套） | ✓ | **✗** | ✗ | 内层头部布局问题，随 T16b |
 
 `to_string_char` 越界那一行**曾经**是一条待修的不一致：解释器抛 `to_string_char code out of range`，两个编译后端按 `(char)value` 静默截断。T4b 已把它对齐 —— 三引擎现在都由 `miko_to_string_char` 报同一条错误（`runtime/miko_runtime.c:1796` 与 `src/runtime/Interpreter.cpp` 的同一守卫），并由 `tests/diff/36_to_string_char_range`、`37_to_string_char_negative` 守护。理由是字节域 `0..255` 之外没有"近似正确"的答案，静默截断会让越界错误变成一个看起来合法的字符。
 
@@ -55,6 +60,31 @@ error: vec<T> is not available in the self-hosted backend (P0-STD-003, a documen
 
 这行诊断本身是可执行的声明：它说出限制、给出编号、指向本文档。
 
+### vec 的元素类型：一条**引擎分歧**，用户会踩
+
+上面矩阵里 `vec<struct>` / `vec<[string;N]>` / `vec<vec<T>>` 那三行，**interp 是 ✓ 而 cpp-llvm 是 ✗**，
+这是本文档里唯一一处**同一段合法代码在两个引擎上一个能跑、一个编译不过**的地方。必须把后果说清楚，
+因为它的形状和其余各行不同：
+
+* 其余各行的 ✗ 都是"某个引擎整体没有这项能力"（`self-llvm` 没有 vec runtime、解释器没有收集器），
+  用户可以据此选引擎。
+* 这三行是"**cpp-llvm 暂时做不安全**"。同一段代码在 `miko prog.miko --run` 下结果正确，
+  加 `--compile` 就报错。**这不是语言不支持，是这个后端还做不到**，所以它是待修项而不是设计决定。
+* 修它的任务已经立了（**T16b，第一优先项**），理由正是这条分歧，不是内存泄漏。
+
+**为什么会拒绝而不是"先接受着"**：接受会静默返回错误数据，有实测读数。64 个含 `string` 的
+struct 推进 vec，churn 200k 个字符串后读回，`total` 是 `376`（应为 `175`）、
+`items[1].name` 是 `136589`（应为 `"7"`）。只发生 1 次收集就够。详情见 `docs/T16_PLAN.md` §9。
+
+**为什么 interp 是 ✓**：解释器的字符串是 `std::string` + RAII，没有回收器，也就没有"元素被提前释放"
+这件事。所以这三个 ✓ 不是"解释器更厉害"，是"它没有这个失败模式"。
+
+**当前防线状态（诚实标注）**：`46_vec_struct_interp_runs_it` 以 `[backends=interp]` 断言 interp 仍然正确，
+这是可执行证据。而"cpp 必须拒绝"这一侧的 `.reject` 用例在等一个工具链修复
+（`tools/bootstrap.ps1` 曾按文件存在性而非用例语义分类，使"`.reject` + `.expected`"这种必要组合
+被静默当成正例）。修复前这两条用例暂存在 `out/t16/pending_cases/`，**没有进入门禁**。
+恢复时需要确认每条能各自独立变红 —— 不能独立变红的用例是注释，不是测试。
+
 ---
 
 ## 用例元数据
@@ -73,6 +103,29 @@ error: vec<T> is not available in the self-hosted backend (P0-STD-003, a documen
 `symbols=` / `absent=` 是模块拼接的断言面。没有它们，"按函数粒度拼接"只是关于没人检查的代码的一句话——三条 import 用例能证明编译单元能过，但证明不了选对了函数。
 
 `ir=unvalidated` 目前只有一条用例使用（`prune_failopen`），因为 fail-open 的定义就是"模块调用了编译器放不下的名字"，那种 IR 必然带未定义符号。这是构造上的必然，不是豁免。
+
+### 一个必须知道的机械约束：`backends=` 表达不了"我只断言 interp"
+
+`stdlib-diff` 的聚合规则是：**未被声明的引擎如果 PASS，判 `UNEXPECTED-PASS`**。而 `tests/stdlib` 的原生列只验证"编译出 IR 且退出 0"，不链接、不运行、不比 stdout——判据由它自己打印：
+
+```
+cpp-llvm  = compiled to IR with exit 0; the module was not linked or run
+self-llvm = compiled to IR with exit 0; the module was not linked or run
+output equality across all three engines is difftest's job, not this harness's.
+```
+
+两条合起来产生一个结果：**只要某用例在某个原生引擎上能编译成功，它就被迫把该引擎写进 `backends=`**，否则门禁判红。所以
+
+> `tests/stdlib` 里写着 `backends=interp,cpp-llvm` 的用例，`cpp-llvm` 那一项**不是作者的判断，是门禁逼出来的**。它主张的只是"能编译"。
+
+**由此得到一条分流规则**（T16 期间实测得出，起因是 `stringmap_across_gc` 在该目录显示 `CppLLVM PASS` 而它要抓的损坏在那里不可见）：
+
+> **凡主张"某原生引擎输出正确"的用例，必须住在 `tests/diff`。**
+> `tests/stdlib` 的 `backends=` 意思是"该引擎能编译这个模块"，**不是**"该引擎输出正确"；该目录只有 interp 列比较 stdout。
+
+该目录留下的用例因此都必须是**编译期或模块结构**的主张：`symbols=`/`absent=` 的模块裁剪（4 条 `prune_*`）、import 机制（`import_string`、`import_unused`）、类型错误（`len_i64`，`kind=fail` 在两个引擎上失败机制不同但都只主张"过不去"）、以及 `vec` 的"类型可用"。
+
+值正确性的用例已经按这条规则搬到 `tests/diff`：`47_stringmap_across_gc`、`48_std_string_case`、`49_std_string_upper`（后两条原先在 `tests/stdlib`，注释里写着"asserts on the values"，而那个目录从来没验过它们的值）。
 
 ---
 
