@@ -62,7 +62,9 @@ int main(void) {
         "collections", "pause_total_us", "pause_max_us",
         "degrades", "degrades_no_roots",
         "setbuild_us", "mark_us", "sweep_us",
-        "setbuild_max_us", "mark_max_us", "sweep_max_us"
+        "setbuild_max_us", "mark_max_us", "sweep_max_us",
+        "set_inserts", "set_rehash_puts",
+        "object_inserts", "object_rehash_puts"
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         long long value = -1;

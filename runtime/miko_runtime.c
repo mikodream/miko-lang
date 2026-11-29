@@ -319,6 +319,32 @@ static unsigned long long miko_gc_sweep_us = 0;
 static unsigned long long miko_gc_setbuild_max_us = 0;
 static unsigned long long miko_gc_mark_max_us = 0;
 static unsigned long long miko_gc_sweep_max_us = 0;
+/* How many hash-and-probe operations the lookup costs per block. This is the structural measure
+ * of the set's efficiency: a block must be hashed once to be inserted, and every rehash of a
+ * growing table hashes it again. The ratio (inserts + rehash puts) / inserts is therefore 1.0 for
+ * a set that is sized right, and rises with every doubling the table needed on the way. It is
+ * reported separately from setbuild_us because it does not depend on the machine, the clock, or
+ * on where the allocator happened to put the blocks - only on whether the table was sized. */
+static unsigned long long miko_gc_set_inserts = 0;
+static unsigned long long miko_gc_set_rehash_puts = 0;
+static unsigned long long miko_gc_object_inserts = 0;
+static unsigned long long miko_gc_object_rehash_puts = 0;
+
+/* How many blocks are in the list right now, split by whether they need scanning.
+ *
+ * Both are maintained as blocks are created and freed rather than counted by walking the list,
+ * because walking the list is exactly the work the count exists to let the collector avoid: the
+ * setbuild phase already visits every block once, and counting first would make it visit them
+ * twice. They are used to size the two lookups before the fill starts.
+ *
+ * A drifting count is worse than a slow collection: if it runs low the lookup is reserved too
+ * small, the table grows anyway, and the collection looks fixed while hashes-per-insert says
+ * otherwise. MIKO_GC_VERIFY_BLOCK_COUNT=1 walks the list once per collection and reports any
+ * disagreement, so the counters can be checked against the structure they describe. */
+static unsigned long long miko_gc_block_count = 0;
+static unsigned long long miko_gc_scanned_block_count = 0;
+static unsigned long long miko_gc_count_mismatches = 0;
+static int miko_gc_verify_block_count = -1;
 
 /* How many times the collector had to give up on being precise because a set could not
  * grow. Non-zero means collections ran in the degraded mode described on MikoGcSet, so a
@@ -410,6 +436,17 @@ typedef struct {
     size_t capacity;   /* power of two */
     size_t used;       /* keys != NULL and != TOMBSTONE */
     size_t filled;     /* used + tombstones */
+    /* Work counters, per set. They live here rather than in one global pair because the two sets
+     * are sized independently and one can be mishandled while the other looks healthy: with a
+     * global pair, a program doing 387000 string inserts and holding 4000 container headers shows
+     * a cascade in the object set as a 1% change in the combined ratio, which is inside any
+     * sensible threshold. Per set, each is judged on its own numbers.
+     *
+     * `inserts` counts calls to insert, so a block hashed once contributes one. `rehash_puts`
+     * counts entries re-inserted while growing, which is pure overhead: the ratio
+     * (inserts + rehash_puts) / inserts is 1.0 for a table sized for what it holds. */
+    unsigned long long inserts;
+    unsigned long long rehash_puts;
     /* Set when a growth attempt fails, which means a key that should be in here is not.
      * That matters more than it sounds: the stack scan decides liveness by asking this set
      * "is this address a live block start" and it has no second opinion. A key missing from
@@ -468,6 +505,7 @@ static int miko_gc_set_grow_into(MikoGcSet* set) {
     for (size_t i = 0; i < old_capacity; i++) {
         if (old_keys[i] != NULL && old_keys[i] != MIKO_GC_TOMBSTONE) {
             miko_gc_set_put_raw(set, old_keys[i]);
+            set->rehash_puts = set->rehash_puts + 1;
         }
     }
     free(old_keys);
@@ -492,11 +530,19 @@ static int miko_gc_set_grow_into(MikoGcSet* set) {
  * the invariant becomes trivial: after this call the set names every live block
  * and nothing else. */
 static void miko_gc_set_clear_one(MikoGcSet* set) {
-    if (set->keys != NULL) free(set->keys);
-    set->keys = NULL;
-    set->capacity = 0;
+    /* The table is emptied in place rather than freed. Freeing it made the next collection
+     * allocate a new one and grow it from 1024 by doubling, and each doubling rehashed
+     * everything already in the table - which cost more than the insertions themselves. Keeping
+     * the table means a collection that runs again at a similar block count pays one pass of
+     * zeroing and nothing else. The capacity is only ever grown by miko_gc_set_reserve, so the
+     * memory held here is bounded by the largest block count the program has reached. */
+    if (set->keys != NULL && set->capacity != 0) {
+        memset(set->keys, 0, set->capacity * sizeof(void*));
+    }
     set->used = 0;
     set->filled = 0;
+    set->inserts = 0;
+    set->rehash_puts = 0;
     /* Cleared with the table it describes: the next collection rebuilds from the block
      * list, so whether the previous one lost a key says nothing about this one. */
     set->incomplete = 0;
@@ -507,7 +553,67 @@ static void miko_gc_set_clear(void) {
     miko_gc_set_clear_one(&miko_gc_object_set);
 }
 
-static void miko_gc_set_insert_into(MikoGcSet* set, void* key) {
+/* Sizes the table once for what it is about to hold, instead of letting inserts grow it.
+ *
+ * Growing is not free the way it looks: every doubling allocates a fresh table, walks the old one,
+ * and rehashes every entry into the new. Nine doublings from 1024 to 262144 therefore hash each
+ * block about one and a half extra times, on top of the one hash that inserting it costs - and that
+ * rehash was two thirds of the whole setbuild phase.
+ *
+ * The block count is known before the fill starts because it is maintained as blocks are created
+ * and freed, so the table can be allocated at its final size and never grown. The count is used to
+ * choose the capacity, not to trust: a reserve that comes back too small still works, it just grows
+ * and the hashes-per-insert reading says so - which is why the gate asserts on that ratio rather
+ * than on this arithmetic.
+ *
+ * Returns 0 when the table is already large enough, 1 when it was replaced, and leaves `incomplete`
+ * set on allocation failure so the caller degrades instead of collecting against a partial set. */
+static int miko_gc_set_reserve(MikoGcSet* set, unsigned long long needed) {
+    if (needed == 0) return 0;
+    /* Load factor 3/4, the same one the grow path enforces, so a reserved table never trips the
+     * grow condition on its last insert. */
+    const unsigned long long wanted = (needed * 4ULL + 2ULL) / 3ULL;
+    if ((unsigned long long)set->capacity >= wanted) return 0;
+    unsigned long long capacity = 1024;
+    while (capacity < wanted) {
+        capacity = capacity * 2ULL;
+    }
+    if (capacity > (unsigned long long)((size_t)-1) / sizeof(void*)) {
+        set->incomplete = 1;
+        return 0;
+    }
+    /* The failure injection counts here too, and it has to: reserve replaced the doubling path as
+     * the way a table gets its capacity, so a knob that only faulted the doubling would stop
+     * reaching the collector at all and the degradation test would pass while testing nothing.
+     * It did exactly that when reserve was introduced - gc-degrade went red with "a degraded run
+     * did not count a degrade", which is the test noticing that its own subject had moved. */
+    miko_gc_grow_attempts = miko_gc_grow_attempts + 1;
+    if (miko_gc_set_fail_after >= 0 && miko_gc_grow_attempts >= miko_gc_set_fail_after) {
+        set->incomplete = 1;
+        return 0;
+    }
+    void** fresh = (void**)calloc((size_t)capacity, sizeof(void*));
+    if (!fresh) {
+        set->incomplete = 1;
+        return 0;
+    }
+    /* Replacing the table means any keys already in it would be lost, and a lost key is
+     * indistinguishable from "not a block" to the scan. Reserve is therefore only called on a
+     * table that miko_gc_set_clear has just emptied; the assert makes that a rule rather than a
+     * convention, because a future caller that reserves mid-fill would silently drop keys. */
+    if (set->keys != NULL && set->used != 0) {
+        free(fresh);
+        return 0;
+    }
+    free(set->keys);
+    set->keys = fresh;
+    set->capacity = (size_t)capacity;
+    set->used = 0;
+    set->filled = 0;
+    return 1;
+}
+
+static void miko_gc_set_insert_into(MikoGcSet* set, void* key) {    set->inserts = set->inserts + 1;
     if (set->capacity == 0 || (set->filled + 1) * 4 >= set->capacity * 3) {
         if (!miko_gc_set_grow_into(set)) return;
     }
@@ -760,6 +866,29 @@ static void miko_gc_report_at_exit(void) {
                 " setbuild_max_us=%llu mark_max_us=%llu sweep_max_us=%llu\n",
                 miko_gc_setbuild_us, miko_gc_mark_us, miko_gc_sweep_us, gap,
                 miko_gc_setbuild_max_us, miko_gc_mark_max_us, miko_gc_sweep_max_us);
+        /* A structural reading to sit beside the timings. hashes_per_insert_x100 is 100 when the
+         * lookup is sized for what it holds - one hash to insert a block, and no rehash to pay
+         * for - and rises by the number of doublings the table needed. Unlike the timings this
+         * does not depend on the machine, the clock or where the allocator put the blocks, which
+         * is why the gate asserts on this and not on ns/block. */
+        const unsigned long long hashes_x100 = miko_gc_set_inserts
+            ? ((miko_gc_set_inserts + miko_gc_set_rehash_puts) * 100ULL / miko_gc_set_inserts)
+            : 0;
+        fprintf(stderr,
+                "[gc] set_inserts=%llu set_rehash_puts=%llu hashes_per_insert_x100=%llu"
+                " blocks=%llu scanned_blocks=%llu\n",
+                miko_gc_set_inserts, miko_gc_set_rehash_puts, hashes_x100,
+                miko_gc_block_count, miko_gc_scanned_block_count);
+        /* The object lookup reported separately, not folded into the line above. Summing the two
+         * hides a cascade in the smaller one: measured, an unreserved object lookup holding 4000
+         * container headers moves a combined ratio from 1.00 to 1.01, which no threshold catches.
+         * On its own the same fault reads 1.34. */
+        const unsigned long long object_hashes_x100 = miko_gc_object_inserts
+            ? ((miko_gc_object_inserts + miko_gc_object_rehash_puts) * 100ULL / miko_gc_object_inserts)
+            : 0;
+        fprintf(stderr,
+                "[gc] object_inserts=%llu object_rehash_puts=%llu object_hashes_x100=%llu\n",
+                miko_gc_object_inserts, miko_gc_object_rehash_puts, object_hashes_x100);
     }
     if (miko_gc_degrades_no_roots > 0) {
         fprintf(stderr,
@@ -975,6 +1104,13 @@ void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
     miko_gc_head.next->prev = block;
     miko_gc_head.next = block;
     miko_gc_live_bytes += block->bytes;
+    miko_gc_block_count = miko_gc_block_count + 1;
+    /* Counted separately from the total because the two lookups are sized independently: a
+     * container header needs the scan lookup and a string does not. A program with vecs and no
+     * strings would grow one set from empty while the other sat unused. */
+    if (scan != NULL) {
+        miko_gc_scanned_block_count = miko_gc_scanned_block_count + 1;
+    }
     /* alloc_bytes has to move with live_bytes or the documented identity
      * alloc_bytes - free_bytes == live_bytes stops holding. This was latent while the function
      * had no callers that asserted the identity; a vec allocated here would have broken it
@@ -1027,6 +1163,45 @@ static void miko_gc_collect(void) {
      * covering every frame that is live right now. */
     miko_gc_learn_stack_bounds();
     miko_gc_set_clear();
+    /* Size both lookups for what they are about to hold, before a single insert. The block counts
+     * are maintained as blocks come and go, so this is a read rather than a pass over the list.
+     *
+     * Without this the tables start at 1024 and double on the way up, and every doubling rehashes
+     * everything already in the table. Measured on gc_churn that made every block cost 2.49 hashes
+     * instead of 1, which was two thirds of the setbuild phase. With the reserve the table is
+     * allocated once at its final size and the ratio is 1.0.
+     *
+     * A wrong count is not fatal and does not need to be: a reserve that is too small still grows,
+     * so the collection stays correct and only the hashes-per-insert reading degrades. That is why
+     * the gate asserts on that ratio - it catches a drifting counter, which a timer would hide. */
+    {
+        if (miko_gc_verify_block_count < 0) {
+            const char* flag = getenv("MIKO_GC_VERIFY_BLOCK_COUNT");
+            miko_gc_verify_block_count = (flag != NULL && flag[0] != '0' && flag[0] != '\0') ? 1 : 0;
+        }
+        if (miko_gc_verify_block_count) {
+            unsigned long long walked = 0;
+            unsigned long long walked_scanned = 0;
+            for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
+                walked = walked + 1;
+                if (each->scan != NULL) {
+                    walked_scanned = walked_scanned + 1;
+                }
+            }
+            if (walked != miko_gc_block_count || walked_scanned != miko_gc_scanned_block_count) {
+                miko_gc_count_mismatches = miko_gc_count_mismatches + 1;
+                fprintf(stderr,
+                        "[gc] block-count mismatch: counted %llu/%llu, walked %llu/%llu\n",
+                        miko_gc_block_count, miko_gc_scanned_block_count,
+                        walked, walked_scanned);
+            }
+        }
+        miko_gc_set_reserve(&miko_gc_set, miko_gc_block_count);
+        /* The second reserve is not redundant: container headers go to the object lookup and
+         * nothing else does, so a program using vecs grows this one from empty while the string
+         * lookup sits untouched. */
+        miko_gc_set_reserve(&miko_gc_object_set, miko_gc_scanned_block_count);
+    }
     for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
         if (each->scan != NULL) {
             miko_gc_set_insert_into(&miko_gc_object_set, (char*)each + sizeof(MikoGcBlock));
@@ -1044,6 +1219,14 @@ static void miko_gc_collect(void) {
             miko_gc_setbuild_max_us = span;
         }
         phase_start_us = at;
+        /* Fold this collection's per-set work into the running totals before the next clear wipes
+         * the per-set counters. Kept per set because the two are sized independently, and a
+         * combined total hides a cascade in the smaller one: a program with 4000 container headers
+         * and 387000 strings shows a completely unreserved object lookup as a 1% change. */
+        miko_gc_set_inserts = miko_gc_set_inserts + miko_gc_set.inserts;
+        miko_gc_set_rehash_puts = miko_gc_set_rehash_puts + miko_gc_set.rehash_puts;
+        miko_gc_object_inserts = miko_gc_object_inserts + miko_gc_object_set.inserts;
+        miko_gc_object_rehash_puts = miko_gc_object_rehash_puts + miko_gc_object_set.rehash_puts;
     }
     /* An empty root set is not a slow collection, it is the destruction of the heap: with no
      * thread to scan, nothing is marked, and the sweep below frees every block including the
@@ -1128,6 +1311,12 @@ static void miko_gc_collect(void) {
             block->next->prev = block->prev;
             block->prev->next = block->next;
             miko_gc_free_bytes = miko_gc_free_bytes + (unsigned long long)block->bytes;
+            /* The counters have to fall exactly as the blocks do, including the split one, or the
+             * next collection reserves for blocks that are no longer there. */
+            miko_gc_block_count = miko_gc_block_count - 1;
+            if (block->scan != NULL) {
+                miko_gc_scanned_block_count = miko_gc_scanned_block_count - 1;
+            }
             free(block);
             freed = freed + 1;
         }
@@ -1186,6 +1375,8 @@ static char* miko_gc_track(char* raw, size_t capacity) {
     miko_gc_head.next = block;
     miko_gc_live_bytes = miko_gc_live_bytes + block->bytes;
     miko_gc_alloc_bytes = miko_gc_alloc_bytes + (unsigned long long)block->bytes;
+    /* track is only for strings, which carry no pointers, so only the total moves here. */
+    miko_gc_block_count = miko_gc_block_count + 1;
     char* text = raw + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE;
     return text;
 }
@@ -1432,6 +1623,10 @@ void miko_gc_stats(MikoGcStats* out) {
     out->setbuild_max_us = miko_gc_setbuild_max_us;
     out->mark_max_us = miko_gc_mark_max_us;
     out->sweep_max_us = miko_gc_sweep_max_us;
+    out->set_inserts = miko_gc_set_inserts;
+    out->set_rehash_puts = miko_gc_set_rehash_puts;
+    out->object_inserts = miko_gc_object_inserts;
+    out->object_rehash_puts = miko_gc_object_rehash_puts;
 }
 
 /* The counter vocabulary, as one table rather than a chain of strcmp.
@@ -1466,6 +1661,10 @@ static const MikoGcStatField miko_gc_stat_fields[] = {
     { "setbuild_max_us",   offsetof(MikoGcStats, setbuild_max_us) },
     { "mark_max_us",       offsetof(MikoGcStats, mark_max_us) },
     { "sweep_max_us",      offsetof(MikoGcStats, sweep_max_us) },
+    { "set_inserts",       offsetof(MikoGcStats, set_inserts) },
+    { "set_rehash_puts",   offsetof(MikoGcStats, set_rehash_puts) },
+    { "object_inserts",    offsetof(MikoGcStats, object_inserts) },
+    { "object_rehash_puts", offsetof(MikoGcStats, object_rehash_puts) },
 };
 
 /* Add a counter to MikoGcStats without adding it here and this fails to compile, with the

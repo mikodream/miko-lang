@@ -40,6 +40,11 @@ $tests = @(
     # before running had them the other way round.
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c') }
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c'); Env = @{ MIKO_GC_STRESS = '1' } }
+    # A structural assertion rather than a timing one: every block must be hashed once per
+    # collection, so rehash work per insert must stay at 1.05. This is the gate that catches a
+    # lookup grown into instead of reserved, and unlike a timing it does not move with the machine.
+    # It ran red before the lookup was sized (2.56 hashes per insert) and green after (1.00).
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_set_sizing.c') }
 )
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }

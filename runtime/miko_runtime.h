@@ -136,6 +136,10 @@ typedef struct MikoGcStats {
     unsigned long long setbuild_max_us;
     unsigned long long mark_max_us;
     unsigned long long sweep_max_us;
+    unsigned long long set_inserts;
+    unsigned long long set_rehash_puts;
+    unsigned long long object_inserts;
+    unsigned long long object_rehash_puts;
 } MikoGcStats;
 
 void miko_gc_stats(MikoGcStats* out);

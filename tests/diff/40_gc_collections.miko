@@ -3,17 +3,29 @@
 //
 //   nothing has been collected at the start of main;
 //   a workload that allocates well past the 8 MB threshold has collected at least once;
-//   and because a sweep did happen, the peak sample exists and is greater than zero.
+//   and because a sweep did happen with something genuinely live, the peak sample exists and
+//   is greater than zero.
 //
 // The third line is the one that gives peak_live_bytes meaning. Sampling it at allocation
 // time instead would make it a function of the collection threshold rather than of what
 // survives, so a zero here would mean no sample was ever taken - which is exactly what a
 // stub returning a constant would produce.
 //
-// The threshold is a policy number; "zero before any allocation" and "non-zero after about
-// 64 MB of garbage" are not.
+// Held exists for that third line and nothing else. The loop below allocates a string per
+// iteration and drops it, so at every collection the live set is genuinely empty and a correct
+// collector may report a peak of zero. This case used to pass without Held: the collector was
+// keeping one already-dead block because a stale pointer for it happened to still be sitting in
+// the scanned stack range. Changing how the collector sizes its lookup moved the stack enough
+// that the stale word fell outside the range, the peak became zero, and this case went red on
+// the self backend only - which is how the accident was found. An assertion about "what survives
+// a sweep" has to be given something that survives, or it is measuring the layout of a stack
+// frame it does not control.
+//
+// Held is read after the loop so no compiler can call it dead: the length is checked, and a
+// collector that freed it would either fail that check or read the wrong bytes.
 fn main() {
     print(gc_stat("collections") == 0);
+    let held = to_string_i64(1234567);
     let i: i64 = 0;
     while i < 1000000 {
         let s = to_string_i64(i);
@@ -21,4 +33,5 @@ fn main() {
     }
     print(gc_stat("collections") > 0);
     print(gc_stat("peak_live_bytes") > 0);
+    print(len(held) > 0);
 }

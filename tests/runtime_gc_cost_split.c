@@ -41,9 +41,15 @@
  * Modes, selected by the environment so that one source covers both:
  *
  *   (unset)             threshold 8MB   3 collections for this workload
- *                                       setbuild ~62-69%, sweep ~30-35%, mark ~0.2%
+ *                                       setbuild ~52%, sweep ~48%, mark ~0.2%
  *   MIKO_GC_STRESS=1    threshold 0     400000 collections here
  *                                       sweep collapses to ~1%; setbuild and mark take the rest
+ *
+ * The normal-mode shares were 69/30 before the lookup stopped being grown from 1024 by doubling;
+ * they are 52/48 now. That shift is why this file no longer asserts that setbuild leads - see the
+ * note at the normal-mode branch. What the assertions rest on is only what the mechanism forces:
+ * each phase is proportional to a different quantity, and sweep collapses when blocks stop
+ * accumulating.
  *
  * What differs between the modes is not which of setbuild/mark leads but that sweep collapses when
  * blocks stop accumulating. That is the claim the assertions rest on, because it follows from the
@@ -222,12 +228,30 @@ int main(int argc, char** argv) {
         check(sweep * 10 < pause, "stress: sweep should collapse, having ~1 garbage block per cycle");
         check(setbuild > 0 && mark > 0, "stress: both setbuild and mark must still run");
     } else {
-        check(setbuild > sweep, "normal: setbuild should dominate, being the larger block cost");
-        /* mark is genuinely negligible in normal mode, not merely smaller. Measured 0.2%; the
-         * bound is 10% so this stays a statement about the mechanism - a fixed stack scanned a
-         * handful of times - and not a claim about one machine's speed. */
+        /* setbuild against sweep is NOT asserted, and the reason is worth keeping: it was asserted
+         * here, it passed, and then the collector changed underneath it.
+         *
+         * When this file was written, building the lookup cost 69% and sweeping 30%, so "setbuild
+         * leads" looked like a fact about the collector. It was a fact about a lookup that was
+         * being grown from 1024 by doubling and rehashing everything on the way. Once the table
+         * was sized up front, the same workload gave setbuild 51.7% and sweep 48.2% - and the
+         * assertion started failing intermittently, which is the worst way for a wrong assertion
+         * to behave. What the mechanism forces is that both are O(blocks) and neither is
+         * negligible; which of the two is larger depends on whether hashing a block or freeing it
+         * costs more on the day, and that is a property of the allocator and the cache, not of the
+         * collector.
+         *
+         * This is the third assertion in this file to be calibrated on one measurement and then be
+         * falsified by the next change. The pattern is the same each time: a share observed once
+         * gets written down as a structural claim. */
+        check(setbuild > 0 && sweep > 0,
+              "normal: both setbuild and sweep must run: each touches every block, one to hash it "
+              "and one to free it");
+        /* mark is genuinely negligible in normal mode, not merely smaller: its cost follows the
+         * scanned stack span, which is a fixed few hundred kilobytes, while setbuild and sweep
+         * follow a block list that fills 8MB. Measured 0.2%; the bound is 10% so this stays a
+         * statement about the mechanism and not about one machine's speed. */
         check(mark * 10 < setbuild, "normal: mark should be negligible against a large block list");
-        check(sweep > 0 && setbuild > 0, "normal: both setbuild and sweep must run");
     }
 
     const long long read_back = bytes;
