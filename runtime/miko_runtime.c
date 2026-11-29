@@ -1554,11 +1554,28 @@ static void miko_gc_report_at_exit(void) {
                     miko_gc_slab_share_run_x1000(), miko_share_min_x1000, miko_share_max_x1000,
                     miko_share_samples, miko_share_slab_bytes,
                     miko_share_slab_bytes + miko_share_malloc_bytes);
-            /* Printed individually as well, because a combined line hid a discrepancy once: the
-             * first run of this census reported slab_bytes larger than slab_bytes+malloc_bytes,
-             * which cannot happen for unsigned counters and therefore had to be a reporting fault
-             * rather than a collector one. A sum that disagrees with its parts is only visible if
-             * the parts are printed. */
+            /* Printed individually as well, so that a sum can be checked against its parts. That is
+             * worth doing on its own merits - a total that disagrees with its components is only
+             * visible when the components are printed - but the reason it was added here is a
+             * cautionary one, and the first version of this comment got it wrong.
+             *
+             * What happened: a run appeared to report slab_bytes larger than slab_bytes +
+             * malloc_bytes, which cannot happen for unsigned counters, so it was written down as a
+             * reporting fault inside the runtime. It was not. The reader had truncated the output
+             * line to a fixed width and cut the last digit off one number, turning 384184800000 into
+             * 38418480000 - exactly a factor of ten, reproducibly, twice, because the truncation
+             * width was fixed. The expression was always correct.
+             *
+             * Two things follow, and the second is the one worth keeping:
+             *
+             *   A number that has been truncated still looks like a number. It is more convincing
+             *   than garbage, not less, and a tidy factor of ten suggests a units bug in the thing
+             *   being measured rather than a display bug in the person measuring it.
+             *
+             *   Tidiness is not evidence of origin. "It reproduces exactly, so it must be a real
+             *   defect" separates a fault from noise but says nothing about which side of the
+             *   observation it is on. When a discrepancy is suspiciously regular, suspect the way it
+             *   is being printed before suspecting the thing being printed. */
             fprintf(stderr,
                     "[gc] share_parts slab=%llu malloc=%llu sum=%llu\n",
                     miko_share_slab_bytes, miko_share_malloc_bytes,
