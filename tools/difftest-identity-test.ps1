@@ -112,6 +112,28 @@ Add-Row -Name '4b injected failure says unknown' -Ok $saidUnknown -Detail $(if (
 # "commit: unknown" is two answers to one question, and the confident-looking one wins.
 $saidBehindAnyway = $brokenIdentity.Success -and ($brokenIdentity.Groups[1].Value -match 'behind HEAD')
 Add-Row -Name '4c unknown does not claim a distance' -Ok (-not $saidBehindAnyway) -Detail $(if ($saidBehindAnyway) { 'reported a commit distance while the commit was unknown' } else { 'no distance claimed' })
+
+# --- 3b: staleness must be split, not merely counted.
+#
+# A binary behind only by test registration still describes the product; one behind by sources does
+# not. Without the split the only two behaviours available are rebuilding after every commit or
+# learning to ignore the warning, and the second is worse than the cost it avoids.
+$saidArtifactField = $stale.Output -match 'artifact-relevant: (\d+|unknown)'
+Add-Row -Name '3b artifact-relevant count reported' -Ok $saidArtifactField -Detail $(if ($saidArtifactField) { ([regex]::Match($stale.Output, 'artifact-relevant: \S+')).Value } else { 'no artifact-relevant count on the line' })
+
+# --- 3c: the classifier itself, on synthetic diffs.
+#
+# Asserted on constructed input rather than on whatever the last few commits happened to contain, so
+# the result does not change meaning when someone else commits. A line-based keyword scan cannot do
+# this: add_test( opens a block whose continuation lines carry no keyword, and a lenient default would
+# classify them as build logic.
+. (Join-Path $RepoRoot 'tools/lib/miko-identity.ps1')
+$buildDiff = "+target_compile_definitions(miko PRIVATE`n+    MIKO_BUILD_COMMIT=`"x`"`n+)`n"
+$regDiff = "+add_test(NAME miko_x`n+    COMMAND pwsh -NoProfile -File a.ps1`n+)`n+set_tests_properties(miko_x PROPERTIES`n+    LABELS `"harness-selftest`"`n+)`n"
+$buildCount = Get-MikoCmakeBuildLogicChanges -DiffText $buildDiff
+$regCount = Get-MikoCmakeBuildLogicChanges -DiffText $regDiff
+Add-Row -Name '3c classifier separates build from registration' -Ok ($buildCount -gt 0 -and $regCount -eq 0) -Detail ("build={0} registration={1}" -f $buildCount, $regCount)
+
 $rows | Format-Table -AutoSize | Out-String -Width 170 | Write-Host
 
 if ($failures.Count -gt 0) {

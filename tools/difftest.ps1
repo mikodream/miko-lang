@@ -898,7 +898,18 @@ try {
 $behindCommit = Get-MikoCommitFromVersion -Exe $idExe
 $behind = if ($behindCommit -eq 'unknown') { $null } else { Get-MikoBehindCount -RepoRoot $script:RepoRoot -Commit $behindCommit }
         if ($null -ne $behind -and $behind -gt 0) {
-            $idLine = $idLine + (" [behind HEAD by {0} commit(s)]" -f $behind)
+            # Staleness is not one condition. If the commits between the binary and HEAD only touched
+            # test registration and docs, every reading here is still valid for the compiler's
+            # behaviour; if they touched sources or the build, the readings describe a tree that no
+            # longer exists. Reporting only the count would force a choice between rebuilding for six
+            # minutes after every commit and learning to ignore the warning - and the second is worse.
+            $artifactRelevant = Get-MikoArtifactRelevantCount -RepoRoot $script:RepoRoot -FromCommit $behindCommit
+            if ($null -ne $artifactRelevant) {
+                $verdict = if ($artifactRelevant -eq 0) { 'readings still valid for the product' } else { 'readings describe an older tree' }
+                $idLine = $idLine + (" [behind HEAD by {0} commit(s), artifact-relevant: {1} file(s) - {2}]" -f $behind, $artifactRelevant, $verdict)
+            } else {
+                $idLine = $idLine + (" [behind HEAD by {0} commit(s), artifact-relevant: unknown]" -f $behind)
+            }
         }
         Write-Host ("difftest: identity: {0}" -f $idLine) -ForegroundColor DarkGray
     } else {

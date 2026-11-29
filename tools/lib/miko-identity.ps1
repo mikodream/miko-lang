@@ -152,3 +152,100 @@ function Get-MikoBehindCount {
     } catch { }
     return $null
 }
+
+function Get-MikoCmakeBuildLogicChanges {
+    <#
+    .SYNOPSIS
+    Count changed lines in a CMakeLists diff that affect the build, as opposed to registering tests.
+
+    .DESCRIPTION
+    A stale binary is not one thing. If the commits between the binary and HEAD only touched test
+    registration, every reading on that binary is still valid for the compiler's behaviour, and
+    sending someone to rebuild for six minutes teaches them to ignore the warning. If they touched the
+    build or the sources, the readings describe a tree that no longer exists.
+
+    A prefix filter on file names cannot make that distinction, because CMakeLists.txt is where test
+    registration lives too. And a keyword filter on lines cannot either: `add_test(` opens a block
+    whose continuation lines contain no keyword at all, so a line-based scan classifies them as
+    unclassified and a lenient default would call them build logic.
+
+    So this walks the diff and tracks block depth: a change is registration when it lies inside an
+    add_test / set_tests_properties block (or is a comment), and build logic otherwise.
+    #>
+    param([string]$DiffText)
+
+    if (-not $DiffText) { return 0 }
+
+    $depth = 0
+    $inRegistration = $false
+    $count = 0
+
+    foreach ($line in ($DiffText -split "`r?`n")) {
+        if ($line -notmatch '^[+-]' -or $line -match '^(\+\+\+|---)') { continue }
+        $body = $line.Substring(1)
+        $trimmed = $body.Trim()
+
+        # Comments never affect the build.
+        if ($trimmed.StartsWith('#')) { continue }
+
+        if ($depth -eq 0) {
+            if ($trimmed -match '^(add_test|set_tests_properties)\s*\(') { $inRegistration = $true }
+            elseif ($trimmed -match '^(target_\w+|add_library|add_executable|add_custom_command|add_custom_target|add_dependencies|add_subdirectory|execute_process|set_target_properties|configure_file|install|include_directories|set\s*\(|option\s*\(|find_package|include\s*\()') { $inRegistration = $false; $count++; continue }
+            else {
+                # A bare continuation or closing line outside a registration block is part of whatever
+                # block it sits in; treat it as build logic only if it carries a directive.
+                if ($trimmed -match '[A-Za-z_]+\s*\(') { $count++ }
+                continue
+            }
+        }
+
+        # inside a block: track parentheses, and count only if it is build logic
+        if (-not $inRegistration) { $count++ }
+        $open = ([regex]::Matches($body, '\(')).Count
+        $close = ([regex]::Matches($body, '\)')).Count
+        $depth += ($open - $close)
+        if ($depth -le 0) { $depth = 0; $inRegistration = $false }
+        continue
+    }
+    return $count
+}
+
+function Get-MikoArtifactRelevantCount {
+    <#
+    .SYNOPSIS
+    How many changed files between two commits can change what the compiler binary does.
+
+    .DESCRIPTION
+    Conservative on purpose: an unknown path counts as relevant, because the cost of an unnecessary
+    rebuild is six minutes and the cost of a wrong "readings are valid" is every reading in the run.
+
+    CMakeLists.txt is judged by tools/lib's Get-MikoCmakeBuildLogicChanges rather than by name: test
+    registration in that file changes no artifact, so including it would make every test-only commit
+    look like a reason to rebuild.
+    #>
+    param([string]$RepoRoot, [string]$FromCommit)
+
+    if (-not $RepoRoot -or -not $FromCommit -or $FromCommit -eq 'unknown') { return $null }
+    if ($FromCommit -match '-dirty$') { return $null }
+
+    $files = @()
+    try {
+        $files = @(& git -C $RepoRoot diff --name-only "$FromCommit..HEAD" 2>&1 | Where-Object { $_ -and $_ -notmatch '^\s*$' })
+        if ($LASTEXITCODE -ne 0) { return $null }
+    } catch { return $null }
+
+    $relevant = 0
+    foreach ($f in $files) {
+        $path = $f.Trim()
+        if ($path -eq 'CMakeLists.txt') {
+            try {
+                $diff = (& git -C $RepoRoot diff -U0 "$FromCommit..HEAD" -- CMakeLists.txt 2>&1 | Out-String)
+                if ((Get-MikoCmakeBuildLogicChanges -DiffText $diff) -gt 0) { $relevant++ }
+            } catch { $relevant++ }   # unknown counts as relevant
+            continue
+        }
+        # Source and build inputs. docs/, tools/, tests/, examples/ cannot change the binary itself.
+        if ($path -match '^(src|include|runtime|compiler|stdlib|cmake|packages)/' -or $path -match '^CMakeLists\.txt$') { $relevant++ }
+    }
+    return $relevant
+}
