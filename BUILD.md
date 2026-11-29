@@ -172,7 +172,7 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 
 | 检查 | Windows (`gate`) | Linux (`gate`) | 发布矩阵 | 说明 |
 |---|:--:|:--:|:--:|---|
-| `difftest.ps1`（三引擎差分） | ✅ | ✅ | ✅ | 目标是跨平台结果一致。`.error` 用例只判「stdout 匹配 + stderr 非空」，**不比 stderr 文本**，所以「只有某些引擎该失败」的用例必须把边界留在 stdout 上，否则弱引擎会"顺手满足"并报 `UNEXPECTED-PASS`。见下 |
+| `difftest.ps1`（三引擎差分） | ✅ | ✅ | ✅ | 目标是跨平台结果一致。**只覆盖有用例走到的路径** —— 见下「全绿不覆盖什么」。`.error` 用例只判「stdout 匹配 + stderr 非空」，**不比 stderr 文本**，所以「只有某些引擎该失败」的用例必须把边界留在 stdout 上，否则弱引擎会"顺手满足"并报 `UNEXPECTED-PASS` |
 | `static15.ps1`（诊断位置与插入符） | ✅ | ✅ | ✅ | |
 | `type-matrix.ps1`（类型规则一致性） | ✅ | ✅ | ✅ | |
 | `tests/frontend/run.ps1`（前端拒绝契约） | ✅ | ✅ | — | 直接对编译器的 lexer/parser 断言，不经过程序输出 |
@@ -202,6 +202,19 @@ CI 有两个工作流。`gate.yml` 管每次提交，`release.yml` 管打标签�
 **正确做法：把边界留在 stdout 上**，因为 stdout 是这个 harness 唯一比对的通道。先打印一个只有"真的走到了那个特性"的引擎才能打印的事实，让弱引擎根本到不了那一行 —— 该用例的修法就是前置一句 `print(gc_stat("collections") >= 0)`：原生引擎印 `true`，解释器在它之前就死了，stdout 匹配不上，于是报 `DIFF` 而不是假的"一致"。
 
 `UNEXPECTED-PASS` 一旦出现，是**声明与证据在打架**，二者必有一个不对，先判断哪个在说谎再改 —— 把弱引擎补进 `backends=` 也能让警告消失，但那是把真实存在的边界记成不存在。
+
+**全绿不覆盖什么：没有用例走到的路径。** 这条必须写在门禁表旁边，因为它决定了"全绿"这个词能读成什么。`difftest` 的结论严格是「**这些用例，在这些引擎上，答案一致**」，而不是「运行时是对的」。用例没走到的代码路径，它没有意见 —— 而且**沉默地**没有意见，绿色和"检查过并且通过"在输出上长得一模一样。
+
+实例（不是假设）：`vec<string>` 的元素不是 GC 根 —— `emitVecPush` 直接调 `realloc` 分配缓冲区（`src/codegen/NativeCompiler.cpp:1205`）、不经 GC，标记阶段只扫线程栈（`runtime/miko_runtime.c:863-873`），根注册 API `miko_gc_alloc_object`/`miko_gc_mark` **两个 codegen 都不 emit**（实查：`NativeCompiler.cpp`、`compiler/codegen_ll.miko` 均零命中）。后果：
+
+```
+interp   : 26888890 → 7, 1007, 2007, 3007, ...        正确
+cpp-llvm : 26888890 → 7, 897955, 897956, 897958, ...  读到已释放内存，被 churn 复用
+```
+
+而在补出 `43_vec_string_across_gc` 之前，**`difftest` 是 52 pass + 2 known + 0 fail**。全绿，缺陷在里面：没有任何一条用例让 `vec<string>` 跨过一次回收。`stdlib/core/collections.miko` 的 `StringMap`/`IntMap` 用 `vec_push` 存 keys/values，标准库的映射类型也在爆炸半径里，同样没有被任何用例走到。
+
+所以这张表的绿只说明"覆盖到的部分一致"。**"全绿"不是"内存安全"，也不是"可以发布"** —— 发布判据是另外一件事，不由这张表给出。要判断某个缺陷在不在覆盖范围内，唯一的办法是问"有没有一条用例会走到那条路径"，而不是问"门禁是不是绿的"。
 
 **为什么 `ctest -L p0-stdlib` 还没进门禁。** 早先的理由是它**按设计必然失败**（当时 `pass=1/5 real-defects=4`，退出码 `4`），接进门禁会让门禁为一个已登记的原因变红；而在 workflow 里钉一个"期望失败数"常量，是定点哈希常量那个病的复发 —— 底下的数字一动，常量就开始说谎。
 
