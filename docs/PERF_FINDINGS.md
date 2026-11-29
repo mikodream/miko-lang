@@ -199,3 +199,32 @@ runtime/miko_runtime.c:15:10: fatal error: 'stdio.h' file not found
 ### 怎么确认自己撞上了
 
 `ctest -L perf` 绿，但 `tools/bench-ledger.json` 里**没有 `pause-wall` 键** —— 就是这条。
+
+### 这条判据抓到的第一个人是作者本人
+
+登记这条之后，我在报告里写了"`miko_bench_t1` 在 ctest 里能过，因为 CMake 带进了工具链环境"。
+**那是错的，而且我没有跑过就说出口了。** 实测：
+
+```
+1/1 Test #101: miko_bench_t1 ....................***Failed    0.99 sec
+  runtime/miko_runtime.c:15:10: fatal error: 'stdio.h' file not found
+```
+
+CMake 不设 `vcvars64`。那个测试一直是红的 —— 它注册了，我从没单独跑过它，只在
+`harness-selftest` 里跑过（`-E bootstrap`，`perf` 不在其中）。
+
+> **注册了不等于跑过了；一条从未被单独跑过的测试，它的状态是未知，不是绿。**
+
+这与已有的两条同族：
+- **"存在且声称要门禁" ≠ "已接线"**；
+- **"列在一起" ≠ "状态相同"**；
+- **"注册了" ≠ "跑过了"**。
+
+它比前两条更隐蔽的地方在于：注册动作**留下痕迹**（`CMakeLists.txt` 里那几行），而运行**不留下**。
+于是检查痕迹的人会以为已经检查了行为。**一条只能抓别人的判据通常抓不到真东西；这条抓到的第一个是我自己。**
+
+### 清除进展
+
+- ✅ `tools/run-in-vs-env.ps1` 纳入版本控制（原先只存在于某人机器的 `out/`，且被 `.gitignore` 忽略 —— **一个只在某台机器上存在的环境准备，等于一个不可复现的测量**），POSIX 退化为"直接执行"而非"跳过"，环境准备失败时 `exit 78` 响亮失败；
+- ✅ `miko_bench_t1` 经该包装器注册后 **ctest 通过**（本机实测 Passed 3.28 sec）；
+- ⬜ 仍未做：**三次花跑 + 中位**，且 `bench-ledger.json` 需出现 `pause-wall` 条目。

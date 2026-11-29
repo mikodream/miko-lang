@@ -1634,10 +1634,23 @@ set_tests_properties(miko_examples_gate_goes_red PROPERTIES
 #
 # Through ctest-run.ps1 because bench.ps1 exits 78 when its environment is not ready, and
 # that has to arrive as a failure that keeps its reason.
+#
+# Through run-in-vs-env.ps1 because the native build needs a C toolchain that can find its
+# headers, and ctest does not provide one. Measured before this wrapper existed: the test failed
+# with "fatal error: 'stdio.h' file not found", because CMake does not call vcvars64 and the LLVM
+# official installer relies on the Windows SDK being on the environment. The wrapper is tracked
+# rather than local so that the environment a reading was taken in travels with the reading; on
+# POSIX it degenerates to simply running the target, since the C library headers are already in
+# the compiler's search path.
+#
+# It also fails loudly (ENV_UNREADY, exit 78) when the environment cannot be prepared, instead of
+# running bench without it: a measurement taken under an environment nobody set is worse than no
+# measurement, because it looks like one.
 add_test(NAME miko_bench_t1
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
-        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/bench.ps1
-        -Next "build the compiler and make clang available: cmake --build <build> --config Release --target miko"
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/run-in-vs-env.ps1
+        -Next "install the Visual Studio C++ build tools, or point MIKO_CC at an llvm-mingw clang, so that the C toolchain can find stdio.h"
+        -Target ${CMAKE_CURRENT_SOURCE_DIR}/tools/bench.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
         -Compiler $<TARGET_FILE:miko>
         -SkipRatio
