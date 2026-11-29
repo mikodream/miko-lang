@@ -232,6 +232,21 @@ T3 之后这条理由已经消失：现在实测 `pass=11/11 real-defects=0`，�
 | T2 | interp/native 耗时比 | 不进，只报告 | 它描述两个后端的差距，不描述今天的提交有没有退化（两边一起变） |
 | T3 | 绝对墙钟，对 `tools/bench-ledger.json` 比 | 不进，只报告 | 见下 |
 
+**T4（`pause/wall`）与那三层的区别：它会抖，所以用三次取中位。** 同一二进制同一输入，本机实测
+`0.504 / 0.537 / 0.577` —— 15% 的散布。所以单次读数**无法**区分"达标"和"目标旁边的噪声"。
+`bench.ps1` 因此跑三次取中位，中位超出 `0.48` 时**自动重测恰好一次**（重测到好看为止会让阈值失效），
+并把**三次原始值 + 中位**都写进 `tools/bench-ledger.json`（键 `<指纹>/<平台>/<workload>/pause-wall`，
+另存 `firstAttempt`，因为翻转本身就是信息）。阈值仍留 `0.48`，不下调到实测最好的 `0.364`：
+残差没查清，而按历史最佳设阈值会把普通抖动变成失败。
+
+**`ctest` 里的 bench 与 shell 里的 bench 是两个环境，互不代言。** `miko_bench_t1` 注册时带
+`-SkipRatio -SkipTiming`，所以 CI 只判 T1（内存形状），**从不测量时间**。而 `bench.ps1` 在裸 shell 里
+连编译都跑不通 —— 本机实测 `clang` 找不到 `stdio.h`（`LLVM 官方安装包需要 Windows SDK 在场，llvm-mingw 自带头文件`，
+见 `dist/miko-link.bat`），套上 `out\run-in-vs-env.cmd`（`vcvars64` + 仓库内 `TMP`/`TEMP`）后
+`clang -c` 才 exit 0。所以"bench 在 CI 是绿的"对"pause/wall 达标"**没有证明力**。
+这条记为 `F6` / `BENCH_TIMING_UNVERIFIED`，详见 `docs/PERF_FINDINGS.md`。
+`bench.ps1` 现在会在摘要里显式打印"NOT MEASURED"，成功时也打印 —— 因为误读恰好发生在全绿的时候。
+
 **CI 里为什么不钉绝对耗时**：一个会抖的性能门禁会在两周内被人用 `-SkipPerf` 绕过，那比没有门禁更坏 —— 它会让人以为性能被守护着。这是"仪器静默变绿"的第三种形态（前两种：`SKIP_RETURN_CODE 78`、`dwarfcheck` 跳过产物断言却退 0）。所以 CI 只判 T1；绝对耗时留给开发者在安静机器上用 `-Compare` 看。
 
 **基线台账与 `tools/fixedpoint-ledger.json` 同构。** 一个性能数字只在"同样的输入"下可比，所以台账键是 `<源码指纹>/<平台>/<workload>`，指纹覆盖 `runtime/**`、`stdlib/**` 与 workload 源文件本身。三条诚实规则照抄 `tools/known-defects.psd1`：

@@ -510,10 +510,43 @@ if (Test-Path $ledgerPath) {
 
 # ---------------------------------------------------------------- verdict
 Write-Host ''
+
+# What was not measured. Printed before the verdict, and printed on success too, because the
+# misreading this prevents happens exactly when everything passes: "bench: pass" with no word
+# about the skipped sections reads as "pause/wall is within target", and it is not - that
+# assertion never ran.
+#
+# This is the fourth time in this project that a green meant something narrower than its name:
+#   40_gc_collections asserted peak>0 and passed on a stale stack pointer - the green was the
+#     unsafe behaviour;
+#   stdlib-diff's self column checks exit 0 plus IR existence - the green is "it compiles";
+#   tests/stdlib's backends= - the green is "it compiles";
+#   and this one, where ctest's bench skips the timeline entirely - the green is "the memory shape".
+# Recorded as F6 in docs/PERF_FINDINGS.md.
+$skipped = New-Object System.Collections.Generic.List[string]
+if ($SkipRatio) { $skipped.Add('-SkipRatio: the cross-implementation interp/native ratio was not measured') }
+if ($SkipTiming) { $skipped.Add('-SkipTiming: T3 absolute wall time AND T4 pause/wall were not measured') }
+if ($skipped.Count -gt 0) {
+    Write-Host 'bench: NOT MEASURED in this run:'
+    foreach ($line in $skipped) { Write-Host "  skipped        $line" }
+    if ($SkipTiming) {
+        Write-Host '  consequence    a pass below does NOT mean the pause/wall target is met; the'
+        Write-Host '                 assertion that would say so never ran.'
+        Write-Host '                 ctest -L perf passes -SkipRatio -SkipTiming, so CTEST-LEVEL BENCH'
+        Write-Host '                 AND SHELL-LEVEL BENCH ARE TWO ENVIRONMENTS AND DO NOT SPEAK FOR'
+        Write-Host '                 EACH OTHER. See F6 in docs/PERF_FINDINGS.md.'
+    }
+    Write-Host ''
+}
+
 if ($failures.Count -gt 0) {
     foreach ($failure in $failures) { Write-Host "bench: FAILED $failure" }
     Write-Host "bench: $($failures.Count) failure(s)"
     exit 1
 }
-Write-Host 'bench: pass'
+if ($skipped.Count -gt 0) {
+    Write-Host ("bench: pass (with {0} section(s) not measured - see NOT MEASURED above)" -f $skipped.Count)
+} else {
+    Write-Host 'bench: pass'
+}
 exit 0

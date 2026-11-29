@@ -138,3 +138,64 @@ payload，拿不到 `length`。要么在缓冲区前缀里存元素个数，要�
 
 **怎么确认自己撞上了**：`gc_stat("live_bytes")` 低而进程 RSS 持续上涨，就是这条。
 
+
+---
+
+## F6. `BENCH_TIMING_UNVERIFIED` —— CI 里的 bench 绿的是"内存形状"，不是 pause/wall
+
+- **kind**: 缺陷（**绿的不是那件事**）
+- **owner**: toolchain
+- **登记任务的清除条件**: 在 VS 环境（`out/run-in-vs-env.cmd`）下跑完三次花跑 + 中位，且 `tools/bench-ledger.json` 里出现 `pause-wall` 条目
+
+### 事实
+
+`CMakeLists.txt` 里 `miko_bench_t1` 注册时带着 `-SkipRatio -SkipTiming`：
+
+```cmake
+-Compiler $<TARGET_FILE:miko>
+-SkipRatio
+-SkipTiming
+```
+
+所以 **`ctest -L perf` 的 bench 只断言跨实现比例以外的内存形状与 GC 计数恒等式，从不测量时间**。而摘要里只写 "bench: pass"，读它的人会以为 `pause/wall` 达标了。
+
+### 更糟的一层：两个环境互不代言
+
+实测，`bench.ps1` 在**裸 shell** 里根本跑不起来：
+
+```
+error: failed to write LLVM IR 'C:\Users\ADMINI~1\AppData\Local\Temp\bench-gc_churn.ll': permission denied
+```
+
+而重定向 `TMP`/`TEMP` 之后暴露第二层：
+
+```
+runtime/miko_runtime.c:15:10: fatal error: 'stdio.h' file not found
+```
+
+**这不是 miko 的问题**：同一 shell 里 `clang -c` 编译一行 `#include <stdio.h>` 同样失败。加了对照组后：
+
+| 调用方式 | 结果 |
+|---|---|
+| `out\run-in-vs-env.cmd clang -c probe.c` | **exit 0，目标文件写出** |
+| `clang -c probe.c`（不套包装器） | exit 1，`'stdio.h' file not found` |
+
+`out/run-in-vs-env.cmd` 做的就是 `vcvars64.bat` + 仓库内 `TMP`/`TEMP`。于是：
+
+> **`ctest` 里的 bench 与 shell 里的 bench 是两个环境，互不代言。**
+
+`miko_bench_t1` 能绿，是因为 CMake 把工具链环境带进来了；这不代表在 shell 里手跑 bench 会得到同样的结果，更不代表时间被测量过。
+
+### 为什么这条必须显式打印
+
+一个被跳过的断言，必须在输出里有一行"我跳过了什么"。否则"bench 通过"会被读成"pause/wall 达标"，而这个误读的代价不是一次噪声，是这道守卫的寿命。
+
+这就是本项目第四次遇到同一形态：
+1. `40_gc_collections` 断言 `peak>0`，靠陈旧栈指针通过（**绿的是不安全行为**）；
+2. `stdlib-diff` 的 self 列只看 exit 0 + IR 存在（**绿的是"能编译"**）；
+3. `tests/stdlib` 的 `backends=`（**绿的是"能编译"**）；
+4. **`miko_bench_t1` 的 `-SkipRatio -SkipTiming`（绿的是"内存形状"）**。
+
+### 怎么确认自己撞上了
+
+`ctest -L perf` 绿，但 `tools/bench-ledger.json` 里**没有 `pause-wall` 键** —— 就是这条。
