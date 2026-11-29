@@ -1470,6 +1470,24 @@ set_tests_properties(miko_package_check_goes_red PROPERTIES
     LABELS packaging
 )
 
+# docs/UNINSTALL.md tells a reader how to uninstall by hand, because there is no uninstall
+# rule. That advice is worth printing only if it is true, so it is asserted: every manifest
+# entry exists, every installed file is in the manifest, deleting what it lists leaves no
+# files behind, and a second install to a different prefix replaces the record rather than
+# merging it. The last one matters most - a manifest that accumulated two prefixes would make
+# "delete what it lists" destroy an install the reader was not touching, and the doc says so.
+add_test(NAME miko_install_manifest
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/install-manifest-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -BuildDir ${CMAKE_BINARY_DIR}
+        -Config $<CONFIG>
+)
+set_tests_properties(miko_install_manifest PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS packaging
+)
+
 # The registration itself is asserted, because "registered" is the property that keeps the
 # other three from silently disappearing. Reading it back through ctest -N is the point:
 # the question is what ctest sees, not what this file intends. A test removed from a list
