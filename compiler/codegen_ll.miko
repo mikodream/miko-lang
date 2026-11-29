@@ -1344,9 +1344,111 @@ fn struct_type_decls(table: string): string {
     return out;
 }
 
-// ir_type_for extended with struct names. Builtin types keep their existing
-// mapping, so nothing changes for programs that declare no structs.
+// miko spells a fixed array `[T; N]`; LLVM spells it `[N x T]`. Everything downstream of the
+// symbol table speaks the LLVM spelling - array_elem_type, array_count, and every GEP and alloca
+// that mentions an array type - so the single conversion belongs here, on the way in.
+//
+// Without it, `[Cell; 3]` reached ir_type_for, matched none of its cases, and came back as "i64"
+// from the fallback at the end of that function. A declaration `let a: [Cell; 3];` therefore
+// allocated one eight-byte scalar and the array never existed: the first thing to notice was
+// clang, rejecting `store i64 %t3` where %t3 held a %struct.Cell. The shape of that diagnostic is
+// why this took a while to find - the array was missing, but the complaint was about a type
+// mismatch one step later.
+//
+// Idempotent on the LLVM spelling. Callers hold either form, and a conversion that had to know
+// which it was given would have to be repeated at every call site instead of once here.
+fn array_ir_type(table: string, ty: string): string {
+    if !is_array_type(ty) {
+        return "";
+    }
+    // The AST writes a declaration's type line as `Type <type> ; <node annotation>`, so for
+    // `let a: [Cell; 3];` the text arriving here is `[ Cell ; 3 ] ; a [ 0 ]` - the real type with
+    // the node's position annotation appended after it. Cut to the bracket that closes the leading
+    // '[' before doing anything else, or the last ';' in the string belongs to the annotation and
+    // the element and count come out of the wrong place. Simple types carry no annotation (there is
+    // no ';' for the writer to append one after), which is why this only ever appeared for arrays.
+    let depth: i64 = 0;
+    let close_at: i64 = -1;
+    let j: i64 = 0;
+    while j < len(ty) {
+        let c = char_at(ty, j);
+        if c == '[' {
+            depth = depth + 1;
+        } else {
+            if c == ']' {
+                depth = depth - 1;
+                if depth == 0 {
+                    close_at = j;
+                    j = len(ty);
+                }
+            }
+        }
+        j = j + 1;
+    }
+    if close_at < 0 {
+        return "";
+    }
+    let n = close_at + 1;
+    let ty = substring(ty, 0, n);
+    // Already `[N x T]`? The separator exists only in the LLVM spelling, so it settles it.
+    let sep: i64 = -1;
+    let i: i64 = 0;
+    while i + 2 < n {
+        if char_at(ty, i) == ' ' && char_at(ty, i + 1) == 'x' && char_at(ty, i + 2) == ' ' {
+            sep = i;
+            i = n;
+        } else {
+            i = i + 1;
+        }
+    }
+    if sep > 0 {
+        return ty;
+    }
+    // `[T; N]`: the last ';' separates element from count, so nested arrays work without a
+    // bracket-depth walk - the count of an outer array is always after the last one.
+    let semi: i64 = -1;
+    i = 0;
+    while i < n {
+        if char_at(ty, i) == ';' {
+            semi = i;
+        }
+        i = i + 1;
+    }
+    if semi < 1 || char_at(ty, n - 1) != ']' {
+        return "";
+    }
+    let elem_text = trim_spaces(substring(ty, 1, semi - 1));
+    let count_text = trim_spaces(substring(ty, semi + 1, n - semi - 2));
+    if len(elem_text) == 0 || len(count_text) == 0 {
+        return "";
+    }
+    let elem_ir = ir_type_for(elem_text);
+    if struct_is_name(table, elem_text) {
+        elem_ir = "%struct." + elem_text;
+    } else {
+        if is_array_type(elem_text) {
+            let nested = array_ir_type(table, elem_text);
+            if nested != "" {
+                elem_ir = nested;
+            }
+        }
+    }
+    return "[" + count_text + " x " + elem_ir + "]";
+}
+
+// ir_type_for extended with struct names and array types. Builtin types keep their existing
+// mapping, so nothing changes for programs that declare no structs and no arrays.
+//
+// Arrays are routed before the struct check because an array of structs is an array first: passing
+// `[Cell; 3]` to struct_is_name tests the wrong question, and passing it to ir_type_for returns
+// i64, which is a valid scalar type and therefore fails silently rather than loudly.
 fn ir_type_for_table(table: string, ty: string): string {
+    if is_array_type(ty) {
+        let as_array = array_ir_type(table, ty);
+        if as_array != "" {
+            return as_array;
+        }
+    }
     if struct_is_name(table, ty) {
         return "%struct." + ty;
     }
