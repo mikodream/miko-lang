@@ -17,6 +17,24 @@
 #
 # So both checks run, and a passing build means "inside policy AND actually links".
 # Neither one substitutes for the other.
+#
+# Where any of this has actually been verified, precisely:
+#
+#   version gate   pure functions over a major number. All eleven cases run anywhere,
+#                  with no LLVM installed, through cmake/tests/MikoLlvmVersionTest.cmake.
+#                  This is the part with real coverage, and it is provably able to fail.
+#
+#   link probe    the strong form - the one that calls compression::zstd::isAvailable and
+#                  therefore pulls Compression.cpp.obj onto the link line - was verified
+#                  on LLVM 22.1.8 (links) and 23.1.6 (does not). On 18-21 it is
+#                  UNVERIFIED. If that call does not compile there, the probe reports a
+#                  build-system gap and degrades to a plain link check with a warning
+#                  instead of failing the lane; that fallback was exercised by breaking
+#                  the call deliberately. The Linux lane, which runs LLVM 18, is where the
+#                  strong form is first tested for real.
+#
+# That is the same rule as the per-version measured-status table below: state what was
+# run, and say plainly what was not.
 
 # ------------------------------------------------------------------ policy
 

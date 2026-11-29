@@ -376,15 +376,29 @@ if(MIKO_ENABLE_LLVM)
         # installation that builds fine.
         list(APPEND CMAKE_REQUIRED_LIBRARIES ${_tail_libs})
     endif()
+
     # The call matters. A first version of this probe only constructed an LLVMContext
     # and wrote to llvm::outs(); it linked against LLVM 23 on a machine where the real
     # build then died on twelve ZSTD_/compress2 symbols, because nothing in it pulled
-    # Support's Compression object in. A probe that cannot fail is worse than none: it
-    # reports "ok" in exactly the situation it exists to catch. `compression::zstd::
-    # isAvailable` is defined in Compression.cpp.obj, so referencing it forces that
-    # object onto the link line - measured: LLVM 22 links, LLVM 23 produces the same
-    # LNK2019 set the real build does.
-    check_cxx_source_compiles("
+    # Support's Compression object onto the link line. A probe that cannot fail is worse
+    # than none: it reports "ok" in exactly the situation it exists to catch. Calling
+    # compression::zstd::isAvailable, which is defined in Compression.cpp.obj, forces
+    # that object in - measured: LLVM 22 links, LLVM 23 produces the same LNK2019 set
+    # the real build does.
+    #
+    # Two attempts, and the first one is compile-only. That is how a compile failure and
+    # a link failure are told apart without parsing logs, and the distinction is not
+    # cosmetic: a probe that does not compile is a defect in this file and its repair is
+    # to fix the probe, while a probe that compiles and does not link is a property of
+    # the installation and its repair is to install libraries. Reported as one thing,
+    # they send people to the wrong place.
+    #
+    # Measured range: the strong form was verified on LLVM 22.1.8 only. Behaviour on
+    # 18-21 is unverified here; if compression::zstd::isAvailable has a different shape
+    # there, the compile-only attempt says so and this degrades to the weak probe with a
+    # warning rather than failing the lane for a reason that is nobody's installation.
+    # The Linux lane, which runs 18, is where the strong form first gets tested for real.
+    set(_miko_probe_strong "
         #include <llvm/IR/LLVMContext.h>
         #include <llvm/Support/Compression.h>
         #include <llvm/Support/raw_ostream.h>
@@ -395,11 +409,59 @@ if(MIKO_ENABLE_LLVM)
             llvm::outs().flush();
             return llvm::compression::zstd::isAvailable() ? 0 : 1;
         }
-    " MIKO_LLVM_LINK_PROBE)
-    if(NOT MIKO_LLVM_LINK_PROBE)
+    ")
+    set(_miko_probe_weak "
+        #include <llvm/IR/LLVMContext.h>
+        #include <llvm/Support/raw_ostream.h>
+        int main() {
+            llvm::LLVMContext context;
+            (void)context;
+            llvm::outs() << 12345;
+            llvm::outs().flush();
+            return 0;
+        }
+    ")
+
+    # Results are cached, and LLVM_DIR can change between configures of the same build
+    # directory. Left cached, a probe answered for one installation would be reported for
+    # another - the same class of mistake this whole check exists to prevent.
+    unset(MIKO_LLVM_PROBE_COMPILES CACHE)
+    unset(MIKO_LLVM_PROBE_LINKS CACHE)
+    unset(MIKO_LLVM_LINK_PROBE CACHE)
+
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    check_cxx_source_compiles("${_miko_probe_strong}" MIKO_LLVM_PROBE_COMPILES)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+
+    if(NOT MIKO_LLVM_PROBE_COMPILES)
+        message(WARNING
+            "The strong LLVM link probe does not compile against LLVM \
+${LLVM_PACKAGE_VERSION}, so it cannot say anything about this installation.\n\
+\n\
+This is a defect in miko's build system, not in your LLVM: the probe calls \
+llvm::compression::zstd::isAvailable, which is how it forces LLVMSupport's Compression \
+object onto the link line, and that call does not compile here. Verified on 22.1.8; \
+unverified on other versions, so this may simply be the first version where the \
+spelling differs.\n\
+\n\
+Falling back to a plain link check. That check does NOT pull Compression.cpp.obj in, so \
+it cannot detect the missing zstd/zlib in LLVM 23 - the very failure this probe was \
+written for. Treat a pass below as weaker evidence than usual, and report the probe gap \
+so the strong form can be taught this version.")
+        check_cxx_source_compiles("${_miko_probe_weak}" MIKO_LLVM_PROBE_LINKS)
+        set(_miko_probe_weak_result ON)
+    else()
+        check_cxx_source_compiles("${_miko_probe_strong}" MIKO_LLVM_PROBE_LINKS)
+        set(_miko_probe_weak_result OFF)
+    endif()
+
+    if(NOT MIKO_LLVM_PROBE_LINKS)
+        # The source is known to compile - either the strong form just did, or the weak
+        # form is a subset of it - so a failure here is the linker's, which means the
+        # installation is missing something rather than the probe being wrong.
         message(FATAL_ERROR
             "The LLVM installation at ${LLVM_DIR} (version ${LLVM_PACKAGE_VERSION}) \
-configured and compiled, but a program calling into LLVMSupport does not link.\n\
+compiled but does not link.\n\
 \n\
 This is a property of the installation, not of miko. An LLVM export file names the \
 optional dependencies it was built against (ZLIB, zstd, DIA SDK, terminfo), and a given \
@@ -410,15 +472,17 @@ measured, not assumed.\n\
 What to do: install the optional dependencies (zlib, zstd) for this LLVM, use a release \
 archive that bundles them, or point LLVM_DIR at another installation.\n\
 \n\
-The link step's own error is in one of:\n\
+The linker's own error is in one of:\n\
   ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeError.log\n\
   ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml\n\
-Look for the first undefined symbol; it names the missing library. If that log shows a \
-compile error rather than a link error, this probe's own source did not apply to this \
-LLVM and the probe went blind - report that as a miko defect rather than installing \
-libraries, because a probe that cannot fail reports ok exactly when it matters.")
+The first undefined symbol there names the missing library.")
     endif()
-    message(STATUS "LLVM link probe: ok (a TU calling LLVMSupport links)")
+
+    if(_miko_probe_weak_result)
+        message(STATUS "LLVM link probe: weak (a plain LLVMSupport link succeeded; Compression.cpp.obj was not exercised)")
+    else()
+        message(STATUS "LLVM link probe: ok (a TU calling LLVMSupport and Compression links)")
+    endif()
 else()
     target_compile_definitions(miko PRIVATE MIKO_ENABLE_LLVM=0)
     set(MIKO_LLVM_PROVENANCE "none")
