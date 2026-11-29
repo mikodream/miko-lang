@@ -1,0 +1,1 @@
+reason: a package library module, not a program - no main. It exists to exercise package lookup (examples/package_import.miko imports it), and compiling it is the check that covers that path.

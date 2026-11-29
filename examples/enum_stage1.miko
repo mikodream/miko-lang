@@ -5,7 +5,7 @@ enum Color {
     Blue,
 }
 
-fn describe(c: i64): string {
+fn describe(c: Color): string {
     if c == Color::Red {
         return "red";
     }
@@ -15,7 +15,7 @@ fn describe(c: i64): string {
     return "blue";
 }
 
-fn advance(c: i64): i64 {
+fn advance(c: Color): Color {
     if c == Color::Red {
         return Color::Green;
     }

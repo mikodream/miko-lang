@@ -1,0 +1,1 @@
+reason: interactive - it reads a number from stdin and loops until it is guessed, so an unattended run cannot terminate. Feeding it a scripted stdin is the better fix and is recorded in BUILD.md as outstanding.

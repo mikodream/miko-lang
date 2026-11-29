@@ -1570,6 +1570,51 @@ set_tests_properties(miko_stdlib_diff_lane_goes_red PROPERTIES
     LABELS harness-selftest
 )
 
+# Every example in the repository is executed, or says in writing why it only compiles.
+#
+# Until this existed, difftest collected tests/diff plus examples/*_error.miko - the negatives -
+# and the positive examples were in no list at all. So the code a reader is pointed at as
+# documentation had the status of prose: present, plausible, unverified. The stdlib seat found
+# four documentation claims this round whose only problem was that nobody had run them.
+#
+# Turning it on found one immediately: examples/enum_stage1.miko took i64 parameters and compared
+# them against an enum, and had not compiled for as long as it sat in no list. Fixed, and its
+# .expected is now the proof it runs.
+#
+# Runs against the target's binary rather than dist/, because the question is whether the
+# examples work, not whether the self-hosted compiler is current. Waiting on stage0 would make
+# this red whenever that artefact is merely stale, which is a different claim.
+add_test(NAME miko_examples_run
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/examples-gate.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Compiler $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_examples_run PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)
+
+# And the proof it can report a failure at all. A green that cannot be red is not a measurement,
+# so this drives the real gate against scratch repositories one defect at a time: no marker, a
+# wrong expectation, empty output against an empty expectation, a shape that does not match, an
+# empty glob, a compile-only marker with no reason, and one that does not compile. Each must exit
+# non-zero and name the case, because failing for some other reason is a different red.
+#
+# Its first case is a healthy repository that must pass - which is what caught the gate's own
+# scratch-directory defect, since the compiler cannot write LLVM IR under %TEMP% and the scratch
+# repositories live there.
+add_test(NAME miko_examples_gate_goes_red
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/examples-gate-red-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Compiler $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_examples_gate_goes_red PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)
+
 # ---------------------------------------------------------------- performance invariants
 #
 # bench.ps1 documents three tiers and says of T1, in its own header, "These gate CI". They

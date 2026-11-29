@@ -1,0 +1,1 @@
+reason: a library module, not a program - it has no `main` and is imported by module_enums.miko. Compiling it is the only check that means anything.
