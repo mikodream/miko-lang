@@ -192,10 +192,18 @@ fn infer_c_expr_type(expr: string, local_symbols: string): string {
         || starts_with_at(trimmed, 0, "generate_ir(") {
         return "string";
     }
+    // strip_pos and line_pos come from ast.miko and return string. They must be
+    // listed here AND in compiler_public_prototypes(): this backend learns
+    // foreign signatures from two hand-written tables, and a function missing
+    // from either one fails without a diagnostic. Absent here it infers
+    // "unknown" and the declaration is emitted as `unknown line = ...`; absent
+    // from the prototype block the call is implicitly declared and returns int.
+    // (T32 hit both. T39 is the tables themselves.)
     if starts_with_at(trimmed, 0, "empty_symbols(") || starts_with_at(trimmed, 0, "add_symbol(")
         || starts_with_at(trimmed, 0, "put_symbol(") || starts_with_at(trimmed, 0, "lookup_symbol(")
         || starts_with_at(trimmed, 0, "infer_expr_type_with_symbols(") || starts_with_at(trimmed, 0, "infer_expr_type(")
         || starts_with_at(trimmed, 0, "trim_spaces(") || starts_with_at(trimmed, 0, "trim_indent(")
+        || starts_with_at(trimmed, 0, "strip_pos(")
         || starts_with_at(trimmed, 0, "first_identifier(") || starts_with_at(trimmed, 0, "field_type_for_expr(")
         || starts_with_at(trimmed, 0, "infer_expr(") || starts_with_at(trimmed, 0, "infer_operator_type(")
         || starts_with_at(trimmed, 0, "infer_literal_type(") || starts_with_at(trimmed, 0, "type_") {
@@ -1132,7 +1140,7 @@ fn append_param(params: string, name: string, ty: string): string {
 }
 
 fn compiler_public_prototypes(): string {
-    return "const char* append_token(const char* stream, const char* kind, const char* text);\nconst char* append_char_token(const char* stream, const char* kind, char value);\nconst char* empty_symbols();\nconst char* add_symbol(const char* symbols, const char* name, const char* ty);\nconst char* put_symbol(const char* symbols, const char* name, const char* ty);\nint has_symbol(const char* symbols, const char* name);\nconst char* lookup_symbol(const char* symbols, const char* name);\nconst char* type_i32();\nconst char* type_i64();\nconst char* type_bool();\nconst char* type_string();\nconst char* type_char();\nconst char* type_unknown();\nconst char* infer_expr_type_with_symbols(const char* expr, const char* locals);\nconst char* infer_expr_type(const char* expr);\nconst char* line0(const char* text);\nconst char* line1(const char* text);\nconst char* line2(const char* text);\nconst char* line3(const char* text);\nconst char* line4(const char* text);\nconst char* lex(const char* source);\nconst char* parse_program(const char* stream);\nconst char* check_program(const char* tree);\nconst char* generate_c(const char* tree);\nconst char* generate_ir(const char* tree);\n\n";
+    return "const char* append_token(const char* stream, const char* kind, const char* text);\nconst char* append_char_token(const char* stream, const char* kind, char value);\nconst char* empty_symbols();\nconst char* add_symbol(const char* symbols, const char* name, const char* ty);\nconst char* put_symbol(const char* symbols, const char* name, const char* ty);\nint has_symbol(const char* symbols, const char* name);\nconst char* lookup_symbol(const char* symbols, const char* name);\nconst char* type_i32();\nconst char* type_i64();\nconst char* type_bool();\nconst char* type_string();\nconst char* type_char();\nconst char* type_unknown();\nconst char* infer_expr_type_with_symbols(const char* expr, const char* locals);\nconst char* infer_expr_type(const char* expr);\nconst char* strip_pos(const char* text);\nconst char* line0(const char* text);\nconst char* line1(const char* text);\nconst char* line2(const char* text);\nconst char* line3(const char* text);\nconst char* line4(const char* text);\nconst char* lex(const char* source);\nconst char* parse_program(const char* stream);\nconst char* check_program(const char* tree);\nconst char* generate_c(const char* tree);\nconst char* generate_ir(const char* tree);\n\n";
 }
 
 fn runtime_builtin_aliases(): string {
