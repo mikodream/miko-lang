@@ -24,6 +24,8 @@ long long miko_file_open_handle(const char* path, const char* mode);
 char* miko_file_read_handle(long long handle);
 int miko_file_write_handle(long long handle, const char* content);
 int miko_file_close_handle(long long handle);
+int miko_file_is_open_handle(long long handle);
+void miko_file_destroy_handle(long long handle);
 
 #ifdef __cplusplus
 }

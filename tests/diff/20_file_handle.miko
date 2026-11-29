@@ -4,10 +4,15 @@ fn main() {
     let wrote: bool = file_write(handle, "miko");
     let closed: bool = file_close(handle);
     let reader: i64 = file_open(path, "rb");
+    let reader_open: bool = file_is_open(reader);
     let text = file_read(reader);
     let reader_closed: bool = file_close(reader);
+    let reader_open_after: bool = file_is_open(reader);
+    file_destroy(reader);
     print(wrote);
     print(closed);
+    print(reader_open);
     print(text);
     print(reader_closed);
+    print(reader_open_after);
 }

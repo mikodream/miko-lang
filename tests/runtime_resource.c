@@ -20,6 +20,7 @@ int main(void) {
     if (miko_file_close(file) != 0) {
         return 4;
     }
+    miko_file_destroy(file);
 
     file = miko_file_open(path, "rb");
     if (file == NULL) {

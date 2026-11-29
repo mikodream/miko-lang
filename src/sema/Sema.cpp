@@ -714,6 +714,16 @@ Type Sema::inferExpr(const Expr& expression) {
             return Type(TypeKind::Bool);
         }
 
+        if (builtinName == "file_is_open") {
+            if (call->arguments().size() != 1) { report(*call, "file_is_open expects exactly one argument"); return Type(TypeKind::Bool); }
+            inferExpr(*call->arguments()[0]);
+            return Type(TypeKind::Bool);
+        }
+        if (builtinName == "file_destroy") {
+            if (call->arguments().size() != 1) { report(*call, "file_destroy expects exactly one argument"); return Type::voidType(); }
+            inferExpr(*call->arguments()[0]);
+            return Type::voidType();
+        }
         if (builtinName == "file_close") {
             if (call->arguments().size() != 1) {
                 report(*call, "file_close expects exactly one argument");

@@ -314,6 +314,9 @@ private:
         fileWrite_ = llvm::Function::Create(fileWriteType, llvm::Function::ExternalLinkage, "miko_file_write_handle", module_.get());
         auto* fileCloseType = llvm::FunctionType::get(int32Type, {int64Type}, false);
         fileClose_ = llvm::Function::Create(fileCloseType, llvm::Function::ExternalLinkage, "miko_file_close_handle", module_.get());
+        fileIsOpen_ = llvm::Function::Create(fileCloseType, llvm::Function::ExternalLinkage, "miko_file_is_open_handle", module_.get());
+        auto* fileDestroyType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_), {int64Type}, false);
+        fileDestroy_ = llvm::Function::Create(fileDestroyType, llvm::Function::ExternalLinkage, "miko_file_destroy_handle", module_.get());
 
         auto* argAtType = llvm::FunctionType::get(ptrType, {int64Type}, false);
         argAt_ = llvm::Function::Create(argAtType, llvm::Function::ExternalLinkage, "miko_arg_at", module_.get());
@@ -1640,6 +1643,16 @@ private:
             return {success, Type(TypeKind::Bool)};
         }
 
+        if (builtinName == "file_is_open") {
+            ValueInfo handle = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64));
+            llvm::Value* result = builder_.CreateCall(fileIsOpen_, {handle.value}, "file_is_open.result");
+            return {builder_.CreateICmpNE(result, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0)), Type(TypeKind::Bool)};
+        }
+        if (builtinName == "file_destroy") {
+            ValueInfo handle = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64));
+            builder_.CreateCall(fileDestroy_, {handle.value});
+            return {nullptr, Type::voidType()};
+        }
         if (builtinName == "file_close") {
             if (expression.arguments().size() != 1) {
                 throw std::runtime_error("file_close expects exactly one argument");
@@ -2237,8 +2250,11 @@ private:
             if (builtinName == "file_read") {
                 return Type(TypeKind::String);
             }
-            if (builtinName == "file_write" || builtinName == "file_close") {
+            if (builtinName == "file_write" || builtinName == "file_close" || builtinName == "file_is_open") {
                 return Type(TypeKind::Bool);
+            }
+            if (builtinName == "file_destroy") {
+                return Type::voidType();
             }
             if (builtinName == "seed_i64") {
                 return Type::voidType();
@@ -2646,6 +2662,8 @@ private:
     llvm::Function* fileRead_ = nullptr;
     llvm::Function* fileWrite_ = nullptr;
     llvm::Function* fileClose_ = nullptr;
+    llvm::Function* fileIsOpen_ = nullptr;
+    llvm::Function* fileDestroy_ = nullptr;
     llvm::Function* argAt_ = nullptr;
     llvm::Function* strcmp_ = nullptr;
     llvm::Function* runCommand_ = nullptr;

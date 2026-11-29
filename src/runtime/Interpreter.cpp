@@ -270,9 +270,23 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
             return Value::boolean(false);
         }
         it->second->close();
-        const bool closed = static_cast<bool>(*it->second);
-        openFiles_.erase(it);
-        return Value::boolean(closed);
+        return Value::boolean(!it->second->is_open());
+    }
+
+    if (builtinName == "file_is_open") {
+        if (arguments.size() != 1) {
+            throw std::runtime_error("file_is_open expects exactly one argument");
+        }
+        const auto it = openFiles_.find(arguments[0].asInteger());
+        return Value::boolean(it != openFiles_.end() && it->second->is_open());
+    }
+
+    if (builtinName == "file_destroy") {
+        if (arguments.size() != 1) {
+            throw std::runtime_error("file_destroy expects exactly one argument");
+        }
+        openFiles_.erase(arguments[0].asInteger());
+        return Value::voidValue();
     }
 
     if (builtinName == "seed_i64") {

@@ -953,9 +953,15 @@ int miko_file_close_handle(long long handle) {
     if (file == NULL) {
         return 0;
     }
-    int result = miko_file_close(file);
-    miko_file_destroy(file);
-    return result;
+    return miko_file_close(file);
+}
+
+int miko_file_is_open_handle(long long handle) {
+    return miko_file_is_open((MikoFile*)(intptr_t)handle);
+}
+
+void miko_file_destroy_handle(long long handle) {
+    miko_file_destroy((MikoFile*)(intptr_t)handle);
 }
 
 // 1 when the path can be opened for reading, 0 otherwise.

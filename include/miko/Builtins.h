@@ -27,6 +27,8 @@ inline bool isBuiltinFunctionName(std::string_view name) {
         || name == "file_read"
         || name == "file_write"
         || name == "file_close"
+        || name == "file_is_open"
+        || name == "file_destroy"
         || name == "run_command"
         || name == "seed_i64"
         || name == "rand_i64"
