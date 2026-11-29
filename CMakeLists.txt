@@ -1379,3 +1379,92 @@ set_tests_properties(miko_stdlib_diff PROPERTIES
     LABELS p0-stdlib
     SKIP_RETURN_CODE 78
 )
+
+# ---------------------------------------------------------------- installation
+#
+# What a release package contains, defined once.
+#
+# The release workflow assembles the same layout by hand today (release.yml, "Assemble
+# the package"), and a hand-written list in a workflow drifts from the build system the
+# moment either changes. MIKO_INSTALL_FILES below is the list; install() consumes it,
+# tools/package-check.ps1 asserts against it, and CPack archives whatever install()
+# placed, so no third copy exists to fall out of step.
+#
+# The layout is flat on purpose, and it is not cosmetic: the compiler resolves
+# runtime/miko_runtime.c when linking and stdlib/core/*.miko for imports, both relative
+# to itself. Those paths have to hold in the installed tree or the binary is inert.
+set(MIKO_INSTALL_FILES
+    "miko-link.sh"
+    "runtime/miko_runtime.c"
+    "runtime/miko_runtime.h"
+    "miko.toolchain"
+)
+if(WIN32)
+    # The Windows link script is a .bat; the Unix one is not shipped there, and vice
+    # versa. Listing both unconditionally would install a file whose extension the shell
+    # on that platform cannot use, and a package that contains a broken entry point is
+    # worse than one that omits it.
+    list(REMOVE_ITEM MIKO_INSTALL_FILES "miko-link.sh")
+    list(APPEND MIKO_INSTALL_FILES "miko-link.bat")
+endif()
+
+# Root, not bin/, and that is not a style choice. The compiler resolves
+# runtime/miko_runtime.c when linking and stdlib/core/*.miko for imports relative to
+# itself, so a binary in bin/ with runtime/ at the root finds neither: the package would
+# install cleanly and then fail on the first program. The installed tree has to have the
+# shape the compiler expects, and tools/package-check.ps1 fails when the two disagree.
+install(TARGETS miko RUNTIME DESTINATION ".")
+
+# The link script and toolchain descriptor live in dist/ in a checkout, which is also
+# what dist/miko.toolchain points at; in a package they sit beside the binary.
+if(WIN32)
+    install(PROGRAMS dist/miko-link.bat DESTINATION ".")
+else()
+    install(PROGRAMS dist/miko-link.sh DESTINATION ".")
+endif()
+install(FILES dist/miko.toolchain DESTINATION ".")
+install(FILES runtime/miko_runtime.c runtime/miko_runtime.h DESTINATION runtime)
+install(DIRECTORY stdlib/core DESTINATION stdlib)
+
+# The compiler's own sources, which --self reads, and the documents a package should
+# carry. Optional on purpose: a source tarball built where a doc is missing should not
+# fail to configure, but whatever is present must land.
+install(DIRECTORY compiler/ DESTINATION compiler FILES_MATCHING PATTERN "*.miko")
+foreach(_doc README.md BUILD.md TUTORIAL.md BOOTSTRAP.md ROADMAP.md LICENSE)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_doc}")
+        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_doc}" DESTINATION ".")
+    endif()
+endforeach()
+install(DIRECTORY tests DESTINATION "." OPTIONAL)
+
+# BUILDINFO describes the build that produced the binary, so it belongs with the binary
+# rather than in a doc directory nobody reads.
+install(FILES "${CMAKE_BINARY_DIR}/BUILDINFO" DESTINATION ".")
+
+# The install manifest is what a user has instead of an uninstaller. CPack has no
+# uninstall target and inventing one from a generated script is the kind of half-finished
+# convenience that breaks on the first upgrade; the honest answer is to say so and point
+# at the manifest. cmake_install.cmake records every file, so removal is mechanical.
+install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/UNINSTALL.md"
+    DESTINATION "."
+    OPTIONAL)
+
+# ---------------------------------------------------------------------- CPack
+#
+# Version comes from MIKO_VERSION, the same variable --version and BUILDINFO read, so a
+# bump cannot reach one and miss the others. tools/package-check.ps1 asserts the package
+# name and the binary agree, because "the same variable" is a claim worth testing rather
+# than trusting.
+set(CPACK_PACKAGE_NAME "miko")
+set(CPACK_PACKAGE_VERSION "${MIKO_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "miko, a self-hosted statically typed language")
+set(CPACK_PACKAGE_VENDOR "miko")
+set(CPACK_GENERATOR "TGZ;ZIP")
+set(CPACK_PACKAGE_FILE_NAME
+    "miko-${MIKO_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+# The install tree is the package: no component split, because a package that can be
+# installed in pieces can be installed incompletely, and this binary needs its runtime
+# next to it to do anything at all.
+set(CPACK_MONOLITHIC_INSTALL ON)
+include(CPack)
