@@ -98,6 +98,27 @@ print(len(r.value)); // 0
 这条很重要：它说明"返回 struct 但不导出类型名"是可用的用法（与 `StringMap` 同构 —— 用户写 `let m = map_new()`，从不写 `StringMap`）。
 所以 `struct-flag` 不需要把类型变成 `pub`，也就不需要动可见性规则。
 
+**A2 判据的可表达范围（实测，2026-11-30）**：用当前 API 复现"缺键 vs 空串"：
+
+```miko
+let m = c.map_new();
+c.map_set(m, "k", "");          // 键存在，值是空串
+print(c.map_has(m, "k"));       // interp: true
+print(len(c.map_get(m, "k")));  // interp: 0
+```
+
+`true | 0` —— **`map_get` 的返回值与缺键时完全相同**，这就是要解决的问题的可执行证据。
+
+但同一个文件在 self 上是：
+
+```
+codegen_ll: vec<T> is not supported by the LLVM IR backend (no runtime support yet)
+exit=1
+```
+
+**所以 A2 只能是 `[backends=interp,cpp-llvm]` 用例**：`map_lookup` 继承 `core.collections` 已有的 vec 边界（`STDLIB_API.md` 矩阵里整个模块标 self ✗）。
+这一点必须写在用例里，否则 self 列会报 `UNEXPECTED-PASS` —— 与 `vec` 用例同一个处理方式。
+
 ### 1.6 机器可读输出：`difftest` 有 `-Json`，`stdlib-diff` 没有
 
 * `difftest.ps1:127` 有 `[switch]$Json`，`:243`/`:877` 输出 `ConvertTo-Json`。
