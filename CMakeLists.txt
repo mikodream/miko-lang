@@ -522,12 +522,36 @@ if(GIT_FOUND)
         ERROR_QUIET
         RESULT_VARIABLE _miko_commit_rc)
     if(_miko_commit_rc EQUAL 0 AND _miko_commit)
+        # Dirty means "a tracked file differs from HEAD", and only that.
+        #
+        # This used to be `git status --porcelain` with the output tested for non-emptiness, which
+        # counts untracked files too. This repository keeps deliberately-untracked documents
+        # (docs/TASK_QUEUE.md and others), so that test was true on every build: `-dirty` was
+        # always appended and carried no information. A flag that is always set cannot say
+        # "actually not dirty" either - it becomes decoration.
+        #
+        # Refreshing the index first is not optional. diff-index reads the stat cache, and a file
+        # whose content is identical but whose mtime changed - a `git checkout -- <file>`, or an
+        # editor save that wrote the same bytes - is reported as modified until the cache is
+        # refreshed. Without this step the flag would fire for the wrong reason, which is the same
+        # defect in the opposite direction.
         execute_process(
-            COMMAND "${GIT_EXECUTABLE}" status --porcelain
+            COMMAND "${GIT_EXECUTABLE}" update-index -q --refresh
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _miko_dirty
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET)
+            OUTPUT_QUIET ERROR_QUIET)
+
+        # diff-index --quiet exits 0 when the tracked tree matches HEAD and 1 when it does not, so
+        # the result variable is the answer. Do not test its output for emptiness: --quiet writes
+        # none either way, and that test would be vacuously false.
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" diff-index --quiet HEAD --
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            RESULT_VARIABLE _miko_dirty_rc
+            OUTPUT_QUIET ERROR_QUIET)
+        set(_miko_dirty "")
+        if(NOT _miko_dirty_rc EQUAL 0)
+            set(_miko_dirty "dirty")
+        endif()
         set(MIKO_BUILD_COMMIT "${_miko_commit}")
         if(_miko_dirty)
             # A dirty tree means the binary is not reproducible from any commit, which
