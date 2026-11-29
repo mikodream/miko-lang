@@ -240,26 +240,84 @@ jobs:
             throw "bootstrap failed: generations did not converge"
           }
 
-      - name: Debug information reaches the IR
+      # The tier is chosen from a measurement, not from an assumption about the runner.
+      #
+      # This step used to be unconditionally -IROnly, with the reason recorded as "which
+      # linker dist/miko-link.bat selects on that runner is not yet gated (T8)". That was
+      # honest then and would be a permanent weak tier now: an IR-only check never finds out
+      # whether debug sections survive the link, which is exactly where they get lost.
+      #
+      # `miko doctor` now asks clang which linker it will drive, so the tier follows the
+      # answer:
+      #   lld-link   clang driving lld-link preserves DWARF through COFF - measured on this
+      #              project's own machine - so the full executable check applies.
+      #   link.exe   the MSVC linker drops debug sections, so asserting DWARF in the binary
+      #              would report a fact about the linker rather than about the compiler.
+      #              The IR tier is the honest one, and the report says which linker caused it.
+      #   anything   doctor could not identify the linker, so nothing is known about the
+      #   else       binary tier. That is an environment answer, not a compiler verdict: it
+      #              fails the step, because reporting a tier chosen from an unknown is the
+      #              defect this whole arrangement exists to avoid.
+      - name: Debug information reaches the IR, and the executable where the linker allows
         shell: pwsh
         run: |
-          # Debug info is easy to lose without noticing: difftest compares stdout,
-          # so a program that runs correctly but carries no debug info passes
-          # everything above.
-          #
-          # -IROnly because of what this job can observe. It links through the MSVC
-          # toolchain, and the executables that produces here have no debug sections
-          # at all - not DWARF, not even CodeView - so asserting that DWARF arrived
-          # in the binary would report a fact about the linker. What the compiler
-          # controls is the metadata in the IR, and that is what this checks. The
-          # release job links with llvm-mingw and asserts the full path, sections
-          # and line table included.
-          pwsh -NoProfile -File tools\dwarfcheck.ps1 -RepoRoot . -IROnly
-          # 78 means a prerequisite was missing, which is not a compiler defect and
-          # must not be reported as "the check failed". Nothing was verified in that
-          # case, so the step still stops - it just says which of the two happened.
+          $binary = 'build-vs-llvm\Release\miko.exe'
+          if (-not (Test-Path $binary)) { throw "$binary not found - the build step did not produce it" }
+          $doctor = & $binary --doctor 2>&1 | Out-String
+          Write-Host $doctor
+          $linker = 'unknown'
+          if ($doctor -match '(?m)^\s*linker:\s*(\S+)') { $linker = $Matches[1] }
+          Write-Host "doctor reports linker=$linker"
+
+          if ($linker -eq 'lld-link') {
+            Write-Host 'lld-link preserves DWARF through COFF: running the full executable check'
+            pwsh -NoProfile -File tools\dwarfcheck.ps1 -RepoRoot .
+          } elseif ($linker -eq 'link.exe') {
+            Write-Host 'the MSVC linker drops debug sections, so the binary tier cannot assert DWARF:'
+            Write-Host '  running the IR tier, which is what the compiler itself controls'
+            pwsh -NoProfile -File tools\dwarfcheck.ps1 -RepoRoot . -IROnly
+          } else {
+            throw "doctor could not identify the linker ('$linker'), so no honest tier can be chosen for this runner"
+          }
+          # 78 means a prerequisite was missing, which is not a compiler defect and must not
+          # be reported as "the check failed". Nothing was verified in that case, so the step
+          # still stops - it just says which of the two happened.
           if ($LASTEXITCODE -eq 78) { throw "dwarf check: the build environment is not ready (EX_CONFIG)" }
           if ($LASTEXITCODE -ne 0) { throw "dwarf check failed" }
+
+      # Two labels, both of them tests about the instruments rather than about the language:
+      # `packaging` asks whether an installed prefix is complete and self-consistent, and
+      # `harness-selftest` asks whether the linker parser, the bootstrap case classifier and
+      # the registration itself still hold. They run here, and not only when someone
+      # remembers, because a registered test that CI never runs is the same defect as one
+      # that silently skips: present in the list, absent from the evidence.
+      #
+      # No test in either label carries SKIP_RETURN_CODE, so a missing prerequisite is a
+      # failure that names the command to run. The "Skipped" belt below should therefore
+      # never fire - it is here because "should never" is what every silent-green bug in
+      # this project was saying right up until it fired.
+      - name: Packaging and harness self-tests
+        shell: pwsh
+        run: |
+          $labels = @('packaging', 'harness-selftest')
+          $failed = @()
+          foreach ($label in $labels) {
+            Write-Host "=== ctest -C Release -L $label ==="
+            $output = ctest -C Release -L $label --output-on-failure 2>&1 | Out-String
+            $status = $LASTEXITCODE
+            Write-Host $output
+            if ($output -match 'Skipped') {
+              $failed += "$label reported a Skipped test; nothing in these labels may skip"
+            }
+            if ($status -ne 0) {
+              $failed += "$label failed (ctest exit $status)"
+            }
+          }
+          if ($failed.Count -gt 0) {
+            foreach ($reason in $failed) { Write-Host "::error::$reason" }
+            throw ($failed -join '; ')
+          }
+          Write-Host "packaging and harness-selftest both passed"
 
       - name: Keep the artefacts on failure
         if: failure()
@@ -364,9 +422,9 @@ jobs:
 
       # Full check here, not -IROnly: this job links with the same clang that produced
       # the IR, so DWARF sections and the line table are expected to survive into the
-      # executable. The Windows job asks for the IR tier instead, not because Windows
-      # cannot carry DWARF - clang driving lld-link preserves it - but because which
-      # linker dist/miko-link.bat selects on that runner is not yet gated (T8).
+      # executable. The Windows job used to ask for the IR tier for a different reason -
+      # that which linker it would select was not gated - and now chooses its tier from
+      # what `miko doctor` measures instead.
       - name: Debug information survives into the executable
         run: |
           set +e
@@ -383,6 +441,35 @@ jobs:
 
       - name: Bootstrap the self-hosted compiler
         run: pwsh -NoProfile -File tools/bootstrap.ps1 -RepoRoot . -Generations 3
+
+      # Same two labels as the Windows job, for the same reason: a registered test that CI
+      # never runs is present in the list and absent from the evidence. This lane is also
+      # where the packaging checks earn their keep, because the install layout is the one
+      # thing that must hold on a platform without `miko-link.bat`.
+      #
+      # ctest here is single-config (Ninja), so -C is not needed and is not passed.
+      - name: Packaging and harness self-tests
+        run: |
+          set +e
+          failed=""
+          for label in packaging harness-selftest; do
+            echo "=== ctest -L $label ==="
+            output=$(ctest -L "$label" --output-on-failure 2>&1)
+            status=$?
+            echo "$output"
+            if echo "$output" | grep -q 'Skipped'; then
+              failed="$failed; $label reported a Skipped test, nothing in these labels may skip"
+            fi
+            if [ $status -ne 0 ]; then
+              failed="$failed; $label failed (ctest exit $status)"
+            fi
+          done
+          set -e
+          if [ -n "$failed" ]; then
+            echo "::error::$failed"
+            exit 1
+          fi
+          echo "packaging and harness-selftest both passed"
 
       - name: Publish the fixed-point ledger
         if: always()
