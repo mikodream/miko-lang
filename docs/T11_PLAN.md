@@ -587,3 +587,140 @@ T11 的完成定义不该是"§15 看起来对了"（那不可判）。三条可
 `§15` 重写、`§8.4` 字节语义补段、`§24` 末尾新增节 —— 按裁定本轮不动。
 `§14.2` 目前就地承担字节单位的说明；等 `§8.4` 补上之后，`§14.2` 应改为**指针**，
 全文只留一处权威表述（§4.3 末尾那条规矩）。
+
+---
+
+## 10. 生成脚本（Lead 要求：脚本本身必须记下来，否则"生成"退化成手抄）
+
+三段脚本都是在仓库根目录跑的 PowerShell，无外部依赖。**它们不是 `tools/` 下的工具**（本席位无 `tools/**` 写权限），
+但正文足够复制粘贴即用。建议由工具链席位提升为 `tools/doc-coverage.ps1`，并接进门禁（见 §6 判据 1、2）。
+
+### 10.1 内置覆盖率（§14，从 `BUILTIN_SPEC_INVENTORY.md` 生成）
+
+```powershell
+$inv = 'docs\BUILTIN_SPEC_INVENTORY.md'; $tut = 'TUTORIAL.md'
+$names = @()
+foreach ($line in (Get-Content $inv -Encoding UTF8)) { if ($line -match '^\|\s*`([a-z0-9_]+)`\s*\|') { $names += $Matches[1] } }
+$names = $names | Sort-Object -Unique
+$t = Get-Content $tut -Encoding UTF8
+$s = ($t | Select-String -Pattern '^## 14\. ' | Select-Object -First 1).LineNumber
+$e = ($t | Select-String -Pattern '^## 15\. ' | Select-Object -First 1).LineNumber
+$sec = ($t[($s-1)..($e-2)]) -join "`n"
+$missing = @()
+foreach ($n in $names) {
+  if ($sec -match ("``" + [regex]::Escape($n) + "``") -or $sec -match ("``" + [regex]::Escape($n) + "\(")) { } else { $missing += $n }
+}
+"清单: $($names.Count) 项；§14 覆盖: $($names.Count - $missing.Count) 项"
+if ($missing.Count) { "缺失: $($missing -join ', ')" } else { "缺失: 无" }
+```
+
+### 10.2 stdlib 导出覆盖率（§15，从 `stdlib/core/*.miko` 生成）
+
+```powershell
+$t = Get-Content 'TUTORIAL.md' -Encoding UTF8
+$s = ($t | Select-String -Pattern '^## 15\. ' | Select-Object -First 1).LineNumber
+$e = ($t | Select-String -Pattern '^## 16\. ' | Select-Object -First 1).LineNumber
+$sec = ($t[($s-1)..($e-2)]) -join "`n"
+$names = New-Object System.Collections.Generic.List[string]
+foreach ($f in 'collections','io','math','string') {
+  # 注意：Select-String 不填充 $Matches，必须读 $_.Matches
+  foreach ($h in (Select-String -Path "stdlib\core\$f.miko" -Pattern '^pub fn ([a-zA-Z0-9_]+)')) { $names.Add($h.Matches[0].Groups[1].Value) }
+}
+$names = $names | Sort-Object -Unique
+$missing = @()
+foreach ($n in $names) { if ($sec -notmatch ('\b' + [regex]::Escape($n) + '\b')) { $missing += $n } }
+"stdlib 导出总数: $($names.Count)；§15 覆盖: $($names.Count - $missing.Count)"
+if ($missing.Count) { "缺失: $($missing -join ', ')" } else { "缺失: 无" }
+```
+
+**踩过的坑记在这里**：第一版写成 `foreach ($m in (Select-String ...)) { $names += $Matches[1] }`，
+输出"导出总数 0、缺失无"——`Select-String` **不填充 `$Matches`**（那是 `-match` 的行为），
+于是把"文档漏了 57 个函数"和"脚本抽不出名字"显示成了同一个结果。
+**一个报"全部覆盖"的检查，必须先证明它有能力报"没覆盖"** —— 见 §6 判据 1 的能红构造。
+
+### 10.3 示例块抽取 + 三引擎执行（§14/§15 通用）
+
+```powershell
+# 抽取某节内的所有 ```miko 块并逐个跑（interp / cpp / self）
+$t = Get-Content 'TUTORIAL.md' -Encoding UTF8
+$s = ($t | Select-String -Pattern '^## 15\. ' | Select-Object -First 1).LineNumber
+$e = ($t | Select-String -Pattern '^## 16\. ' | Select-Object -First 1).LineNumber
+$sec = $t[($s-1)..($e-2)]
+$blocks = @(); $cur = $null; $inmiko = $false
+foreach ($line in $sec) {
+  if ($line -match '^```miko') { $inmiko = $true; $cur = @(); continue }
+  if ($inmiko -and $line -match '^```') { $inmiko = $false; if ($cur.Count) { $blocks += ,@($cur) }; continue }
+  if ($inmiko) { $cur += $line }
+}
+"代码块数: $($blocks.Count)"   # 逐个写盘 → interp / cpp(clang -c + gcc link) / self(--emit-ir + link)
+```
+
+**为什么要有这一段**：§15 一共 5 个 `miko` 块，其中 1 个是模块片段（不是程序，文档已注明），
+4 个是程序。**手工挑着跑会漏**，而"漏跑"正是本轮所有文档失真的共同成因。
+
+---
+
+## 11. §15 实施记录（第三步）
+
+`§15` 从 64 行（`:915-978`）重写为 **152 行（`:915-1066`）**，五小节：
+
+| 小节 | 内容 | 依据 |
+|---|---|---|
+| 15.1 标准库有什么 | 4 模块 / **57 导出函数** / 2 映射表类型；逐模块列全名；`map_*`/`int_map_*` 成对；两个类型**不导出**（别写 `let m: StringMap`）+ 可跑的 collections 示例；`vec<string>` 边界（self 上明确报错） | 脚本 §10.2；`stdlib/core/*.miko`；`STDLIB_API.md` P0-STD-003 |
+| 15.2 import 的写法 | 模块名形式 / 显式别名 / 字符串路径形式（`text` 块）；字符串路径在 self 上**会失败**（T19），措辞落在实现而非语法 | 实测三引擎；`T11_PLAN.md` §4.1 |
+| 15.3 导出与私有 | `pub fn` 才导出；越界调用报 `does not export function`；指向 `packages/acme/src/math.miko` 这个真实实例 | 实测 |
+| 15.4 包的查找顺序 | `packages/` 是**标准库根的兄弟目录**；`src/` 优先再包根；`main.miko` 规则；**向上找 + 双哨兵 + 不兜底 cwd**；**不要把自己的目录命名为 `stdlib`**；可跑的包示例 | `src/main.cpp:461-473`（双哨兵）、`:475-502`（向上/不兜底/抛错）、`:520-556`（顺序）；实测 |
+| 15.5 引擎差异看哪里 | 指针：唯一声明处 `docs/STDLIB_API.md` | 分工表 §5 |
+
+### 11.1 每个示例的实跑输出（原样抽取，三引擎）
+
+```text
+块 1 import core.collections as c;   interp: 1 / v      cpp: 1 / v      self: 无 IR，exit=1
+                                                                        诊断: codegen_ll: vec<T> is not supported by the LLVM IR backend
+块 2 import core.math;               interp: 10         cpp: 10         self: 10
+块 3 import core.math as m;          interp: 9          cpp: 9          self: 9
+块 4 pub/私有片段                    模块片段，非程序（文档已注明），不执行
+块 5 import acme.math as pkg;        interp: 24         cpp: 24         self: 24
+```
+
+块 1 的 self 行为是**已声明边界**（`vec<T>` 无运行时），且是**响亮失败**：无 IR、exit 1、两条诊断，
+没有 `success`、没有非法 IR。这正是 §15.1 里那句话的实测依据。
+
+### 11.2 57/57 覆盖（脚本输出）
+
+```text
+§15 行范围: 915 .. 1066（共 152 行）
+stdlib 导出总数: 57
+§15 覆盖: 57 / 57
+缺失: 无 —— 57/57 全部出现
+core.collections : 16    core.io : 3    core.math : 16    core.string : 22
+```
+
+### 11.3 硬约束遵守（Lead 裁定二）
+
+按"只展示一个，什么都不说"处理：§15 每个 `miko` 示例都只 import 一个模块。
+全文检查（在 §15 范围内 grep）：`多模块` / `多个模块` / `只能导入` / `只能导` / `一次导入` / `多个 import` / `导入多个`
+—— **全部 0 命中**。既没有暗示"多模块不可用"，也没有宣称"可以导入多个模块"。
+
+### 11.4 待办台账的两条（格式备好，请 Lead 决定由谁落笔）
+
+`docs/TASK_QUEUE.md` 头部写明"Lead 维护"，且该文件**未纳入 git**（`git ls-files` 不认它）。
+本席位不擅改他人维护且无版本保护的文件，因此把两条按该文件的列格式（`| 编号 | 任务 | 席位 | 问题 | 验收 | 状态 |`）备好：
+
+```text
+| T19b | 自举前端多模块导入丢模块体：同文件内导入两个模块时，**后导入者**的函数被调用但不生成定义，
+        产物 IR 非法（`use of undefined value '@string__string_concat'`），却仍打印 `success`、exit 0 | frontend |
+        多模块程序在 self 上产出非法 IR 且无诊断，属"失败后宣布成功"族（T18 找错根 / T19 路径没解析 / T19b 丢模块体） |
+        两个模块以两种顺序导入，各自 IR 合法且运行正确；任一顺序产非法 IR 即红；且不得出现 `success` |
+        已立（Lead，排在 T19 之后） |
+
+| F1 | `struct` 与 `enum` 的尾分隔符规则不一致：`enum C { A, B }` 可省尾分隔符，`struct P { x: i64 }` 不行
+        （`expected ';' or ',' after struct field`） | frontend / T9 |
+        用户（尤其来自其他语言者）会写 `{ x: i64 }`；两种花括号声明形状不一致 |
+        **需前端席位裁定这是解析器细节还是刻意语法设计**；裁定前两侧都不许单边改 |
+        待前端裁 |
+```
+
+**为什么不进 `tools/known-defects.psd1`**：那份台账的键是 **(用例名, 单个 Backend, Kind)**
+（`tools/difftest.ps1:782-783` 逐条等值匹配）。F1 与 T19b 目前**都没有对应用例**，
+硬塞进去会立刻触发 `STALE-LEDGER`（`:794-799`）。**先有用例，才有台账条目** —— 顺序不能倒。

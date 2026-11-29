@@ -914,33 +914,75 @@ fn main() {
 
 ## 15. 模块和标准库
 
-miko 支持 `import` 导入标准库模块：
+miko 的模块有两个来源：标准库（`stdlib/`）和你自己的包（`packages/`），都用 `import` 引入。
+
+### 15.1 标准库有什么
+
+标准库当前是 4 个模块，共 **57 个导出函数**：
+
+| 模块 | 导出函数数 | 内容 |
+|---|---|---|
+| `core.collections` | 16 | 字符串键、整数键两种映射表 |
+| `core.io` | 3 | 读一行、打印一行、错误输出一行 |
+| `core.math` | 16 | 取极值、绝对值、夹取、gcd/lcm、幂、奇偶 |
+| `core.string` | 22 | 前后缀判断、查找、trim、大小写、替换、分割与拼接、padding |
+
+逐个列出来，省得你猜有没有：
+
+```text
+core.collections  map_new int_map_new map_len int_map_len map_has int_map_has
+                  map_get int_map_get map_get_or int_map_get_or
+                  map_set int_map_set map_remove int_map_remove
+                  map_keys int_map_keys
+core.io           read_line print_line eprint_line
+core.math         max_i32 min_i32 abs_i32 clamp_i32  max_i64 min_i64 abs_i64 clamp_i64
+                  abs_f64 max_f64 min_f64  gcd_i64 lcm_i64 pow_i64 is_even_i64 is_odd_i64
+core.string       starts_with ends_with contains index_of  is_space_char is_digit_char is_alpha_char
+                  trim_start trim_end trim  upper lower replace  split join repeat reverse
+                  pad_start pad_end  string_len string_eq string_concat
+```
+
+`core.collections` 是一对一套的：`map_*` 操作字符串映射表（键和值都是 `string`），
+`int_map_*` 操作整数映射表（键 `string`、值 `i64`）。
+
+这两个映射表类型**不导出**，所以不要写 `let m: StringMap`。用 `map_new()` / `int_map_new()` 建表，
+让返回类型自己推断出来：
 
 ```miko
-import core.math as math;
-import core.string;
+import core.collections as c;
 
 fn main() {
-    print(math.max_i32(10, 3));
-    print(string.string_concat("hello ", "miko"));
+    let m = c.map_new();
+    c.map_set(m, "k", "v");
+    print(c.map_len(m));
+    print(c.map_get(m, "k"));
 }
 ```
 
-标准库文件位于 `stdlib/` 目录。`import core.math;` 会解析到：
+输出 `1` 和 `v`。
+
+**引擎差异（已声明）**：`core.collections` 内部依赖 `vec<string>`，而 `vec<T>` 在自举编译器上没有运行时支持
+（`docs/STDLIB_API.md` 的 P0-STD-003，路线 c）。所以导入它在 self 上会**明确报错并退出非零**：
 
 ```text
-stdlib/core/math.miko
+codegen_ll: vec<T> is not supported by the LLVM IR backend (no runtime support yet)
 ```
 
-当前已提供：
+它会停，不会给你错数据。`core.string` 里的 `split` / `join` 同样依赖 `vec<string>`，边界相同。
 
-```text
-core.math    max_i32, min_i32, abs_i32, clamp_i32
-core.string  string_len, string_eq, string_concat
-core.io      read_line, print_line
+### 15.2 import 的写法
+
+模块名形式，命名空间默认取路径最后一段：
+
+```miko
+import core.math;
+
+fn main() {
+    print(math.max_i32(10, 3));
+}
 ```
 
-导入模块默认使用最后一段作为命名空间别名，例如 `import core.string;` 后通过 `string.string_len("miko")` 调用。也可以显式写别名：
+显式指定别名：
 
 ```miko
 import core.math as m;
@@ -950,7 +992,21 @@ fn main() {
 }
 ```
 
-模块中的函数默认私有，只有 `pub fn` 会导出给其他文件：
+字符串路径形式，路径相对于**导入者所在的目录**：
+
+```text
+import "../some_file.miko" as local;
+```
+
+这种形式必须写 `as`，因为没有点分路径可以推出命名空间。
+
+**引擎差异**：字符串路径形式在自举编译器（self）上目前**会失败**，报 `cannot find module`；
+解释器和 C++ 原生编译可用。这是实现还没跟上，不是语法不允许 —— 缺陷登记为 T19
+（见 `docs/T11_PLAN.md` §4.1），修好后本节改为三引擎一致。
+
+### 15.3 导出与私有
+
+模块文件里的函数默认私有，只有 `pub fn` 会导出给其他文件：
 
 ```miko
 fn helper(value: i32): i32 {
@@ -962,20 +1018,51 @@ pub fn exported(value: i32): i32 {
 }
 ```
 
-也支持导入相对路径：
+（上面是一个**模块文件**的内容，不是能独立运行的程序。）
 
-```miko
-import "../some_file.miko" as local;
-```
-
-包放在 `packages/` 目录下。`import acme.math as pkg;` 会依次查找：
+从外面调用没有导出的函数会被拒，错误点明是导出问题而不是拼写问题：
 
 ```text
-packages/acme/src/math.miko
-packages/acme/math.miko
+error: module alias 'pkg' does not export function 'adjust'
 ```
 
-如果只写 `import acme;`，会查找 `packages/acme/src/main.miko` 或 `packages/acme/main.miko`。编译器会把命名空间调用重写为内部唯一符号，所以不同模块里的私有函数名可以重复。
+`packages/acme/src/math.miko` 就是这个形状：私有的 `adjust`、导出的 `triple`。
+
+### 15.4 包的查找顺序
+
+包放在 `packages/` 下。它是**标准库根的兄弟目录**，不是相对当前工作目录。`import acme.math as pkg;` 依次查找：
+
+```text
+<标准库根>/packages/acme/src/math.miko
+<标准库根>/packages/acme/math.miko
+```
+
+如果只写 `import acme;`，则查找 `packages/acme/src/main.miko` 或 `packages/acme/main.miko`。
+编译器会把命名空间调用重写为内部唯一符号，所以不同模块里的私有函数名可以重复。
+
+`<标准库根>` 是怎么找到的：从**导入者所在目录向上**逐级找名为 `stdlib` 的目录，而且该目录必须**同时**包含
+`core/collections.miko` 和 `core/string.miko` 才算数。找不到就报错，**不会退化到"当前工作目录下的 stdlib"**。
+
+所以：**不要把你自己的目录命名为 `stdlib`。** 它不会因为同名就被当成标准库；
+缺那两个文件时它会被跳过，你会看到"目录明明在，导入却不生效"。
+
+包里的函数这样用：
+
+```miko
+import acme.math as pkg;
+
+fn main() {
+    print(pkg.triple(7));
+}
+```
+
+输出 `24`。
+
+### 15.5 引擎差异看哪里
+
+三个引擎（解释器、C++ 原生编译、自举编译器）支持的范围不同，**唯一声明处是 `docs/STDLIB_API.md`**。
+本节只标注了 `import` 与 `vec<string>` 依赖这两处；其余差异（例如同一段代码在哪个引擎上不可用）
+以那张表为准，本节不重复。
 
 ## 16. 作用域
 
