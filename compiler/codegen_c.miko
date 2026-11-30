@@ -1112,6 +1112,60 @@ fn declare_without_value(name: string, ty: string): string {
     return "    " + map_type(ty) + " " + name + ";\n";
 }
 
+// The C storage a Miko type occupies, as far as it matters here: two bindings
+// that share storage can share one C variable.
+fn c_storage_type(ty: string): string {
+    if is_array_type(ty) {
+        return "array";
+    }
+    if ty == "string" {
+        return "const char*";
+    }
+    if ty == "bool" {
+        return "int";
+    }
+    return map_type(ty);
+}
+
+// A `let` that reuses a PARAMETER's name is legal Miko and illegal C.
+//
+//   fn f(t: string): string { let t = t + "x"; return t; }     // three engines accept it
+//
+// Measured on 2026-11-30 across all four lanes (interp, cpp-llvm, self-llvm,
+// codegen_c): every one accepts this program, while the C backend emits a
+// redeclaration in the parameter's own block and clang refuses it:
+//
+//   static const char* f(const char* t) { const char* t = ...; }   error: redefinition
+//
+// Assigning to the parameter is the same program when the two bindings occupy
+// the same C storage: the shadowed parameter is only read by the initialiser, and
+// that read has already happened by the time the assignment runs.
+//
+// ONLY parameters are matched, never earlier `let`s, and that restriction is the
+// whole design. `let` has block scope, so a `let` in a loop body may legally
+// reuse a name declared earlier at the same indentation in a SIBLING block - two
+// parallel loops each holding `let start = i;` is that shape, and lexer.miko
+// contains it. Matching `let` against `let` by indentation treated those as one
+// scope and turned the second declaration into an assignment to the first loop's
+// variable: lexer.c went from 36 clang errors to 47. Indentation is not scope,
+// and the backend has no block stack to tell the two apart (T72). A parameter has
+// a single scope with no such ambiguity, so restricting the rule to parameters
+// makes the question disappear instead of guessing at it.
+//
+// A same-block `let` that repeats a name is refused by interp and cpp-llvm, so it
+// cannot reach codegen through a legal program; when it does arrive (self accepts
+// it today), the declaration is emitted unchanged and clang reports the
+// redefinition - loud rather than silently mistranslated.
+fn emit_binding(param_types: string, local_symbols: string, name: string, ty: string, value: string): string {
+    if symbols.has_symbol(param_types, name) {
+        let old_ty = symbols.lookup_symbol(param_types, name);
+        if c_storage_type(old_ty) == c_storage_type(ty) {
+            return "    " + name + " = " + value + ";\n";
+        }
+    }
+    return declare_value(name, ty, value);
+}
+
 fn c_expr_from_line(line: string, local_symbols: string): string {
     let expr = line;
     if starts_with_at(line, 0, "Expr ") {
@@ -1261,6 +1315,7 @@ pub fn generate_c(tree_input: string): string {
     let pending_return = false;
     let function_symbols = collect_function_returns(tree);
     let local_symbols = function_symbols;
+    let param_types = "";
     let current_function = "";
     let params = "";
     let return_type = "long long";
@@ -1337,6 +1392,7 @@ pub fn generate_c(tree_input: string): string {
                     current_is_pub = pending_pub;
                     pending_pub = false;
                     local_symbols = function_symbols;
+                    param_types = "";
                     params = "";
                     return_type = "void";
                     header_open = false;
@@ -1351,6 +1407,7 @@ pub fn generate_c(tree_input: string): string {
                             let ty2 = substring(line, colon2 + 2, len(line) - colon2 - 2);
                             params = append_param(params, name2, ty2);
                             local_symbols = symbols.put_symbol(local_symbols, name2, ty2);
+                            param_types = symbols.put_symbol(param_types, name2, ty2);
                         } else {
                         if starts_with_at(line, 0, "ReturnType ") {
                             return_type = substring(line, 11, len(line) - 11);
@@ -1414,7 +1471,7 @@ pub fn generate_c(tree_input: string): string {
                                                     if pending_type == "long long" {
                                                         pending_type = infer_c_expr_type(expr, local_symbols);
                                                     }
-                                                    out = out + declare_value(pending_let, pending_type, expr);
+                                                    out = out + emit_binding(param_types, local_symbols, pending_let, pending_type, expr);
                                                     local_symbols = symbols.put_symbol(local_symbols, pending_let, pending_type);
                                                     pending_let = "";
                                                 }
@@ -1432,7 +1489,7 @@ pub fn generate_c(tree_input: string): string {
                                                                 if pending_type == "long long" {
                                                                     pending_type = infer_c_expr_type(value, local_symbols);
                                                                 }
-                                                                out = out + declare_value(pending_let, pending_type, value);
+                                                                out = out + emit_binding(param_types, local_symbols, pending_let, pending_type, value);
                                                                 local_symbols = symbols.put_symbol(local_symbols, pending_let, pending_type);
                                                                 pending_let = "";
                                                             } else {
@@ -1441,7 +1498,7 @@ pub fn generate_c(tree_input: string): string {
                                                                 if pending_type == "long long" {
                                                                     pending_type = infer_c_expr_type(call_value, local_symbols);
                                                                 }
-                                                                out = out + declare_value(pending_let, pending_type, call_value);
+                                                                out = out + emit_binding(param_types, local_symbols, pending_let, pending_type, call_value);
                                                                 local_symbols = symbols.put_symbol(local_symbols, pending_let, pending_type);
                                                                 pending_let = "";
                                                             } else {
