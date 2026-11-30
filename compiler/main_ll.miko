@@ -3469,8 +3469,77 @@ fn usage() {
     print("run from the repository root: modules resolve as compiler/<name>.miko");
 }
 
+// The commit this compiler was built from, or "unknown".
+//
+// `--version` used to be a fixed string, so the binary could not answer which sources produced it.
+// Every reading taken from it was therefore tied to a hash someone had computed from outside, and
+// the fixed-point check could only report "no-provenance" - which is the state a build is in when
+// nobody wrote the answer down.
+//
+// The commit cannot be a literal in this file: a source file cannot contain the hash of the commit
+// that contains it. It is read from the same places a build records its configuration, following
+// `link_script_path` below for the reason given there - the language exposes arguments, not argv[0],
+// so the compiler cannot look beside itself. A file in the working directory wins, so a build can be
+// labelled without being rebuilt.
+fn count_breaks(text: string): i64 {
+    let n = len(text);
+    let i: i64 = 0;
+    let seen: i64 = 0;
+    while i < n {
+        if char_at(text, i) == '\n' {
+            seen = seen + 1;
+        }
+        i = i + 1;
+    }
+    return seen;
+}
+
+// The text after `prefix` when `line` starts with it, else "". Trimmed, so `commit: abc` and
+// `commit:abc` both answer `abc`.
+fn after_prefix(line: string, prefix: string): string {
+    let n = len(prefix);
+    if len(line) < n {
+        return "";
+    }
+    if substring(line, 0, n) != prefix {
+        return "";
+    }
+    return trim_line(substring(line, n, len(line) - n));
+}
+
+fn build_commit(): string {
+    // Only a file that describes *this* build is read. `build-vs-llvm/BUILDINFO` is deliberately
+    // not a candidate: that one records the C++ driver's commit, so reading it here would make this
+    // compiler answer with another program's provenance. A wrong answer of that shape is worse than
+    // "unknown" - "unknown" says nothing is recorded, while a foreign hash would be counted as this
+    // binary's distance from HEAD by every tool that asks. The two states are different diagnoses
+    // and must not be collapsed into the more confident one.
+    let candidates = "miko.buildinfo\ndist/miko.buildinfo\nbuild/miko.buildinfo\ndist/BUILDINFO\nbuild/BUILDINFO\n";
+    let k: i64 = 0;
+    while k < 5 {
+        let path = nth_line(candidates, k);
+        if path != "" {
+            if file_exists(path) {
+                let text = read_file(path);
+                let total = count_breaks(text) + 1;
+                let j: i64 = 0;
+                while j < total {
+                    let value = after_prefix(trim_line(nth_line(text, j)), "commit:");
+                    if value != "" {
+                        return value;
+                    }
+                    j = j + 1;
+                }
+            }
+        }
+        k = k + 1;
+    }
+    return "unknown";
+}
+
 fn version() {
     print("miko 0.2.0 (miko-implemented, LLVM IR backend)");
+    print("commit: " + build_commit());
 }
 
 fn main(): i32 {
