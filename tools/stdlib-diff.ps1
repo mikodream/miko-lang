@@ -207,6 +207,7 @@ function Resolve-Compiler([string]$explicit, [string[]]$candidates, [string]$lab
 try {
     $cpp = Resolve-Compiler $CppCompiler @(
         (Join-Path $root "build-vs-llvm/Release/miko$exeSuffix"),
+        (Join-Path $root "build-vs-llvm/miko$exeSuffix"),
         (Join-Path $root "build/miko$exeSuffix")
     ) "C++ compiler"
     $self = Resolve-Compiler $SelfCompiler @(

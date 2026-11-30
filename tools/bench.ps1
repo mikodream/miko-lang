@@ -64,6 +64,7 @@ if (-not $Compiler) {
     } else {
         foreach ($candidate in @(
                 (Join-Path $RepoRoot 'build-vs-llvm/Release/miko.exe'),
+                (Join-Path $RepoRoot 'build-vs-llvm/miko.exe'),
                 (Join-Path $RepoRoot 'build/Release/miko.exe'),
                 (Join-Path $RepoRoot "dist/miko$exeSuffix"))) {
             if (Test-Path $candidate) { $Compiler = $candidate; break }

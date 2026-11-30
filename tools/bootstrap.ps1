@@ -132,6 +132,7 @@ if (-not (Test-Path $linkScript)) {
 if (-not $StartCompiler) { $StartCompiler = Join-Path $RepoRoot "dist/miko$exeSuffix" }
 $hostCompiler = Resolve-MikoExecutable -Candidates @(
     (Join-Path $RepoRoot "build-vs-llvm/Release/miko$exeSuffix"),
+    (Join-Path $RepoRoot "build-vs-llvm/miko$exeSuffix"),
     (Join-Path $RepoRoot "build/miko$exeSuffix")
 )
 

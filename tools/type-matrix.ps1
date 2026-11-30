@@ -16,6 +16,7 @@ $work = (New-HarnessWorkDir -RepoRoot $root -Name 'type-matrix').Path
 if (-not $CppCompiler) {
     foreach ($candidate in @(
         (Join-Path $root "build-vs-llvm/Release/miko$((Get-MikoExeSuffix))"),
+        (Join-Path $root "build-vs-llvm/miko$((Get-MikoExeSuffix))"),
         (Join-Path $root "build/miko$((Get-MikoExeSuffix))"),
         (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
     )) {

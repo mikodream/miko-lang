@@ -15,6 +15,7 @@ if (-not $cpp) {
     # how the C++ front end words a diagnostic.
     $cpp = Resolve-MikoExecutable -Candidates @(
         (Join-Path $root "build-vs-llvm/Release/miko$((Get-MikoExeSuffix))"),
+        (Join-Path $root "build-vs-llvm/miko$((Get-MikoExeSuffix))"),
         (Join-Path $root "build/miko$((Get-MikoExeSuffix))"),
         (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
     )

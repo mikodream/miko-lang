@@ -183,6 +183,7 @@ $envState = $null
 
 $cpp = Resolve-MikoExecutable -Explicit $CppCompiler -Candidates @(
     (Join-Path $script:RepoRoot "build-vs-llvm/Release/miko$($script:exeSuffix)"),
+    (Join-Path $script:RepoRoot "build-vs-llvm/miko$($script:exeSuffix)"),
     (Join-Path $script:RepoRoot "build/miko$($script:exeSuffix)")
 )
 $self = Resolve-MikoExecutable -Explicit $SelfCompiler -Candidates @(
