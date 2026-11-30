@@ -1593,8 +1593,51 @@ private:
                 emitRuntimeCheck(
                     builder_.CreateICmpNE(right.value, zero, "divisor.nonzero"),
                     op == "/" ? "division by zero" : "remainder by zero");
-                if (op == "/") return {builder_.CreateSDiv(left.value, right.value), type};
-                return {builder_.CreateSRem(left.value, right.value), type};
+
+                // INT_MIN / -1 is undefined too, and unlike division by zero it has no message:
+                // the quotient is not representable, so LLVM does not define a result. Measured on
+                // this toolchain, the same expression kills the process with 0xC0000095 at -O0 and
+                // is folded into a silent 0 at -O2 - a crash and a wrong answer, neither of them
+                // INT_MIN. So the pair has to be answered without executing the division.
+                //
+                // A select will not do it. The sdiv instruction still executes and its undefinedness
+                // is not a value a select can mask, so this branches with real blocks and the
+                // division only appears on the path where it is defined. The remainder answers 0
+                // for the same pair, and INT_MIN is what two's-complement division returns when the
+                // result is allowed to wrap, which is the behaviour the interpreter and the
+                // self-hosted backend both produce.
+                llvm::Type* integerType = llvmType(type);
+                auto* integer = llvm::cast<llvm::IntegerType>(integerType);
+                llvm::Value* intMin = llvm::ConstantInt::get(
+                    integerType, llvm::APInt::getSignedMinValue(integer->getBitWidth()));
+                llvm::Value* minusOne = llvm::ConstantInt::get(integerType, -1, true);
+                llvm::Value* isMin = builder_.CreateICmpEQ(left.value, intMin, "div.left.min");
+                llvm::Value* isNegOne = builder_.CreateICmpEQ(right.value, minusOne, "div.right.negone");
+                llvm::Value* overflow = builder_.CreateAnd(isMin, isNegOne, "div.overflow");
+
+                llvm::Function* function = builder_.GetInsertBlock()->getParent();
+                auto* specialBlock = llvm::BasicBlock::Create(context_, "div.overflow.special", function);
+                auto* normalBlock = llvm::BasicBlock::Create(context_, "div.normal", function);
+                auto* mergeBlock = llvm::BasicBlock::Create(context_, "div.result", function);
+                builder_.CreateCondBr(overflow, specialBlock, normalBlock);
+
+                builder_.SetInsertPoint(specialBlock);
+                llvm::Value* special = (op == "/")
+                    ? intMin
+                    : llvm::ConstantInt::get(integerType, 0, true);
+                builder_.CreateBr(mergeBlock);
+
+                builder_.SetInsertPoint(normalBlock);
+                llvm::Value* normal = (op == "/")
+                    ? builder_.CreateSDiv(left.value, right.value)
+                    : builder_.CreateSRem(left.value, right.value);
+                builder_.CreateBr(mergeBlock);
+
+                builder_.SetInsertPoint(mergeBlock);
+                llvm::PHINode* result = builder_.CreatePHI(integerType, 2, "div.value");
+                result->addIncoming(special, specialBlock);
+                result->addIncoming(normal, normalBlock);
+                return {result, type};
             }
         }
 
