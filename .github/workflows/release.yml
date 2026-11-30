@@ -359,6 +359,9 @@ jobs:
           cp compiler/*.miko "$root/compiler/"
           cp README.md BUILD.md TUTORIAL.md BOOTSTRAP.md ROADMAP.md "$root/"
           cp -r tests "$root/"
+          MIKO_VERSION="$(grep -oP 'MIKO_VERSION=\"\K[^\"]+' CMakeLists.txt | head -n1)"
+          if [ -z "$MIKO_VERSION" ]; then echo 'MIKO_VERSION missing from CMakeLists.txt' >&2; exit 1; fi
+          export MIKO_VERSION
           tar -czf "${{ matrix.archive }}" -C stage miko
           ls -l "${{ matrix.archive }}"
 
@@ -499,6 +502,11 @@ jobs:
               case "$src" in *_error.miko) continue ;; esac
               expected="${src%.miko}.expected"
               [ -f "$expected" ] || continue
+              # A case may explicitly exclude self-llvm. The native differential harness
+              # renders that cell n/a; this cross-link check must honor the same declaration.
+              if grep -q '^\[backends=' "$expected" && ! grep -q 'self-llvm' "$expected"; then
+                continue
+              fi
               name="$(basename "${src%.miko}")"
               # IR from the Linux self-hosted compiler: no triple, so it is as valid
               # for this target as for the host it was produced on.
