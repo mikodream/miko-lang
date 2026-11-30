@@ -512,8 +512,8 @@ jobs:
               # renders that cell n/a; this cross-link check must honor the same declaration.
               header="$(head -n1 "$expected" || true)"
               case "$header" in
-                "[backends="*"self-llvm"*"]") ;;
-                "[backends="*"]") continue ;;
+                *self-llvm*) ;;
+                \[backends=*) continue ;;
               esac
               name="$(basename "${src%.miko}")"
               # IR from the Linux self-hosted compiler: no triple, so it is as valid
