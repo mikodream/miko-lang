@@ -41,13 +41,27 @@
 // `alloca [3 x %struct.Wide]`). A green here means "the numbers come back", which is
 // necessary and not sufficient - do not read it as "arrays of structs are fine".
 //
-// self-llvm is not declared here, and the reason is scoping rather than absolution. self
-// fails this program too, but as a REJECT with "array of length 3 initialised with 6
-// element(s)" - an element COUNT decided in the front end, before any IR exists. That is
-// 60_struct_array_literal_field_count's mechanism, and it has its own name so that the
-// red says which defect the reader is being woken for. Leaving self declared here would
-// make one case accuse a backend of two different things, and the ledger has one Kind
-// field per case. Read this omission as "counted elsewhere", never as "self is fine".
+// self-llvm is declared here as of the rebuild of 2026-11-30, and it was not before. The note
+// that used to sit here said self failed this program too, as a REJECT with "array of length 3
+// initialised with 6 element(s)" - an element COUNT decided in the front end, before any IR
+// existed - which is 60_struct_array_literal_field_count's mechanism, so self was left
+// undeclared here to keep one case accusing a backend of one thing.
+//
+// What changed is not that case. 4112f50 ("check every struct literal on a line, not only the
+// first one") fixed the front-end count, 60 went green on its own, and with the check correct
+// self now compiles and runs this program and agrees with the other two engines. So the
+// capability boundary moved and the declaration was out of date; difftest said so itself, with
+// UNEXPECTED-PASS on self: an engine that satisfies a case it is omitted from means the
+// omission is stale, not that the engine is remarkable.
+//
+// Recorded rather than silently added, because the previous note made a claim that is now
+// false and a reader who finds self declared here with no explanation would have to guess
+// whether it was always so. It was not. It is not a defect fix either - the defect was never
+// self's failure to run this program, it was the count that stopped it, counted in 60.
+//
+// The history is worth keeping visible for one more reason: "counted elsewhere" was true while
+// it was written and stopped being true when elsewhere got fixed. An omission is a claim with
+// an expiry, like every other statement in these files.
 struct Wide {
     a: i64,
     b: i64,

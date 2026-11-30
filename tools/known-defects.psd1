@@ -111,13 +111,24 @@
         Note    = 'An array of pointer-free structs is supposed to work: docs/T16_PLAN.md puts [T; N] with a pointer-free T on the original malloc path with no overhead, so this is the case that shape is entitled to. cpp compiles it and reads back garbage: writing {11,22}{33,44}{55,66} into [Wide{i64,i64}; 3] and reading back by index gave 4297063168 / 0 / 4297063184 / 140718370100033 / 4297063200 / 0 - the first field of each element looks like an address and the second is zero, with no diagnostic. Two element widths are covered on purpose: {i64,i64} is aligned and a stride bug can survive it by accident, while {i64,i32} is 16 bytes with 4 bytes of tail padding and an element size summed from declared field widths (12) walks through it wrongly from the second element on. Values are distinct and non-zero in every field because all zeros cannot distinguish "never written" from "written correctly", and that ambiguity is exactly what cpp returns today. This case asserts results only and says so in its own header: miko-runtime measured `let a: [Cell; 3];` producing `alloca i64`, one scalar rather than three elements, and a backend writing and reading through the same wrong offsets would print the right numbers. The allocation shape is verified on the -emit-ir side (T47a criterion 6: alloca [3 x %struct.Wide]), not here. self also fails this case, as REJECT, for a different reason - see 60, which exists so that each mechanism has its own name.'
     }
 
-    '60_struct_array_literal_field_count' = @{
-        Backend = 'self'
-        Kind    = 'REJECT'
-        Owner   = 'miko-frontend'
-        Task    = 'T50'
-        Note    = 'The self-hosted front end rejects a legitimate program, and the message it rejects it with is wrong about what it counted: "error: array of length 2 initialised with 4 element(s)". The array has length 2 and the literal has 2 elements; 4 is the number of FIELDS. So struct fields are flattened into elements before the comparison against the declared length, and the flattened count is then reported as element(s) - a diagnostic that misnames its own measurement. Both lengths 2 and 3 are in the case because a count bug that divides evenly for one length would pass with only one. This is a front-end counting defect that fires on the literal alone, before any IR exists, which is why it is not the same entry as 58 even though both involve arrays of structs: 58 is cpp reading through wrong offsets, this is an element count in the front end. cpp is not named in the case, deliberately: it fails the same program for 58 reason, and 58 is where that is written down. The omission is scoping, not a claim that cpp is fine - run this file through cpp and it returns garbage.'
-    }
+    # REMOVED 2026-11-30: '60_struct_array_literal_field_count'.
+    #
+    # It was known REJECT on self: a front-end count that flattened struct fields into
+    # elements before comparing against the declared length, then reported the flattened count
+    # as element(s) - a diagnostic naming its own measurement wrongly, 4 fields reported as 4
+    # elements of an array of length 2.
+    #
+    # Gone because 4112f50 (check every struct literal on a line, not only the first one) fixed
+    # the count, and the reading that authorises removal is on the current artifact: after the
+    # rebuild to self 161e12cc, case 60 reads ok on interp and self, and difftest itself raised
+    # STALE-LEDGER saying it was ledgered as known REJECT but now passes.
+    #
+    # The shape of the removal is kept rather than the whole block being deleted, because the
+    # same commit is why 58 and 63 gained self-llvm in their backends= declarations: 60 was the
+    # reason self was omitted from both, and once 60 stopped rejecting, each omission was a
+    # stale claim. One fix, three declarations moving, and the ledger had to move with them.
+    # That is discipline 95 in one place - a capability boundary moving is announced by
+    # readings on the current artifact, not by the diff.
 
     # 61_struct_array_with_pointer_on_stack is NOT here, and its absence is a finding rather than an
     # oversight: it is green. It replaced 59_struct_array_with_pointer_rejected, which required a

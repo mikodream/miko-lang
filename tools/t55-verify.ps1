@@ -93,14 +93,19 @@ $table = @{
 #               只有 T55 把宽度做错才可能变。这一行是纯粹的 T55 见证。
 #   36          .reject 用例，三引擎都拒绝 ⇒ 三列都是 fails（difftest 对 .reject 的
 #               约定：拒绝即通过）。与 T55 无关，放在这里只是防止误改 backends=。
-#   58          cpp 那格的 DIFF 属 T47a，不属 T55。若 T47a 在验收期间落地，这一行会
-#               合法地变成 ok，而本脚本会报成偏离。遇到时先归因，再决定是改期望还是查
-#               T55 —— 不要直接改期望了事，那会把"别的任务修好了"记成"T55 越界了"。
+#   58          cpp 那格的 DIFF 属 T47a，不属 T55。自 2026-11-30 重建起 self 那格是 ok
+#               而不是 n/a —— 因为 60 的前端计数被 4112f50 修好，self 现在能编能跑这条
+#               用例，58 的 backends= 因此加上了 self-llvm。这个变化与 T55 无关，记在这里
+#               是因为它已经发生过一次（验收器当时正确地报了 exit 1）：声明移动时，期望
+#               必须同步移动，否则下一次真正的越界会混在噪声里。
+#               若 T47a 在验收期间落地，这行的 cpp 格会合法地变成 ok，而本脚本会报成偏离。
+#               遇到时先归因，再决定是改期望还是查 T55 —— 不要直接改期望了事，那会把
+#               "别的任务修好了"记成"T55 越界了"。
 $witnessCases = @('12_structs', '36_to_string_char_range', '58_struct_array_no_pointer')
 $witnessExpected = @{
     '12_structs'                 = @('ok', 'ok', 'ok')
     '36_to_string_char_range'    = @('fails', 'fails', 'fails')
-    '58_struct_array_no_pointer' = @('ok', 'DIFF', 'n/a')
+    '58_struct_array_no_pointer' = @('ok', 'DIFF', 'ok')
 }
 
 # ---------------------------------------------------------------- 取读数

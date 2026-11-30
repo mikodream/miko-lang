@@ -13,13 +13,21 @@
 // So "arrays of pointer-bearing structs work on cpp" is true of one initialiser form and
 // false of the other. A single case cannot state that, which is why there are two.
 //
-// interp is not named: it gets both forms right, and this case is about a compiled-backend
-// defect. self is not named either, and that omission is deliberate rather than an
-// accusation dropped - self rejects this program, but with the field-count bug tracked as
-// 60_struct_array_literal_field_count ("array of length 2 initialised with 4 element(s)"),
-// which is a front-end counting defect that fires before any of this becomes relevant. Two
-// mechanisms, two names; the self side is counted there.
+// self is declared here as of the rebuild of 2026-11-30, having been omitted before. The note
+// that used to sit here said self rejects this program with the field-count bug tracked as
+// 60_struct_array_literal_field_count ("array of length 2 initialised with 4 element(s)"), a
+// front-end counting defect that fired before any of this became relevant, so the self side
+// was counted there.
 //
+// Then 4112f50 fixed the count, 60 went green, and self now compiles and runs this program and
+// agrees with interp. difftest said the declaration was out of date before I did, with
+// UNEXPECTED-PASS on self. Two mechanisms had needed two names while both were live; with one
+// of them fixed, the second name is free to make its own claim and this case can state it.
+//
+// Note what this does and does not say. self agreeing here means the literal-initialised array
+// of pointer-bearing structs reads back correctly on a third engine - which is more evidence
+// than cpp had alone. It does not mean the cpp defect in the run column is explained, and it
+// does not mean the array is stack-allocated the way 58 asks for; that still needs the IR.
 // Empty strings are worse than the garbage 58 reports, and the reason is diagnostic: a
 // garbage number announces itself as wrong, while an empty string looks completely normal.
 // Code that prints a name gets a blank line and blames its input. That is the failure mode

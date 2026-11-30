@@ -1,4 +1,4 @@
-[backends=interp,cpp-llvm]
+[backends=interp,cpp-llvm,self-llvm]
 lit=50/60
 lit_flag=true,false
 cal=50/60
