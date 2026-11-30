@@ -1994,6 +1994,18 @@ set_tests_properties(miko_lane_labels_do_not_swallow_each_other PROPERTIES
 # A stale ledger entry and a failing program are different findings, and one counter for both makes
 # "delete a record" look like "the code broke". This asserts the split, and asserts it with a non-zero
 # count - a field only ever checked at zero is passed by a field that is never incremented.
+# The rules for expect-failure registrations must be enforced by something a test can trigger. A case
+# marked as expected to fail, without a reason that must appear in its output, is satisfied by a case
+# that does not compile - it stays green while the thing it guards stops existing. A constraint with no
+# test is a comment.
+add_test(NAME miko_runtime_resource_registry_rules
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/runtime-resource-registry-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_runtime_resource_registry_rules PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    LABELS "harness-selftest"
+)
 add_test(NAME miko_ledger_stale_is_not_a_failure
     COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ledger-stale-multibackend-test.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}

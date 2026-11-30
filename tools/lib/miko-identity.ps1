@@ -145,7 +145,12 @@ function Get-MikoBehindCount {
     #>
     param([string]$RepoRoot, [string]$Commit)
     if (-not $RepoRoot -or -not $Commit -or $Commit -eq 'unknown') { return $null }
-    if ($Commit -match '-dirty$') { return $null }
+    # A -dirty commit must not silence the measurement. The dirty suffix says the tree differed from the
+# commit when the binary was built; that makes the reading weaker, not unmeasurable, and dropping the
+# whole staleness section because of it turned "harder to trust" into "nothing to report". Measured:
+# a rebuilt binary stamped 3a22d89652d8-dirty made every count below return $null, and the identity line
+# silently lost the section that exists to say how old the binary is.
+    $Commit = $Commit -replace '-dirty$', ''
     try {
         $out = (& git -C $RepoRoot rev-list --count "$Commit..HEAD" 2>&1 | Out-String).Trim()
         if ($LASTEXITCODE -eq 0 -and $out -match '^\d+$') { return [int]$out }
@@ -226,7 +231,8 @@ function Get-MikoArtifactRelevantCount {
     param([string]$RepoRoot, [string]$FromCommit)
 
     if (-not $RepoRoot -or -not $FromCommit -or $FromCommit -eq 'unknown') { return $null }
-    if ($FromCommit -match '-dirty$') { return $null }
+        $FromCommit = $FromCommit -replace '-dirty$', ''
+
 
     $files = @()
     try {
@@ -270,7 +276,8 @@ function Get-MikoReadingRelevantCount {
     param([string]$RepoRoot, [string]$FromCommit)
 
     if (-not $RepoRoot -or -not $FromCommit -or $FromCommit -eq 'unknown') { return $null }
-    if ($FromCommit -match '-dirty$') { return $null }
+        $FromCommit = $FromCommit -replace '-dirty$', ''
+
 
     $files = @()
     try {

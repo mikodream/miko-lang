@@ -1,5 +1,22 @@
 [CmdletBinding()]
-param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
+param(
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    # A registry file replaces the built-in list. It exists so the validation below can be exercised
+    # by a test: a constraint nobody can trigger is a constraint nobody is enforcing.
+    [string]$RegistryPath = '',
+    # Validate the registry and stop. Used by the self-test to check registration errors without
+    # spending a compile.
+    [switch]$ValidateOnly
+)
+
+# Short and accurate can both be wanted at once. Pick lines with Select-String; do not
+# cut characters out of a line. A truncated number still looks like a number, and it is
+# indistinguishable afterwards from a number that was never right.
+#
+# This was not hypothetical here: a report once trimmed alloc_total_bytes with
+# .Substring(0, 155) and turned 384184800000 into 38418480000, exactly a factor of ten because the
+# cut length was fixed. Two commit messages then described a 10x deviation that never existed. The
+# output looked tidier afterwards, and its tidiness had nothing to do with whether it was true.
 
 $ErrorActionPreference = 'Stop'
 $runtime = Join-Path $RepoRoot 'runtime/miko_runtime.c'
@@ -76,6 +93,63 @@ $tests = @(
     # so it must be compiled on its own or every symbol is defined twice.
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_resize.c'); SelfContained = $true }
 )
+if ($RegistryPath) {
+    if (-not (Test-Path -LiteralPath $RegistryPath)) { throw "runtime-resource: no registry at $RegistryPath" }
+    $tests = @(Get-Content -LiteralPath $RegistryPath -Raw | ConvertFrom-Json | ForEach-Object {
+        $e = @{ Path = $_.Path }
+        if ($_.Env) { $h = @{}; foreach ($p in $_.Env.PSObject.Properties) { $h[$p.Name] = $p.Value }; $e.Env = $h }
+        if ($null -ne $_.SelfContained) { $e.SelfContained = [bool]$_.SelfContained }
+        if ($_.Defines) { $e.Defines = @($_.Defines) }
+        if ($_.ExpectFail) { $e.ExpectFail = $true }
+        if ($_.ExpectFailReason) { $e.ExpectFailReason = [string]$_.ExpectFailReason }
+        $e
+    })
+}
+
+# --- registry validation, before anything is compiled.
+#
+# ExpectFail means "this case is expected to fail". On its own that is satisfied by a case that fails
+# to compile, or whose #include cannot be found, or whose macro name is misspelled - so a registration
+# with ExpectFail and no ExpectFailReason would stay green forever while the thing it guards quietly
+# stopped existing. Discipline: an expect-failure case that asserts only "failure" is indistinguish-
+# able from a case that does not build.
+#
+# ExpectFailReason matches the text of the assertion that is expected to go red, not the exit code.
+# Matching the exit code would assert nothing: every failure exits non-zero.
+#
+# Every ExpectFail entry also needs a twin - the same source with no Defines and no ExpectFail - which
+# must pass under a normal build. The pair is what shows the detector is alive: the red one alone does
+# not show it passes when it should, and the green one alone does not show it can ever fire.
+$registrationProblems = New-Object System.Collections.Generic.List[string]
+for ($i = 0; $i -lt $tests.Count; $i++) {
+    $t = $tests[$i]
+    $hasExpect = $t.ContainsKey('ExpectFail') -and $t.ExpectFail
+    $hasReason = $t.ContainsKey('ExpectFailReason') -and $t.ExpectFailReason
+    if ($hasExpect -and -not $hasReason) {
+        $registrationProblems.Add("entry $i ($($t.Path)): ExpectFail without ExpectFailReason - a case expected to fail for any reason is indistinguishable from a case that does not build")
+    }
+    if ($hasReason -and -not $hasExpect) {
+        $registrationProblems.Add("entry $i ($($t.Path)): ExpectFailReason without ExpectFail - the reason would be recorded and never checked")
+    }
+    if ($hasExpect) {
+        $twins = @($tests | Where-Object {
+            $_ -ne $t -and $_.Path -eq $t.Path -and -not $_.ContainsKey('Defines') -and -not ($_.ContainsKey('ExpectFail') -and $_.ExpectFail)
+        })
+        if ($twins.Count -eq 0) {
+            $registrationProblems.Add("entry $i ($($t.Path)): ExpectFail with no twin registration - nothing shows this case passes under a normal build, so nothing shows the detector is alive")
+        }
+    }
+}
+if ($registrationProblems.Count -gt 0) {
+    foreach ($p in $registrationProblems) { Write-Host "runtime-resource: REGISTRATION: $p" }
+    Write-Host "runtime-resource: $($registrationProblems.Count) registration problem(s); nothing was compiled"
+    exit 1
+}
+if ($ValidateOnly) {
+    Write-Host "runtime-resource: registry valid, $($tests.Count) entry(ies), nothing compiled (-ValidateOnly)"
+    exit 0
+}
+
 $outDir = Join-Path $RepoRoot 'out/runtime-resource'
 $exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -97,6 +171,9 @@ for ($i = 0; $i -lt $tests.Count; $i++) {
     # Entries marked SelfContained include the runtime's own source, so linking runtime/miko_runtime.c
     # beside them would define every symbol twice.
     $arguments = @('-std=c11', '-O2', '-I', (Join-Path $RepoRoot 'runtime'), $source)
+    # Extra defines for this entry only. A perturbed build is how a check that normally stays quiet is
+    # made to speak, and it must not leak into the entry listed after it.
+    if ($tests[$i].ContainsKey('Defines')) { $arguments += @($tests[$i].Defines) }
     if (-not $tests[$i].ContainsKey('SelfContained')) { $arguments += $runtime }
     $arguments += @('-o', $exe)
     if ($env:OS -ne 'Windows_NT') { $arguments = @('-pthread') + $arguments }
@@ -113,8 +190,26 @@ for ($i = 0; $i -lt $tests.Count; $i++) {
         }
     }
     try {
-        & $exe
-        if ($LASTEXITCODE -ne 0) { throw "runtime-resource: test $i failed with exit code $LASTEXITCODE" }
+        # Capture the output whole. Whole lines, never a character slice: a truncated line still looks
+        # like output, and afterwards it is indistinguishable from output that was never right. The
+        # reason match below is also why this must not be cut - the text is the assertion.
+        $runOutput = (& $exe 2>&1 | Out-String)
+        $runExit = $LASTEXITCODE
+
+        if ($tests[$i].ContainsKey('ExpectFail') -and $tests[$i].ExpectFail) {
+            $reason = [string]$tests[$i].ExpectFailReason
+            if ($runExit -eq 0) {
+                throw "runtime-resource: test $i was expected to fail ($reason) but exited 0 - the condition it guards no longer fires"
+            }
+            if ($runOutput -notlike "*$reason*") {
+                # The distinct failure this whole key exists for: it failed, but not for the reason
+                # registered. A compile error or a missing include would land here.
+                throw "runtime-resource: test $i failed but not for the registered reason`n  expected to contain: $reason`n  actual output (whole):`n$runOutput"
+            }
+            Write-Host "runtime-resource: test $i failed as registered (reason matched)"
+        } else {
+            if ($runExit -ne 0) { throw "runtime-resource: test $i failed with exit code $runExit`n$runOutput" }
+        }
     } finally {
         foreach ($name in $saved.Keys) {
             [Environment]::SetEnvironmentVariable($name, $saved[$name])
