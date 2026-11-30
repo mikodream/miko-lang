@@ -102,6 +102,76 @@ error: call to undeclared function 'sqrt_f64'; ISO C99 and later do not support 
 
 ---
 
+## 三之二、第 2 层的 28 个里，**22 个的实现已经在运行时里了** —— 缺的是名字映射
+
+这一条决定第 2 层"补表"到底有多大，所以单独查了。
+
+`runtime/miko_runtime.c` 里有 **158 个 `miko_*` 函数**。把第 2 层的名字按 `name` / `miko_name` /
+`miko_name_*` 去对，**22 个对上了**：
+
+```
+run_command  → miko_run_command        file_open    → miko_file_open
+file_read    → miko_file_read          file_write   → miko_file_write
+file_close   → miko_file_close         file_is_open → miko_file_is_open
+file_destroy → miko_file_destroy       seed_i64     → miko_seed_i64
+rand_i64     → miko_rand_i64
+to_string_i64/f64/bool/char            → miko_to_string_*
+str_to_i64   → miko_str_to_i64         str_to_f64   → miko_str_to_f64
+str_index_of → miko_str_index_of       str_contains → miko_str_contains
+eprint       → miko_eprint_str / miko_eprint_i64
+file_exists  → miko_file_exists        clock_ms     → miko_clock_ms
+mono_ms      → miko_mono_ms            gc_stat      → miko_gc_stat
+```
+
+**⇒ 这 22 个不是"要写实现"，是"要有一张内建名 → `miko_` 名的映射，加上类型推断条目"。**
+工作量与"28 个缺口"给人的印象完全不同。
+
+### 剩下 7 个在运行时里也没有
+
+```
+vec_new  vec_push  vec_pop  vec_set  vec_clear  vec_reserve    ← vec 家族六个
+append_str                                                     ← 但 codegen_c 已有 miko_str_concat helper
+```
+
+- **`vec_*` 六个是真的没有**，而它们正好就是 self 里只出现在 `main_ll.miko`（类型检查侧）的那六个 ——
+  两个事实指向同一件事：**vec 的低层实现在这个后端没有落点。**
+- **`append_str` 不是缺失，是缺一个别名**：`miko_str_concat` 已经是 codegen_c 发射的 19 个 helper
+  之一，字符串的 `+` 就走它。
+
+### codegen_c 自己发射的 19 个 helper（这个后端"能调用什么"的真实边界）
+
+```
+char_at contains_text find_plus input leading_identifier len lower_expr
+miko_char_at miko_input miko_read_file miko_str_concat miko_substring miko_write_file
+normalize_expr read_file split_binary_expr struct_literal_to_c substring write_file
+```
+
+**19 个 helper + 运行时 158 个 = 这个后端真正能调用的全部。** 一个内建要用起来必须三件事同时成立：
+①推断表认识它（给出正确 C 类型）②它或它的 `miko_` 对应物在上述集合里 ③两者类型对得上。
+第 2 层全部缺 ①，其中 22 个的 ② 已经满足。
+
+---
+
+## 三之三、**撤回原件**：第一版差集表是错的，留在这里（纪律 187）
+
+第一版我用**模式搜索**内建名，得到的结果是：
+
+```
+~~codegen_c 缺 37 个，missing = print, input, run_command, file_open, … （含 print）~~
+```
+
+~~**连 `print` 都缺**~~ ← **这一行是错的。** `print` 被正常处理，它发 `printf`，只是匹配的写法不同
+（`c_expr_from_line` 里的单独分支，不是 `starts_with_at(trimmed, 0, "print(")`）。
+
+**错在哪**：模式搜索只能找到**用那一种写法**实现的成员。同一个后端里，
+`len`/`char_at`/`substring` 走一种写法，`print` 走另一种，`exit` 走第三种
+（`exit(9)` 次出现但无 `exit(` 前缀匹配）。**模式越精确，漏掉的写法越多，而漏掉的部分看起来就像"缺失"。**
+
+**这个读数的荒谬程度本身就是信号**：一个语言后端不缺 `print`。**我当时该停在那里。**
+改成朴素出现计数 + 读上下文，才得到 §三 那张表。
+
+---
+
 ## 四、第 3 层的根因：**`codegen_c` 完全不支持 f64**
 
 ```
