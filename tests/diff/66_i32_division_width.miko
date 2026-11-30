@@ -1,0 +1,43 @@
+// RED TODAY on interp and self, by design. This is 65's program from the other side: 65
+// states what cpp must be made to do at the division boundary, this states what interp and
+// self are doing wrong there right now.
+//
+// Same program, different claim, which is why it is a second case and not a second backend
+// in the first. cpp fails 65 by crashing - a RUN, no output at all - while interp and self
+// fail this one by printing a number that is outside the type. Those are different failure
+// kinds, the ledger carries one Kind per case, and a single entry naming both would match
+// neither. Same reason 58 and 60 are separate.
+//
+// Measured today:
+//
+//   line        correct      interp            self
+//   rem=0       0            0                 0          <- right, for the wrong reason
+//   div=-2147483648          -2147483648       2147483648   2147483648   <- outside i32
+//
+// The remainder line is the instructive one. interp and self compute at 64 bits, where
+// -2147483648 % -1 really is 0, and 0 happens to equal what wrapping gives, so they pass
+// that line by accident. A case containing only the remainder line would show interp and
+// self green and would be taken as evidence that they handle the boundary - while the
+// division line, one statement later, returns 2147483648 from a type that cannot hold it.
+//
+// That is why both lines are here and why the division line is the one that goes red. The
+// pair is also the whole argument for the ruling: percent has a representable answer and
+// division does not, so the language has to say what the unrepresentable case becomes
+// instead of leaving it to 64-bit arithmetic that silently answers a wider question.
+fn widen(v: i32): i64 {
+    return v;
+}
+
+fn main() {
+    let min: i32 = -2147483647 - 1;
+
+    // The control: correct today, and correct for a reason that will not survive the fix
+    // unless the fix is right. After i32 arithmetic wraps, this must still be 0.
+    let r: i32 = min % -1;
+    print("rem=" + to_string_i64(widen(r)));
+
+    // The defect: 2147483648 is outside i32, and it comes back from an expression declared
+    // to be i32 with nothing said about it.
+    let q: i32 = min / -1;
+    print("div=" + to_string_i64(widen(q)));
+}

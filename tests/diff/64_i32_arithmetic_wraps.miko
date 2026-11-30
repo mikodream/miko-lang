@@ -1,0 +1,63 @@
+// RED TODAY on interp and self, by design. This case states the ruling that i32 means
+// exactly 32-bit two's complement, and pins the four overflow shapes that can be checked
+// without the division boundary (that is 65's subject, because cpp crashes there and a
+// different failure kind belongs to a different name).
+//
+// The values below are not a preference. Two's complement wrapping has one answer per shape,
+// and cpp already produces it - measured, it is correct on all four lines here. cpp is
+// declared anyway, because difftest reports an engine that satisfies an undeclared case as
+// UNEXPECTED-PASS: a green column with nothing in it would break the declaration, and
+// leaving cpp out would say the case makes no claim about it. Its pass column is the answer
+// this case is asking the other two for, not a gap in the file.
+//
+// interp and self both fail all four today, and they fail identically, because they share
+// one implementation choice: i32 is stored as a 64-bit value and arithmetic is done at 64
+// bits, so the result simply escapes the declared width. Measured today:
+//
+//   shape          correct (cpp)    interp            self
+//   max + 1        -2147483648      2147483648        2147483648
+//   min - 1         2147483647      -2147483649       -2147483649
+//   max * 2        -2               4294967294        4294967294
+//   -min           -2147483648      2147483648        2147483648
+//
+// Every interp and self value above is OUTSIDE the range of the type it is declared to be.
+// That is the point: an i32 that can hold 4294967294 is not an i32, and no diagnostic says
+// so. Two engines agreeing does not make it right - they agree because they made the same
+// choice, not because the choice is correct.
+//
+// Why all four shapes and not one: each is a different operation in a different place in
+// each backend, and a fix that wraps addition but not multiplication would pass a
+// one-shape case. The unary minus line is the one that matters most for abs_i32, since
+// T52's function body is exactly this operation.
+//
+// What this case cannot see, stated so its green is not over-read: it checks results only.
+// It does not check that the value is stored in 32 bits, so a backend that kept 64-bit
+// storage and masked on every read would pass while still being wrong about the width at
+// every intermediate step. Verifying the width itself needs the IR side, not stdout.
+fn widen(v: i32): i64 {
+    // The widening is implicit, but naming it keeps the intent visible: this function exists
+    // to move an i32 out to where it can be printed without further arithmetic.
+    return v;
+}
+
+fn main() {
+    let max: i32 = 2147483647;
+    let min: i32 = -2147483647 - 1;
+
+    // Addition past the top.
+    let sum: i32 = max + 1;
+    print("add=" + to_string_i64(widen(sum)));
+
+    // Subtraction past the bottom.
+    let diff: i32 = min - 1;
+    print("sub=" + to_string_i64(widen(diff)));
+
+    // Multiplication past the top.
+    let prod: i32 = max * 2;
+    print("mul=" + to_string_i64(widen(prod)));
+
+    // Unary minus at the minimum. This is the operation inside abs_i32, so it is the line
+    // that decides what T52 will have to work with after T55 lands.
+    let negated: i32 = -min;
+    print("neg=" + to_string_i64(widen(negated)));
+}

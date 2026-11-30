@@ -1,0 +1,5 @@
+[backends=interp,cpp-llvm,self-llvm]
+add=-2147483648
+sub=2147483647
+mul=-2
+neg=-2147483648

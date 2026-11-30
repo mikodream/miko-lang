@@ -1,0 +1,33 @@
+// RED TODAY on interp and self, by design. A value written into a declaration that cannot
+// hold it must be refused at compile time. This one is refused by cpp today, so cpp passes -
+// but for the wrong reason and in the wrong place, which the note at the bottom records.
+//
+// What the language must do: 2147483648 does not fit in an i32, so a declaration of type i32
+// initialised with it is a compile error. Today interp and self accept it and the variable
+// holds a value outside its own declared type; measured, they print 2147483648 from an i32.
+//
+// Why this is a .reject case rather than a result case: the correct behaviour is that no
+// program exists, so there is no output to compare. The expected file carries only the
+// backend marker, and the .reject marker beside it tells difftest this is a compile-time
+// negative - the same pairing 44 introduced and tools/bootstrap.ps1 had to learn to classify.
+//
+// Two things this case can see the absence of, and one it cannot.
+//
+//   It cannot check the wording. What must be said is "value 2147483648 does not fit in i32",
+//   naming the value and the type. Measured today, cpp refuses with "cannot convert 'i64' to
+//   'i32' in native codegen" - a diagnostic about an internal conversion, which tells the
+//   user that something inside the compiler was unhappy rather than that their number is too
+//   large. Same family as 60, where the message reported a count of the wrong thing. difftest
+//   compares program output and has no way to assert a message, so the wording is checked by
+//   reading, and docs/T55_IMPLEMENTATION_PLAN.md is where that requirement lives.
+//
+//   It cannot check WHERE the refusal happens either. cpp refuses in codegen, after type
+//   checking has already passed. That ordering is itself part of the defect: the type system
+//   did not catch an ill-typed program, the backend did. A case that only observes "compilation
+//   failed" cannot tell the two apart, and the fix is specifically that sema must catch it.
+fn main() {
+    // 2147483648 is INT32_MAX + 1. The declaration says i32, the value does not fit, and
+    // nothing in this program is subtle - it is the smallest possible witness for the rule.
+    let x: i32 = 2147483648;
+    print(to_string_i64(x));
+}

@@ -1,0 +1,48 @@
+// RED TODAY on cpp, by design. A type minimum must be writable. Today on cpp it is not.
+//
+// -2147483648 is the smallest value an i32 can hold, and there is no way to write it as a
+// literal into any position declared i32. The parser makes it unary minus applied to
+// 2147483648, that literal does not fit in an i32 so it becomes i64, and cpp refuses to
+// narrow i64 back down. Measured 2026-11-30:
+//
+//   let x = -2147483648;                 works on all three (x is inferred i64)
+//   let x: i32 = -2147483648;            cpp refuses: cannot convert 'i64' to 'i32'
+//   fn f(): i32 { return -2147483648; }  cpp refuses: same message
+//
+// So a program that needs INT32_MIN as data cannot be compiled at all on cpp, and the only
+// workaround is to write -2147483647 - 1 and rely on the arithmetic to land on it. Every
+// probe written while investigating T55 used that workaround, and it took until now to
+// notice that the workaround was evidence rather than style.
+//
+// This case is the reason the fix has to decide whether the sign participates in typing a
+// literal. If it does not, -2147483648 stays i64 forever, this case stays red, and the
+// documented advice becomes "write arithmetic to reach your own type minimum". If it does,
+// the literal is typed by its value after the sign applies, which is also what makes 67
+// coherent: 2147483648 is refused as i32 and -2147483648 is accepted as i32, because those
+// are the two sides of one boundary.
+//
+// interp and self are not declared: they already accept this program and print the right
+// answer. Their failure is on the other side of the same boundary - they accept values that
+// should be refused, which is 67 and 64 - and this file would add two green columns that
+// describe a capability they already have.
+//
+// The return-value form is included next to the variable form because cpp refuses them for
+// the same reason but through different code: a declaration initialised with the value, and
+// a function returning it. A fix that handled one and not the other would leave half a type
+// minimum expressible, which is worse than none - it would look like it worked.
+fn min_value(): i32 {
+    // INT32_MIN as a returned literal. Used to be unwritable on cpp.
+    return -2147483648;
+}
+
+fn main() {
+    // INT32_MIN as an initialiser in a declaration.
+    let x: i32 = -2147483648;
+    print("lit=" + to_string_i64(x));
+
+    // INT32_MIN arriving as a return value.
+    print("ret=" + to_string_i64(min_value()));
+
+    // And the boundary's other side, so the pair reads as one rule: this one must stay
+    // refused (see 67), while the two lines above must be accepted.
+}

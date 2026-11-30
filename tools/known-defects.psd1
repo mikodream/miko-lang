@@ -137,4 +137,59 @@
         Task    = 'T47a'
         Note    = 'Deleting 59 would have deleted a real defect with it, so this case keeps it. An array of pointer-bearing structs initialised with a LITERAL reads back wrong on cpp, while the same declaration initialised by function calls is correct - so the initialisation form decides the answer, on one element type, in one backend. The mechanism is the one 58 records: element values are read out of storage that was never written. It belongs to T47a rather than to a task of its own, and the display kind is RUN rather than REJECT because nothing is refused at compile time - the program compiles, runs, and answers wrong. Measured 2026-11-30, and the symptom is not even stable, which is itself part of the finding. Direct runs of a locally built binary, five times identically: "lit=/" with "lit_flag=false,true" where true,false was written - empty strings AND the two elements fields crossed over. Under difftest, which builds the same source its own way: "out of memory allocating string of 140696503931004 bytes", exit 1. Two symptoms, one cause: what appears depends on what garbage happened to be there and on how the build laid the stack out. The number 140696503931004 has the shape of an address, the same family as the 140718370033 that 58 reports, which is consistent with a pointer being read where a length belongs. Empty strings are worse than garbage for diagnosis: garbage announces itself, while an empty string looks like a normal value and sends the reader to inspect their input. The case carries the function-call form in the same program as a control, so a failure of the literal line cannot be blamed on the element type or on pointer handling in arrays generally. self is not named here: it rejects the program with the field-count bug from 60, which fires before any of this applies.'
     }
+
+    # T55 entries, added 2026-11-30. The ruling: i32 means exactly 32-bit two's complement.
+    # Five cases were written FIRST and are red today, on purpose - they are the witnesses for a
+    # change that no existing case can judge. Measured: 63 cases existed, 3 mention i32 at all,
+    # and none of the three does i32 arithmetic that could overflow, so nothing in the suite
+    # would notice this change in either direction.
+    #
+    # Split by failure kind rather than by subject, because the ledger carries one Kind per case.
+    # 64 and 66 are the two engines whose values escape the width, and they fail alike. 65 is cpp
+    # dying at the division boundary, a different kind. 67 and 68 are the two sides of one
+    # literal boundary: a value that must be refused, and a type minimum that must be accepted.
+    # Measured while splitting: putting cpp and the interpreters in one case produced DIFF and
+    # RUN in the same cell, which no single entry can record.
+    #
+    # Removal rule, unchanged: a reading on a current binary authorizes deletion.
+
+    '64_i32_arithmetic_wraps' = @{
+        Backend = @('interp', 'self')
+        Kind    = 'DIFF'
+        Owner   = 'miko-runtime'
+        Task    = 'T55'
+        Note    = 'i32 must mean exactly 32 bits, so overflow wraps. Four shapes are pinned: max+1, min-1, max*2 and unary minus at the minimum. cpp already produces all four correct values and passes; interp and self both escape the declared width and fail identically, because they share one implementation choice - i32 is stored as 64 bits and arithmetic runs at 64 bits, so the result simply leaves the type. Measured today: interp and self give 2147483648 for max+1, -2147483649 for min-1, 4294967294 for max*2 and 2147483648 for -min. Every one of those is outside the range of the type the variable is declared to be, and no diagnostic says so. Two engines agreeing here is not evidence: they agree because they made the same choice, not because the choice is right. The unary minus line is the one that matters for T52, whose abs_i32 body is exactly that operation. interp half is src/runtime/Interpreter.cpp applyBinary plus the missing static type on BinaryExpr in include/miko/ast/Ast.h; self half is compiler/codegen_ll.miko, where coerce_i64 is applied to both operands before every arithmetic operation - that call is the mechanism behind its at-least-32-bit behaviour. What this case cannot see: it compares results, so a backend that kept 64-bit storage and masked on every read would pass while every intermediate step is still the wrong width. That needs the IR side, not stdout.'
+    }
+
+    '65_i32_division_at_min' = @{
+        Backend = 'cpp'
+        Kind    = 'RUN'
+        Owner   = 'miko-runtime'
+        Task    = 'T55'
+        Note    = 'The division boundary of i32: INT_MIN % -1 is 0 and INT_MIN / -1 is INT_MIN by wrapping. cpp does not answer - it dies, exit -1073741675 (0xC0000095 STATUS_INTEGER_OVERFLOW). LLVM sdiv i32 of exactly this pair is a poison value rather than a defined result, so this is not a wrap that can be relied on: the pair has to be branched around before the division executes, and emitting sdiv hoping for two-complement behaviour will not work. A crash is honest but honesty is not definition - a cross-platform language cannot leave an operator value to the host CPU, which is the argument for the ruling. interp and self are in 66 rather than here because they fail differently, with a wrong number instead of no output, and one Kind per case means one case per kind. Percent is listed first in the program on purpose: cpp dies at the first division it performs, so the order decides which path the crash is attributed to, while the expected file pins both values and therefore checks both after the fix.'
+    }
+
+    '66_i32_division_width' = @{
+        Backend = @('interp', 'self')
+        Kind    = 'DIFF'
+        Owner   = 'miko-runtime'
+        Task    = 'T55'
+        Note    = 'The same division boundary seen from the interpreters side: min / -1 returns 2147483648 from an expression declared to be i32, which is one past the top of the type. The remainder line in the same program returns 0, which is CORRECT after wrapping, and it is correct by accident - interp and self compute at 64 bits, where -2147483648 % -1 really is 0. That accident is the reason both lines are in the file: a case with only the remainder line would show both engines green and would be taken as evidence that they handle the boundary, while the division line one statement later proves they do not. It also demonstrates why the language has to name the answer: percent has a representable result and division does not, so the unrepresentable case needs a definition rather than 64-bit arithmetic quietly answering a wider question. After the fix lands, the remainder line must STILL be 0 - it is the control, not a second defect.'
+    }
+
+    '67_i32_literal_out_of_range' = @{
+        Backend = @('interp', 'self')
+        Kind    = 'ACCEPTED'
+        Owner   = 'miko-frontend'
+        Task    = 'T55'
+        Note    = 'A value that does not fit its declared type must be refused at compile time. let x: i32 = 2147483648; is accepted by interp and self today, and the variable then holds a number outside its own declared type - measured, it prints 2147483648 from an i32. cpp refuses it, so cpp passes this case, but for the wrong reason and in the wrong place, which is recorded here because a case cannot see either. Wording: cpp says "cannot convert i64 to i32 in native codegen", which reports an internal conversion rather than "this value does not fit in i32" - same family as 60, where a diagnostic named the wrong quantity. Position: the refusal arrives in codegen, after type checking has passed, so the type system did not catch an ill-typed program, the backend did; the fix is specifically that sema must catch it. difftest compares program output and cannot assert a message or a refusal site, so both requirements live in docs/T55_IMPLEMENTATION_PLAN.md and are checked by reading. Fix sites: the C++ Sema range check for the interp and cpp paths, and the self-hosted front end separately, since it carries its own type checking in compiler/.'
+    }
+
+    '68_int32_min_literal' = @{
+        Backend = 'cpp'
+        Kind    = 'REJECT'
+        Owner   = 'miko-runtime'
+        Task    = 'T55'
+        Note    = 'A type minimum must be writable, and today on cpp it is not. -2147483648 parses as unary minus applied to 2147483648, that literal does not fit in an i32 so it becomes i64, and cpp refuses to narrow it back: "cannot convert i64 to i32 in native codegen". Measured on all three: let x = -2147483648 works everywhere because x is inferred i64; let x: i32 = -2147483648 is refused by cpp; fn f(): i32 { return -2147483648; } is refused by cpp with the same message. So a program that needs INT32_MIN as data cannot compile at all on cpp, and the only workaround is to write -2147483647 - 1 and let arithmetic land on it. Every probe written while investigating T55 used that workaround, and it took until now to notice the workaround was evidence rather than style. This case is why the fix has to decide whether the sign participates in typing a literal: if it does not, the documented advice becomes "write arithmetic to reach your own type minimum". It is also the other side of 67 - 2147483648 must be refused as i32 while -2147483648 must be accepted as i32, and both follow from one boundary. Both the initialiser form and the return-value form are in the program because cpp refuses them through different code paths, and a fix covering one would leave half a type minimum expressible, which is worse than none because it would look like it worked.'
+    }
 }
