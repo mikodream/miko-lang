@@ -119,6 +119,26 @@ void setModuleTriple(ModuleT& module, const StringT& triple, int) {
     setModuleTripleImpl(module, triple, 0);
 }
 
+template <typename TargetT>
+auto createTargetMachineImpl(TargetT* target, const llvm::Triple& triple,
+                             const llvm::TargetOptions& options, int)
+    -> decltype(target->createTargetMachine(triple, std::string(), std::string(), options, std::nullopt)) {
+    return target->createTargetMachine(triple, std::string(), std::string(), options, std::nullopt);
+}
+
+template <typename TargetT>
+auto createTargetMachineImpl(TargetT* target, const llvm::Triple& triple,
+                             const llvm::TargetOptions& options, long)
+    -> decltype(target->createTargetMachine(triple.getTriple(), std::string(), std::string(), options, std::nullopt)) {
+    return target->createTargetMachine(triple.getTriple(), std::string(), std::string(), options, std::nullopt);
+}
+
+template <typename TargetT>
+llvm::TargetMachine* createTargetMachine(TargetT* target, const llvm::Triple& triple,
+                                         const llvm::TargetOptions& options) {
+    return createTargetMachineImpl(target, triple, options, 0);
+}
+
 // Sets the module's DataLayout by asking LLVM for the target's own layout.
 //
 // The module used to carry a triple and no layout, which is not a neutral omission. Every place
@@ -142,14 +162,14 @@ void setModuleTriple(ModuleT& module, const StringT& triple, int) {
 llvm::DataLayout targetDataLayout(const std::string& triple) {
     const llvm::Triple parsed(triple);
     std::string error;
-    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(parsed, error);
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(parsed.getTriple(), error);
     if (target == nullptr) {
         throw std::runtime_error("no registered target for triple '" + triple + "': " + error
                                  + " (the IR would be emitted with a layout that disagrees with the target, which miscompiles aggregate copies silently)");
     }
     llvm::TargetOptions targetOptions;
     std::unique_ptr<llvm::TargetMachine> machine(
-        target->createTargetMachine(parsed, std::string(), std::string(), targetOptions, std::nullopt));
+        createTargetMachine(target, parsed, targetOptions));
     if (machine == nullptr) {
         throw std::runtime_error("target '" + triple + "' failed to create a TargetMachine, so its data layout is unknown");
     }
