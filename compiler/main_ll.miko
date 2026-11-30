@@ -1388,11 +1388,20 @@ fn tc_is_word_char(ch: char): bool {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || tc_is_digit(ch) || ch == '_';
 }
 
+// The type names Miko actually has. This list has to be the language's, not a superset of it.
+//
+// It used to accept i8, i16, u8, u16, u32 and u64 as well, and nothing downstream knew them: the
+// LLVM backend mapped each one to i64, so `let a: u8 = 300;` compiled, ran, and printed 300 - a
+// value a byte cannot hold - while the interpreter answered "unknown type 'u8' for variable 'a'"
+// and the C++ backend answered "cannot initialize variable 'a' of type 'byte' with 'i32'". Both of
+// those were right and this backend was not.
+//
+// None of the six appears in docs/TYPE_RULES.md, in the lexer's keyword table, in the parser, or in
+// the interpreter. They were not planned types that lacked an implementation; they were strings
+// nobody had checked. Adding a narrow integer type later is a language change with a specification
+// and its own task, not a line left behind in this function.
 fn tc_is_primitive(name: string): bool {
-    if name == "i8" || name == "i16" || name == "i32" || name == "i64" {
-        return true;
-    }
-    if name == "u8" || name == "u16" || name == "u32" || name == "u64" {
+    if name == "i32" || name == "i64" {
         return true;
     }
     if name == "f32" || name == "f64" {
@@ -1405,10 +1414,7 @@ fn tc_is_primitive(name: string): bool {
 }
 
 fn tc_is_numeric(name: string): bool {
-    if name == "i8" || name == "i16" || name == "i32" || name == "i64" {
-        return true;
-    }
-    if name == "u8" || name == "u16" || name == "u32" || name == "u64" {
+    if name == "i32" || name == "i64" {
         return true;
     }
     return name == "f32" || name == "f64";

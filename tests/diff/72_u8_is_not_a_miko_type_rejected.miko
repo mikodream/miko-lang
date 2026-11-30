@@ -1,0 +1,27 @@
+// `u8` is not a Miko type. It must be a compile error in every engine, and the error has to
+// arrive before any IR exists.
+//
+// This backend used to accept it. `tc_is_primitive` listed i8, i16, u8, u16, u32 and u64 among the
+// primitives, and `ir_type_for` mapped none of them, so each one fell through to the same
+// `return "i64"` that mapped every unrecognised name to a 64-bit integer. `let a: u8 = 300;`
+// compiled, ran, and printed 300 - a value a byte cannot hold - while the interpreter answered
+// "unknown type 'u8' for variable 'a'" and the C++ backend answered "cannot initialize variable
+// 'a' of type 'byte' with 'i32'". Those two were right.
+//
+// The wrong answer looked entirely normal: a plausible integer, exit status 0, no warning. A
+// rejection is a better outcome than a silently widened variable, because the rejection is visible.
+//
+// What makes this a rejection case rather than a feature request: none of the six names appears in
+// docs/TYPE_RULES.md, in the lexer's keyword table, in the parser, or in the interpreter. A narrow
+// integer type added later would be a language change with a specification of its own, not a line
+// left behind in a type list.
+//
+// The wording is the interpreter's, deliberately: "unknown type 'u8' for variable 'v'".
+// A second spelling of the same diagnosis would be a second thing to keep in step.
+//
+// Nothing checked this before. A sweep of all 106 .miko sources in tests/, tests/diff/ and examples/
+// found not one use of any of the six, so no existing case could have caught the widening.
+fn main() {
+    let v: u8 = 7;
+    print(v);
+}

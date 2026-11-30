@@ -331,28 +331,79 @@ fn pad_spaces(count: i64): string {
     return out;
 }
 
+// Type text reaches this backend in more than one spelling: `vec<string>` from one path and
+// `vec < string >` from another, because no single canonical form was ever written down and each
+// producer prints the tree its own way. Comparisons then miss - the same type is recognised in one
+// spelling and falls through as unknown in the other.
+//
+// This strips only the whitespace that cannot be part of a type name: the spaces touching a
+// bracket, a comma or a semicolon. Nothing else is touched, so the transform cannot rename a type -
+// it only removes positions where a name could not have been.
+fn normalize_type_text(ty: string): string {
+    let out = ty;
+    let scanning: bool = true;
+    while scanning {
+        scanning = false;
+        let i: i64 = 0;
+        let n = len(out);
+        while i < n && !scanning {
+            if char_at(out, i) == ' ' {
+                let prev = ' ';
+                if i > 0 {
+                    prev = char_at(out, i - 1);
+                }
+                let next = ' ';
+                if i + 1 < n {
+                    next = char_at(out, i + 1);
+                }
+                if prev == '<' || prev == '>' || prev == ',' || prev == '[' || prev == ']' || prev == ';'
+                    || next == '<' || next == '>' || next == ',' || next == '[' || next == ']' || next == ';' {
+                    out = substring(out, 0, i) + substring(out, i + 1, n - i - 1);
+                    scanning = true;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+// The IR type for a Miko type name.
+//
+// The last line used to be `return "i64"`, which meant every name this function did not recognise
+// became a 64-bit integer instead of an error. `let a: u8 = 300;` compiled and printed 300, a value
+// a byte cannot hold, while the interpreter called it an unknown type and the C++ backend refused
+// the initialisation. A default that silently produces a wrong answer is worse than a rejection,
+// because the program keeps running and the answer looks normal.
+//
+// So an unrecognised name is now a compile error at this layer. It must not be left for clang to
+// report: an IR file full of `i64` is well formed, so clang would accept it, and a caller would have
+// been told nothing.
 fn ir_type_for(ty: string): string {
-    if ty == "f64" || ty == "double" {
+    let t = normalize_type_text(ty);
+    if t == "f64" || t == "double" {
         return "double";
     }
-    if ty == "f32" || ty == "float" {
+    if t == "f32" || t == "float" {
         return "float";
     }
-    if ty == "i32" || ty == "i64" || ty == "long long" {
+    if t == "i32" || t == "i64" || t == "long long" {
         return "i64";
     }
-    if ty == "bool" {
+    if t == "bool" {
         return "i1";
     }
-    if ty == "string" {
+    if t == "string" {
         return "ptr";
     }
-    if ty == "char" {
+    if t == "char" {
         return "i32";
     }
-    if ty == "void" {
+    if t == "void" {
         return "void";
     }
+    eprint("codegen_ll: unknown type '" + t + "', which this backend cannot lower");
+    exit(1);
     return "i64";
 }
 
@@ -1422,7 +1473,11 @@ fn array_ir_type(table: string, ty: string): string {
     if len(elem_text) == 0 || len(count_text) == 0 {
         return "";
     }
-    let elem_ir = ir_type_for(elem_text);
+    // The element's IR type is decided before it is computed, not after. Calling ir_type_for first
+    // and overwriting its answer for a struct element evaluated a call whose result was thrown away:
+    // harmless while an unknown name quietly became i64, and an abort the moment that stopped being
+    // silent. A discarded call is still a call.
+    let elem_ir = "";
     if struct_is_name(table, elem_text) {
         elem_ir = "%struct." + elem_text;
     } else {
@@ -1432,6 +1487,9 @@ fn array_ir_type(table: string, ty: string): string {
                 elem_ir = nested;
             }
         }
+    }
+    if elem_ir == "" {
+        elem_ir = ir_type_for(elem_text);
     }
     return "[" + count_text + " x " + elem_ir + "]";
 }
