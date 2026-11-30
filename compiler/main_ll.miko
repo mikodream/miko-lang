@@ -739,29 +739,43 @@ fn count_char_at_depth(text: string, from: i64, to: i64, target: char, want: i64
 //   [Wide{a:0,b:0}, Wide{a:0,b:0}, Wide{a:0,b:0}]   reported 6 of 2
 //   Outer { inner: Inner { a: 1, b: 2 }, c: 3 }      reported 4 of 2
 //
-// Known limitation, stated rather than fixed here: only the first literal on a line is checked, so a
-// line holding three literals has its first one verified and the other two not. Widening that needs
-// the check to walk every brace on the line and to name the struct each belongs to, which is a
-// different change from making one count correct.
+// Every struct literal on a line is checked, not just the first one.
+//
+// The line may hold several: an array of structs puts one per element, and a struct literal may hold
+// another inside it. Scanning to the line's first '{' and stopping there meant a line with three
+// literals had its first one verified and the other two not. `[Wide { a: 1, b: 2 }, Wide { a: 3 }]`
+// compiled, ran, and printed 0 for w[1].b - a field that was never supplied - while the interpreter
+// answered "missing field 'b' for struct 'Wide'".
+//
+// The walk advances one brace at a time on purpose, including braces nested inside the literal it
+// just finished: the inner literal needs its own count checked against its own type, and skipping
+// past it would leave exactly the gap this closes.
 fn check_struct_literals(tree: string): string {
     let counts = struct_field_counts(tree);
     let i: i64 = 0;
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
-        let brace = find_char_in(line, 0, '{');
-        if brace < len(line) {
-            let name = word_before(line, brace);
-            if len(name) > 0 {
-                let declared = struct_count_lookup(counts, name);
-                if declared >= 0 {
-                    let brace_end = paired_close_in(line, brace);
-                    let supplied = count_char_at_depth(line, brace, brace_end, ':', 1);
-                    if supplied != declared {
-                        return at_node("struct '" + name + "' literal supplies "
-                            + digits_of(supplied) + " of " + digits_of(declared) + " field(s)", tree, i);
+        let from: i64 = 0;
+        let scanning: bool = true;
+        while scanning {
+            let brace = find_char_in(line, from, '{');
+            if brace >= len(line) {
+                scanning = false;
+            } else {
+                let name = word_before(line, brace);
+                if len(name) > 0 {
+                    let declared = struct_count_lookup(counts, name);
+                    if declared >= 0 {
+                        let brace_end = paired_close_in(line, brace);
+                        let supplied = count_char_at_depth(line, brace, brace_end, ':', 1);
+                        if supplied != declared {
+                            return at_node("struct '" + name + "' literal supplies "
+                                + digits_of(supplied) + " of " + digits_of(declared) + " field(s)", tree, i);
+                        }
                     }
                 }
+                from = brace + 1;
             }
         }
         i = imp_next_line(tree, i);
