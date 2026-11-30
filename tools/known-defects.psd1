@@ -172,21 +172,38 @@
         Note    = 'i32 must mean exactly 32 bits, so overflow wraps. Four shapes are pinned: max+1, min-1, max*2 and unary minus at the minimum. cpp already produces all four correct values and passes; interp and self both escape the declared width and fail identically, because they share one implementation choice - i32 is stored as 64 bits and arithmetic runs at 64 bits, so the result simply leaves the type. Measured today: interp and self give 2147483648 for max+1, -2147483649 for min-1, 4294967294 for max*2 and 2147483648 for -min. Every one of those is outside the range of the type the variable is declared to be, and no diagnostic says so. Two engines agreeing here is not evidence: they agree because they made the same choice, not because the choice is right. The unary minus line is the one that matters for T52, whose abs_i32 body is exactly that operation. interp half is src/runtime/Interpreter.cpp applyBinary plus the missing static type on BinaryExpr in include/miko/ast/Ast.h; self half is compiler/codegen_ll.miko, where coerce_i64 is applied to both operands before every arithmetic operation - that call is the mechanism behind its at-least-32-bit behaviour. What this case cannot see: it compares results, so a backend that kept 64-bit storage and masked on every read would pass while every intermediate step is still the wrong width. That needs the IR side, not stdout.'
     }
 
-    '65_i32_division_at_min' = @{
-        Backend = 'cpp'
-        Kind    = 'RUN'
-        Owner   = 'miko-runtime'
-        Task    = 'T55'
-        Note    = 'The division boundary of i32: INT_MIN % -1 is 0 and INT_MIN / -1 is INT_MIN by wrapping. cpp does not answer - it dies, exit -1073741675 (0xC0000095 STATUS_INTEGER_OVERFLOW). LLVM sdiv i32 of exactly this pair is a poison value rather than a defined result, so this is not a wrap that can be relied on: the pair has to be branched around before the division executes, and emitting sdiv hoping for two-complement behaviour will not work. A crash is honest but honesty is not definition - a cross-platform language cannot leave an operator value to the host CPU, which is the argument for the ruling. interp and self are in 66 rather than here because they fail differently, with a wrong number instead of no output, and one Kind per case means one case per kind. Percent is listed first in the program on purpose: cpp dies at the first division it performs, so the order decides which path the crash is attributed to, while the expected file pins both values and therefore checks both after the fix.'
-    }
+    # REMOVED 2026-11-30: '65_i32_division_at_min'.
+    #
+    # It was known RUN on cpp: INT_MIN / -1 died with exit -1073741675 (0xC0000095
+    # STATUS_INTEGER_OVERFLOW) and no output, because LLVM sdiv i32 of exactly that pair is a
+    # poison value rather than a defined wrap.
+    #
+    # Gone because C1 (5ed8fcd) branched around the pair before the division executes, and the
+    # reading authorising removal is on the current driver, f49a5658 built 09:25:13: case 65
+    # reads ok on cpp with rem=0 and div=-2147483648, and difftest raised STALE-LEDGER saying it
+    # was ledgered as known RUN but now passes.
+    #
+    # This is the first T55 entry to leave. The case itself stays: 65 is green now and remains
+    # the only witness for the division boundary, because any quotient other than INT_MIN / -1
+    # lands inside i32 anyway - the boundary is the single place where division could overflow,
+    # which is exactly why it needed a name of its own.
 
-    '66_i32_division_width' = @{
-        Backend = @('interp', 'self')
-        Kind    = 'DIFF'
-        Owner   = 'miko-runtime'
-        Task    = 'T55'
-        Note    = 'The same division boundary seen from the interpreters side: min / -1 returns 2147483648 from an expression declared to be i32, which is one past the top of the type. The remainder line in the same program returns 0, which is CORRECT after wrapping, and it is correct by accident - interp and self compute at 64 bits, where -2147483648 % -1 really is 0. That accident is the reason both lines are in the file: a case with only the remainder line would show both engines green and would be taken as evidence that they handle the boundary, while the division line one statement later proves they do not. It also demonstrates why the language has to name the answer: percent has a representable result and division does not, so the unrepresentable case needs a definition rather than 64-bit arithmetic quietly answering a wider question. After the fix lands, the remainder line must STILL be 0 - it is the control, not a second defect.'
-    }
+    # REMOVED 2026-11-30: '66_i32_division_width'.
+    #
+    # It was known DIFF on interp and self: min / -1 returned 2147483648 from an i32. That is
+    # now 78's subject, in a form with no widen() helper to argue about.
+    #
+    # The entry goes because the case was rewritten, not because the defect was fixed - the
+    # defect is still there and 78 still catches it. 66 now tests something that is green on
+    # all three engines: the sign convention of integer division, quotient truncated toward
+    # zero and remainder carrying the dividend sign, with the four sign combinations where
+    # truncation and flooring genuinely disagree. Green today means it is a regression guard,
+    # and a ledger entry saying known-broken would be a false statement about a passing case.
+    #
+    # Its old reason to exist had already been cancelled: it was split from 65 because cpp died
+    # there (a RUN) while the interpreters printed a wrong number (a DIFF), and one ledger entry
+    # cannot hold two Kinds. C1 removed that premise - see discipline 228, which this pair is
+    # the example for.
 
     '67_i32_literal_out_of_range' = @{
         Backend = @('interp', 'self')
@@ -202,5 +219,13 @@
         Owner   = 'miko-runtime'
         Task    = 'T55'
         Note    = 'A type minimum must be writable, and today on cpp it is not. -2147483648 parses as unary minus applied to 2147483648, that literal does not fit in an i32 so it becomes i64, and cpp refuses to narrow it back: "cannot convert i64 to i32 in native codegen". Measured on all three: let x = -2147483648 works everywhere because x is inferred i64; let x: i32 = -2147483648 is refused by cpp; fn f(): i32 { return -2147483648; } is refused by cpp with the same message. So a program that needs INT32_MIN as data cannot compile at all on cpp, and the only workaround is to write -2147483647 - 1 and let arithmetic land on it. Every probe written while investigating T55 used that workaround, and it took until now to notice the workaround was evidence rather than style. This case is why the fix has to decide whether the sign participates in typing a literal: if it does not, the documented advice becomes "write arithmetic to reach your own type minimum". It is also the other side of 67 - 2147483648 must be refused as i32 while -2147483648 must be accepted as i32, and both follow from one boundary. Both the initialiser form and the return-value form are in the program because cpp refuses them through different code paths, and a fix covering one would leave half a type minimum expressible, which is worse than none because it would look like it worked.'
+    }
+
+    '78_i32_min_div_neg_one_direct' = @{
+        Backend = @('interp', 'self')
+        Kind    = 'DIFF'
+        Owner   = 'miko-runtime'
+        Task    = 'T55'
+        Note    = 'The smallest program for this defect: INT_MIN / -1 computed in i32 and printed from that same i32, with no widening helper and no arithmetic after the division. interp and self print 2147483648, which is outside the type that produced it - a contradiction needing no comparison across engines and no knowledge of what widening should do. cpp prints -2147483648 and passes, since C1 (5ed8fcd) branched around the boundary pair. It exists alongside 65 and 66 because both of those reach to_string_i64 through a widen() helper, which leaves a reader room to argue that the helper is what made the value large; here there is no middle. Measured 2026-11-30 on driver f49a5658: interp 2147483648, cpp -2147483648, self 2147483648. The strongest available statement would fail on the STORAGE width rather than on the value - a program correct in result while the type is still 64 bits - and that cannot be written in this language: a wrong width surfaces either as a wrong value, which is this case, or in the emitted IR, which is not a diff case. INT_MIN is spelled -2147483647 - 1 because a literal cannot reach it on cpp, which is 68.'
     }
 }

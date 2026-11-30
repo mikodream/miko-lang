@@ -1,29 +1,55 @@
-// RED TODAY on interp and self, by design. This is 65's program from the other side: 65
-// states what cpp must be made to do at the division boundary, this states what interp and
-// self are doing wrong there right now.
+// A regression guard for the sign half of integer division: quotient truncated toward zero,
+// remainder carrying the dividend's sign. GREEN TODAY on all three engines, and that is the
+// point of it now.
 //
-// Same program, different claim, which is why it is a second case and not a second backend
-// in the first. cpp fails 65 by crashing - a RUN, no output at all - while interp and self
-// fail this one by printing a number that is outside the type. Those are different failure
-// kinds, the ledger carries one Kind per case, and a single entry naming both would match
-// neither. Same reason 58 and 60 are separate.
+// This case used to be something else, and its old reason is worth recording because a repair
+// removed it. When it was written, cpp died at the division boundary - INT_MIN / -1, exit
+// -1073741675, no output - while interp and self printed a number outside i32. Those are
+// different failure kinds, the ledger holds one Kind per case, and an entry naming both would
+// have matched neither, so the boundary got two cases instead of one: 65 for the crash, this
+// for the wrong number. That division of labour was correct when it was made.
 //
-// Measured today:
+// Then C1 (5ed8fcd) branched around the boundary pair, cpp stopped crashing, and the premise
+// here went away: all three engines now agree on both lines, with the same Kind. The reason
+// this case existed was removed by a repair to a different case.
 //
-//   line        correct      interp            self
-//   rem=0       0            0                 0          <- right, for the wrong reason
-//   div=-2147483648          -2147483648       2147483648   2147483648   <- outside i32
+//   discipline 228  a case's reason to exist can be cancelled by another repair. Not "the
+//                   split was wrong" - the split was right, and the repair took away what
+//                   stood under it. Fixing a defect requires checking in reverse: is there
+//                   another case or ledger entry that exists because of this defect's other
+//                   form? It will not announce itself; this case would have sat here looking
+//                   like a duplicate.
 //
-// The remainder line is the instructive one. interp and self compute at 64 bits, where
-// -2147483648 % -1 really is 0, and 0 happens to equal what wrapping gives, so they pass
-// that line by accident. A case containing only the remainder line would show interp and
-// self green and would be taken as evidence that they handle the boundary - while the
-// division line, one statement later, returns 2147483648 from a type that cannot hold it.
+// So the name is kept and the subject is narrower. It is not called division_sign_convention
+// because renaming it would erase the history above; but note what measurement settled:
 //
-// That is why both lines are here and why the division line is the one that goes red. The
-// pair is also the whole argument for the ruling: percent has a representable answer and
-// division does not, so the language has to say what the unrepresentable case becomes
-// instead of leaving it to 64-bit arithmetic that silently answers a wider question.
+//   Any quotient except INT_MIN / -1 lands inside i32 by construction. So "division width" has
+//   exactly one witness, the boundary division, and that is 65. This name could never have
+//   measured width with any other expression. Before settling for that, three alternates were
+//   measured and rejected: min / 2, min % 3, and max / 2 paired with min / 2 - all three are
+//   arithmetic any correct engine gets right, so they discriminate nothing. Candidate B
+//   (min % 3) is retained below as one of four lines, because it is not here to test width.
+//
+// What is here instead is the convention where implementations genuinely disagree: truncation
+// toward zero versus flooring. C, and therefore this language so far, truncates; Python floors;
+// and a backend that switched to flooring would fail on these lines while every other case in
+// the suite stayed green. That is a real property with a real adversary, which the alternates
+// above did not have.
+//
+// Four sign combinations, because one is enough to look correct:
+//
+//   expression        truncation (correct)      floor division would give
+//   INT_MIN % 3       -2                        +1
+//   7 % 3             +1                        +1
+//   -7 % 3            -1                        +2
+//   7 / -3            -2                        -3
+//
+// The first and third lines are where truncation and flooring separate; the second agrees
+// either way and is there as the control that shows the harness is not simply reporting the
+// negation of everything.
+//
+// Measured on three engines 2026-11-30 after C1 (driver f49a5658): interp, cpp and self all
+// give -2 1 -1 -2.
 fn widen(v: i32): i64 {
     return v;
 }
@@ -31,13 +57,22 @@ fn widen(v: i32): i64 {
 fn main() {
     let min: i32 = -2147483647 - 1;
 
-    // The control: correct today, and correct for a reason that will not survive the fix
-    // unless the fix is right. After i32 arithmetic wraps, this must still be 0.
-    let r: i32 = min % -1;
-    print("rem=" + to_string_i64(widen(r)));
+    // Negative dividend, positive divisor. Truncation keeps the sign of the dividend, so a
+    // negative remainder here. Flooring would give +1, since -2147483648 = 3 * -715827883 + 1.
+    let a: i32 = min % 3;
+    print("min%3=" + to_string_i64(widen(a)));
 
-    // The defect: 2147483648 is outside i32, and it comes back from an expression declared
-    // to be i32 with nothing said about it.
-    let q: i32 = min / -1;
-    print("div=" + to_string_i64(widen(q)));
+    // The control: agrees under both conventions, so it says nothing about which one is in use
+    // - and that is its job. If this line ever disagrees with itself across engines, the
+    // disagreement is in remainder, not in sign handling.
+    let b: i32 = 7 % 3;
+    print("7%3=" + to_string_i64(widen(b)));
+
+    // Negative dividend, small positive divisor. Truncation gives -1; flooring gives +2.
+    let c: i32 = -7 % 3;
+    print("-7%3=" + to_string_i64(widen(c)));
+
+    // Positive dividend, negative divisor. The quotient truncates toward zero: -2, not -3.
+    let d: i32 = 7 / -3;
+    print("7/-3=" + to_string_i64(widen(d)));
 }

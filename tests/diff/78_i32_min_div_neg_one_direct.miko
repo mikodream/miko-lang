@@ -1,0 +1,45 @@
+// RED TODAY on interp and self, GREEN on cpp since C1. The smallest program that can be
+// written for this defect, and the reason it is worth a case of its own is that it removes
+// every argument the longer versions leave open.
+//
+// The program divides INT_MIN by -1 in i32 and prints the result with nothing in between:
+//
+//   interp : 2147483648
+//   cpp    : -2147483648     correct, since C1 (5ed8fcd) branched around the boundary pair
+//   self   : 2147483648
+//
+// 65 and 66 both go through a widen() helper to reach to_string_i64, and that gives a reader
+// somewhere to stand: maybe the widening is what made the value large, maybe the interesting
+// fact is about the helper rather than about division. Here there is nowhere to stand. The
+// value is declared i32, computed in i32, and printed from that same i32. "An i32 produced
+// 2147483648" is a contradiction on its face; it needs no knowledge of what widening should do,
+// no comparison across engines, and no argument about which line is the control.
+//
+//   discipline 229  the more direct a criterion, the harder it is to argue with. When a
+//                   criterion can be deflected with "something in the middle did that",
+//                   remove the middle and write a second one. The longer case is not
+//                   therefore wrong - it tests more - but a reader who doubts the shared
+//                   helper cannot doubt this.
+//
+// Note what this case does NOT do: it does not use widen, to_string_i64's argument from a
+// shorter path, or any arithmetic after the division. print(q) takes the i32 directly. The one
+// piece of machinery is print itself, and if print were the culprit then cpp would be wrong
+// too, and cpp is the engine that is right.
+//
+// This is the second-strongest statement available. The strongest would be a case that fails on
+// the storage width rather than the value - a program whose result is right while the type is
+// still 64 bits - and that cannot be written in this language at all: a wrong width shows up
+// either as a wrong value, which is this case, or in the emitted IR, which is not a diff case.
+fn main() {
+    // INT_MIN spelled as arithmetic because -2147483648 cannot be written as a literal into an
+    // i32 position on cpp today; that is 68's subject, and it is why this workaround is here.
+    let min: i32 = -2147483647 - 1;
+
+    // The boundary division. Its mathematical answer, 2147483648, is one past the top of i32,
+    // so two's complement wrapping makes it INT_MIN again. That is the ruling; this case asks
+    // whether each engine honours it.
+    let q: i32 = min / -1;
+
+    // No widening, no helper, no formatting arithmetic: the i32 goes straight to print.
+    print(q);
+}
