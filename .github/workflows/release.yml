@@ -83,7 +83,12 @@ jobs:
         id: read
         run: |
           set -euo pipefail
-          version=$(grep -oP 'MIKO_VERSION="\K[^"]+' CMakeLists.txt | head -n1)
+          # The declaration is set(MIKO_VERSION "0.3.0") - no equals sign, and a
+          # space before the quote. The old grep -oP 'MIKO_VERSION="\K[^"]+'
+          # matched none of that and instead captured ${MIKO_VERSION} from the
+          # target_compile_definitions line below it, which named the release
+          # v${MIKO_VERSION}-85 and every asset after it. Match the set() call.
+          version=$(sed -n 's/^set(MIKO_VERSION "\(.*\)")$/\1/p' CMakeLists.txt | head -n1)
           if [ -z "$version" ]; then
             echo "could not read MIKO_VERSION from CMakeLists.txt" >&2
             exit 1
