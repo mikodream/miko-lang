@@ -1,0 +1,1 @@
+rejected by interp, cpp-llvm and self-llvm; codegen_c accepts it today (T74)

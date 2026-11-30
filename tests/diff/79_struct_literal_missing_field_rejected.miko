@@ -1,0 +1,38 @@
+// A struct literal that leaves a field out must be refused by the front end, in
+// every engine, before any code is generated.
+//
+// This is the other half of 60_struct_array_literal_field_count. That case pins
+// the count of a literal that supplies every field - it must be accepted, and the
+// elements must not be flattened into fields. This one pins the refusal that the
+// same check performs when a field is genuinely absent. Without this pair, the
+// count could be "fixed" by deleting the check: 60 would stay green, because the
+// only thing 60 asks is that a correct program compiles.
+//
+// That is not hypothetical. The counting bug 60 records and this refusal share one
+// function in the self-hosted front end (check_struct_literals, main_ll.miko).
+// Silencing the count by returning early from that function would have made 60
+// pass and left the defect in place, and nothing in tests/diff would have said so.
+// A case that demands a refusal is the only thing that can tell the two apart.
+//
+// The struct has two fields and the literal gives one, so the diagnostic has
+// something specific to name. `b` is the missing one, and `a` is present: a check
+// that rejected any single-field literal for the wrong reason would still have to
+// reject this one, so the value of `a` is chosen to be unremarkable and the
+// missing field is the last one - an implementation that only verifies the first
+// field would pass this case by accident if `a` were the missing one.
+//
+// codegen_c is not named here, and that is a scoping decision rather than a claim
+// that it is fine: it accepts this program today, because it emits a struct
+// literal as text without checking the field set at all. That acceptance is
+// recorded as T74. Naming codegen_c would make this case red until T74 lands, and
+// once T74 landed nobody could tell from the case which of the two defects had
+// been closed. When T74 lands, this case extends to it.
+struct Wide {
+    a: i64,
+    b: i64,
+}
+
+fn main() {
+    let partial: Wide = Wide{a: 1};
+    print(partial.a);
+}

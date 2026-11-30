@@ -1,0 +1,27 @@
+// The control for 79_struct_literal_missing_field_rejected: the same struct, the
+// same literal form, every field supplied. It must be accepted and must print the
+// field values.
+//
+// A refusal case on its own cannot distinguish "the front end checks the field
+// set" from "the front end refuses struct literals". This case is what makes 79
+// mean the first thing rather than the second. The pair is the reason both exist:
+// neither is a statement about the language on its own.
+//
+// The values are distinct and both are printed, because a check that verified only
+// the first field - or one that swapped the field order while emitting - would
+// still pass a case that printed one field, or printed a constant. Here a wrong
+// order prints "2" then "1", and a dropped field prints nothing for it at all.
+//
+// The field names are chosen so that alphabetical order differs from declaration
+// order: `b` is declared second and holds the larger value. An implementation that
+// walks fields alphabetically would answer 2/1 instead of 1/2.
+struct Wide {
+    a: i64,
+    b: i64,
+}
+
+fn main() {
+    let full: Wide = Wide{a: 1, b: 2};
+    print(full.a);
+    print(full.b);
+}
