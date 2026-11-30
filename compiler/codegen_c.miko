@@ -1091,6 +1091,27 @@ fn declare_value(name: string, ty: string, value: string): string {
     return "    " + map_type(ty) + " " + name + " = " + value + ";\n";
 }
 
+// A declaration without an initialiser must not borrow the next statement as
+// its value. `let x: i64;` followed by `print(1);` used to emit
+// `long long x = print(1);`, because the pending-let state only cleared when
+// some expression eventually arrived. Semantically the two are different: the
+// first declares x and leaves it unassigned, the second initialises it.
+fn declare_without_value(name: string, ty: string): string {
+    if is_array_type(ty) {
+        // The element count is inside the type text and is not threaded here.
+        // An incomplete array type makes the C compiler reject the program
+        // rather than silently declaring a different shape.
+        return "    long long " + name + "[];\n";
+    }
+    if ty == "string" {
+        return "    const char* " + name + ";\n";
+    }
+    if ty == "bool" {
+        return "    int " + name + ";\n";
+    }
+    return "    " + map_type(ty) + " " + name + ";\n";
+}
+
 fn c_expr_from_line(line: string, local_symbols: string): string {
     let expr = line;
     if starts_with_at(line, 0, "Expr ") {
@@ -1147,23 +1168,34 @@ fn runtime_builtin_aliases(): string {
     return "static long long len(const char* text) {\n    return (long long)strlen(text);\n}\n\nstatic char char_at(const char* text, long long index) {\n    return miko_char_at(text, index);\n}\n\nstatic char* substring(const char* text, long long start, long long length) {\n    return miko_substring(text, start, length);\n}\n\nstatic char* read_file(const char* path) {\n    return miko_read_file(path);\n}\n\nstatic void write_file(const char* path, const char* content) {\n    miko_write_file(path, content);\n}\n\nstatic char* input(void) {\n    return miko_input();\n}\n\n";
 }
 
-fn ensure_function_header(out: string, current_function: string, params: string, return_type: string, header_open: bool, is_pub: bool): string {
-    if header_open {
-        return out;
-    }
+// The one place a C function signature is spelled out. Both the definition
+// header below and, from T39 S5b on, the derived prototype are built by this
+// function, so the two cannot disagree about return type, parameter list or
+// linkage. Spelling it twice is exactly what let compiler_public_prototypes()
+// drift from the real signatures in 6 of 29 entries: it had no source to be
+// checked against.
+fn format_function_signature(name: string, params: string, return_type: string, is_pub: bool): string {
     let c_ret = map_type(return_type);
     if return_type == "void" {
         c_ret = "void";
     }
     let prefix = "static ";
-    if is_pub || current_function == "main" {
+    if is_pub || name == "main" {
         prefix = "";
     }
-    if current_function == "main" {
+    let c_params = params;
+    if name == "main" {
         c_ret = "int";
-        params = "int argc, char** argv";
+        c_params = "int argc, char** argv";
     }
-    return out + prefix + c_ret + " " + current_function + "(" + params + ") {\n";
+    return prefix + c_ret + " " + name + "(" + c_params + ")";
+}
+
+fn ensure_function_header(out: string, current_function: string, params: string, return_type: string, header_open: bool, is_pub: bool): string {
+    if header_open {
+        return out;
+    }
+    return out + format_function_signature(current_function, params, return_type, is_pub) + " {\n";
 }
 
 fn binary_expr_at(tree: string, index: i64, local_symbols: string): string {
@@ -1224,6 +1256,7 @@ pub fn generate_c(tree_input: string): string {
     let tree = rewrite_enum_types(tree_input, enums);
     let out = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n\nstatic char* miko_str_concat(const char* a, const char* b) {\n    size_t na = strlen(a);\n    size_t nb = strlen(b);\n    char* out = (char*)malloc(na + nb + 1);\n    if (!out) { exit(1); }\n    memcpy(out, a, na);\n    memcpy(out + na, b, nb);\n    out[na + nb] = 0;\n    return out;\n}\n\nstatic char miko_char_at(const char* text, long long index) {\n    if (index < 0 || (size_t)index >= strlen(text)) {\n        fprintf(stderr, \"char_at index out of range\\n\");\n        exit(1);\n    }\n    return text[index];\n}\n\nstatic char* miko_substring(const char* text, long long start, long long length) {\n    size_t n = strlen(text);\n    if (start < 0 || length < 0 || (size_t)start > n) {\n        fprintf(stderr, \"substring range out of bounds\\n\");\n        exit(1);\n    }\n    if ((size_t)length > n - (size_t)start) {\n        length = (long long)(n - (size_t)start);\n    }\n    char* out = (char*)malloc((size_t)length + 1);\n    if (!out) { exit(1); }\n    memcpy(out, text + start, (size_t)length);\n    out[length] = 0;\n    return out;\n}\n\nstatic char* miko_read_file(const char* path) {\n    FILE* file = fopen(path, \"rb\");\n    if (!file) {\n        fprintf(stderr, \"failed to open file '%s'\\n\", path);\n        exit(1);\n    }\n    if (fseek(file, 0, SEEK_END) != 0) { exit(1); }\n    long size = ftell(file);\n    if (size < 0) { exit(1); }\n    rewind(file);\n    char* out = (char*)malloc((size_t)size + 1);\n    if (!out) { exit(1); }\n    size_t read = fread(out, 1, (size_t)size, file);\n    out[read] = 0;\n    fclose(file);\n    return out;\n}\n\nstatic void miko_write_file(const char* path, const char* content) {\n    FILE* file = fopen(path, \"wb\");\n    if (!file) {\n        fprintf(stderr, \"failed to open file '%s' for writing\\n\", path);\n        exit(1);\n    }\n    fwrite(content, 1, strlen(content), file);\n    fclose(file);\n}\n\nstatic char* miko_input(void) {\n    static char buf[1024];\n    if (!fgets(buf, sizeof buf, stdin)) {\n        buf[0] = 0;\n        return buf;\n    }\n    size_t n = strlen(buf);\n    if (n > 0 && buf[n-1] == 10) { buf[n-1] = 0; }\n    if (n > 0 && buf[n-1] == 13) { buf[n-1] = 0; }\n    return buf;\n}\n\nstatic int contains_text(const char* text, const char* needle);\nstatic long long find_plus(const char* expr);\nstatic const char* leading_identifier(const char* text);\nstatic const char* normalize_expr(const char* expr);\nstatic const char* lower_expr(const char* expr, const char* local_symbols);\nstatic const char* split_binary_expr(const char* expr, const char* op_text, const char* local_symbols);\nstatic const char* struct_literal_to_c(const char* expr);\n\n" + runtime_builtin_aliases() + compiler_public_prototypes() + emit_enum_decls(enums);
     let pending_let = "";
+    let pending_let_indent: i64 = 0;
     let pending_type = "long long";
     let pending_return = false;
     let function_symbols = collect_function_returns(tree);
@@ -1247,6 +1280,18 @@ pub fn generate_c(tree_input: string): string {
         let line_end = find_char(tree, i, '\n');
         let raw = substring(tree, i, line_end - i);
         let line = ast.strip_pos(trim_indent(raw));
+        let indent = len(raw) - len(trim_indent(raw));
+
+        // A `let` without an initialiser ends where its children end: the next
+        // line at the same or smaller indent is a sibling statement, so the
+        // declaration is emitted bare and that statement is left to be handled
+        // on its own. An initialiser is a child of the `Let` node and therefore
+        // deeper, so the initialiser branches below never reach this.
+        if pending_let != "" && indent <= pending_let_indent {
+            out = out + declare_without_value(pending_let, pending_type);
+            local_symbols = symbols.put_symbol(local_symbols, pending_let, pending_type);
+            pending_let = "";
+        }
 
         if starts_with_at(line, 0, "Struct ") {
             out = close_struct_if_needed(out, in_struct, struct_name);
@@ -1317,6 +1362,7 @@ pub fn generate_c(tree_input: string): string {
                                     out = ensure_function_header(out, current_function, params, return_type, header_open, current_is_pub);
                                     header_open = true;
                                     pending_let = substring(line, 4, len(line) - 4);
+                                    pending_let_indent = indent;
                                     pending_type = "long long";
                                 } else {
                                     if starts_with_at(line, 0, "Return") {

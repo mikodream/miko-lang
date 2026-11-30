@@ -314,7 +314,14 @@ fn dump_expr_at(stream: string, index: i64, indent: i64, end1: string, end2: str
 }
 
 fn parse_type_until(stream: string, index: i64, end_kind: string): ParseResult {
-    return collect_expr(stream, index, end_kind, "EndOfFile", "EndOfFile");
+    // A type annotation ends at `=` (there is an initialiser) or at `;` (there
+    // is not). Terminating on `Equal` alone made `let x: i64;` scan forward to
+    // the next `=` in the program: the type text became
+    // "i64 ; print ( 1 ) ; x", the statement in between lost its node, and the
+    // assignment that owned that `=` was cut down to its right-hand side.
+    // collect_expr stops only at depth 0, so the `;` inside an array type
+    // (`[i64; 3]`) is not mistaken for the end of the annotation.
+    return collect_expr(stream, index, end_kind, "Semicolon", "EndOfFile");
 }
 
 
