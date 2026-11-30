@@ -381,6 +381,46 @@ fn normalize_type_text(ty: string): string {
 // been told nothing.
 fn ir_type_for(ty: string): string {
     let t = normalize_type_text(ty);
+    // Already an IR type name: pass it through unchanged.
+    //
+    // `.ty` carries two kinds of name. A Miko name is what the language calls the type (`char`,
+    // `i32`, `bool`, `string`); an IR name is what LLVM calls the same thing (`i32`, `i64`, `i1`,
+    // `ptr`). Some types have no Miko spelling at this layer at all - a struct value is
+    // `%struct.Point`, an array value is `[5 x i64]` - so those only ever exist as IR names.
+    //
+    // Making this function idempotent is what lets an emission site call it unconditionally. The
+    // fallback at the end of this function is deliberately fatal, so any site that had been relying
+    // on it never firing would start rejecting correct programs the moment a call was added. That
+    // has to be handled before the calls are added, not after.
+    // `i32` is deliberately NOT in this list. It is the one spelling that is ambiguous: it is both
+    // a Miko type name and the IR type a `char` lowers to, so passing it through would make a
+    // declared i32 a real 32-bit value - a width change that belongs to a separate, ordered step,
+    // not to the change that teaches this backend to tell a character from an integer.
+    if t == "ptr" || t == "i1" || t == "i8" || t == "i16" || t == "i64"
+        || t == "double" || t == "float" || t == "void" {
+        return t;
+    }
+    if starts_with_at(t, 0, "%struct.") {
+        return t;
+    }
+    if starts_with_at(t, 0, "[") {
+        // An array spelling. It is converted, not passed through: a tag like `[2 x char]` carries the
+        // element's source name, so returning it unchanged emitted `alloca [2 x char]`, which is not
+        // IR. Only the element is rewritten; `%struct.X` and a nested `[...]` are already in target
+        // form, and rebuilding them here keeps `[2 x [3 x i32]]` correct without needing the struct
+        // table this function does not have.
+        let close = find_char(t, 0, ']');
+        let sep = find_char(t, 0, 'x');
+        if close < 0 || sep < 0 || sep > close {
+            return t;
+        }
+        let count_text = trim_spaces(substring(t, 1, sep - 1));
+        let elem_text = trim_spaces(substring(t, sep + 1, close - sep - 1));
+        if count_text == "" || elem_text == "" {
+            return t;
+        }
+        return "[" + count_text + " x " + ir_type_for(elem_text) + "]";
+    }
     if t == "f64" || t == "double" {
         return "double";
     }
@@ -957,10 +997,10 @@ fn collect_funcs(tree: string, structs: string): string {
                 if params != "" {
                     params = params + ",";
                 }
-                params = params + ir_type_for_table(structs, ty);
+                params = params + miko_type_for_table(structs, ty);
             } else {
                 if starts_with_at(line, 0, "ReturnType ") && current != "" {
-                    ret = ir_type_for_table(structs, substring(line, 11, len(line) - 11));
+                    ret = miko_type_for_table(structs, substring(line, 11, len(line) - 11));
                 }
             }
             }
@@ -1408,6 +1448,25 @@ fn struct_type_decls(table: string): string {
 //
 // Idempotent on the LLVM spelling. Callers hold either form, and a conversion that had to know
 // which it was given would have to be repeated at every call site instead of once here.
+// The IR type of one array element, from its source spelling.
+//
+// Shared by both spellings an array type arrives in (`[T; N]` and `[N x T]`) so the two cannot drift
+// apart. The element is decided before it is computed: calling `ir_type_for` and then overwriting the
+// answer for a struct element evaluated a call whose result was discarded, which was free while an
+// unknown name quietly became i64 and became an abort the moment that stopped being silent.
+fn array_element_ir(table: string, elem_text: string): string {
+    if struct_is_name(table, elem_text) {
+        return "%struct." + elem_text;
+    }
+    if is_array_type(elem_text) {
+        let nested = array_ir_type(table, elem_text);
+        if nested != "" {
+            return nested;
+        }
+    }
+    return ir_type_for(elem_text);
+}
+
 fn array_ir_type(table: string, ty: string): string {
     if !is_array_type(ty) {
         return "";
@@ -1453,7 +1512,19 @@ fn array_ir_type(table: string, ty: string): string {
         }
     }
     if sep > 0 {
-        return ty;
+        // Already `[N x T]`, but the element still has to go through the type map.
+        //
+        // The AST writes a declared `[T; N]` out in this spelling using the element's *source* name,
+        // so `let a: [char; 2]` arrives here as `[2 x char]`. Returning that unchanged produced
+        // `alloca [2 x char]`, which is not IR - and because the rejection happens in clang, the
+        // message points at the generated .ll instead of at the declaration responsible. Measured on
+        // the product before this change: `[char; N]` failed to link.
+        let count_text = trim_spaces(substring(ty, 1, sep - 1));
+        let elem_text = trim_spaces(substring(ty, sep + 3, n - sep - 4));
+        if count_text == "" || elem_text == "" {
+            return ty;
+        }
+        return "[" + count_text + " x " + array_element_ir(table, elem_text) + "]";
     }
     // `[T; N]`: the last ';' separates element from count, so nested arrays work without a
     // bracket-depth walk - the count of an outer array is always after the last one.
@@ -1477,21 +1548,7 @@ fn array_ir_type(table: string, ty: string): string {
     // and overwriting its answer for a struct element evaluated a call whose result was thrown away:
     // harmless while an unknown name quietly became i64, and an abort the moment that stopped being
     // silent. A discarded call is still a call.
-    let elem_ir = "";
-    if struct_is_name(table, elem_text) {
-        elem_ir = "%struct." + elem_text;
-    } else {
-        if is_array_type(elem_text) {
-            let nested = array_ir_type(table, elem_text);
-            if nested != "" {
-                elem_ir = nested;
-            }
-        }
-    }
-    if elem_ir == "" {
-        elem_ir = ir_type_for(elem_text);
-    }
-    return "[" + count_text + " x " + elem_ir + "]";
+    return "[" + count_text + " x " + array_element_ir(table, elem_text) + "]";
 }
 
 // ir_type_for extended with struct names and array types. Builtin types keep their existing
@@ -1500,6 +1557,23 @@ fn array_ir_type(table: string, ty: string): string {
 // Arrays are routed before the struct check because an array of structs is an array first: passing
 // `[Cell; 3]` to struct_is_name tests the wrong question, and passing it to ir_type_for returns
 // i64, which is a valid scalar type and therefore fails silently rather than loudly.
+// The same lookup as `ir_type_for_table`, except that `char` keeps its own name.
+//
+// `ir_type_for_table` answers "what does LLVM call this", which is the wrong question for a value
+// tag: it collapses `char` into `i32`, and once collapsed there is nothing left to tell a character
+// from an integer. This answers "what does Miko call this", and keeps `%struct.X` and arrays as they
+// are because those really have no Miko spelling at this layer.
+//
+// This is the only place `char` survives, and the emission sites convert it back with
+// `ir_type_for` when they build IR text. Two questions, two functions - the tag says what the
+// language thinks it is, the emission says what the target needs.
+fn miko_type_for_table(table: string, ty: string): string {
+    if normalize_type_text(ty) == "char" {
+        return "char";
+    }
+    return ir_type_for_table(table, ty);
+}
+
 fn ir_type_for_table(table: string, ty: string): string {
     if is_array_type(ty) {
         let as_array = array_ir_type(table, ty);
@@ -1902,7 +1976,9 @@ fn coerce_i64(state: GenState, value: string, ty: string): TokResult {
     if ty == "i64" || ty == "" {
         return TokResult { state: state, pos: 0, value: value, ty: "i64" };
     }
-    if ty == "i32" {
+    // `char` is 0..255, so the widening below is the same instruction either way; it is shared with
+    // i32 on purpose so that changing the widening once changes it for both spellings.
+    if ty == "i32" || ty == "char" {
         let t: NameResult = st_new_temp(state);
         let s: GenState = st_emit(t.state, t.name + " = zext i32 " + value + " to i64");
         return TokResult { state: s, pos: 0, value: t.name, ty: "i64" };
@@ -1925,40 +2001,54 @@ fn coerce_value(state: GenState, value: string, from_ty: string, to_ty: string):
     if from_ty == to_ty || to_ty == "" || from_ty == "" {
         return TokResult { state: state, pos: 0, value: value, ty: to_ty };
     }
-    if is_float_ty(to_ty) {
-        if is_float_ty(from_ty) {
+    // A conversion has two separate questions in it: which instruction to emit, and what the value
+    // is afterwards. `char` widens and truncates exactly like i32 - its IR type is i32 - so the
+    // instruction follows the width, but the answer to "what is this value" has to be the spelling
+    // that came in. Answering both from the same variable is what lost the tag: a character
+    // assigned to a declared `char`, or passed through a parameter or a struct field, came back
+    // tagged with the target's IR name and printed as a number.
+    let from_wide = from_ty;
+    if from_wide == "char" {
+        from_wide = "i32";
+    }
+    let to_wide = to_ty;
+    if to_wide == "char" {
+        to_wide = "i32";
+    }
+    if is_float_ty(to_wide) {
+        if is_float_ty(from_wide) {
             return TokResult { state: state, pos: 0, value: value, ty: "f64" };
         }
-        if from_ty == "i64" || from_ty == "i32" || from_ty == "i1" {
+        if from_wide == "i64" || from_wide == "i32" || from_wide == "i1" {
             let t: NameResult = st_new_temp(state);
-            let s: GenState = st_emit(t.state, t.name + " = sitofp " + from_ty + " " + value + " to double");
+            let s: GenState = st_emit(t.state, t.name + " = sitofp " + from_wide + " " + value + " to double");
             return TokResult { state: s, pos: 0, value: t.name, ty: "f64" };
         }
     }
-    if to_ty == "i64" {
-        return coerce_i64(state, value, from_ty);
+    if to_wide == "i64" {
+        return coerce_i64(state, value, from_wide);
     }
-    if to_ty == "i1" {
-        if from_ty == "i64" || from_ty == "i32" {
+    if to_wide == "i1" {
+        if from_wide == "i64" || from_wide == "i32" {
             let t: NameResult = st_new_temp(state);
-            let s: GenState = st_emit(t.state, t.name + " = icmp ne " + from_ty + " " + value + ", 0");
+            let s: GenState = st_emit(t.state, t.name + " = icmp ne " + from_wide + " " + value + ", 0");
             return TokResult { state: s, pos: 0, value: t.name, ty: "i1" };
         }
     }
-    if to_ty == "i32" {
-        if from_ty == "i64" {
+    if to_wide == "i32" {
+        if from_wide == "i64" {
             let t: NameResult = st_new_temp(state);
             let s: GenState = st_emit(t.state, t.name + " = trunc i64 " + value + " to i32");
-            return TokResult { state: s, pos: 0, value: t.name, ty: "i32" };
+            return TokResult { state: s, pos: 0, value: t.name, ty: to_ty };
         }
         // A bool (i1) widened to i32 must actually be widened. Returning it
         // unchanged produced IR like `call void @miko_print_bool(i32 %t0)` where
         // %t0 was still an i1, which clang rejected - that is why
         // `print(1 == 2)` and `let b = 1 < 2` failed to compile.
-        if from_ty == "i1" {
+        if from_wide == "i1" {
             let t: NameResult = st_new_temp(state);
             let s: GenState = st_emit(t.state, t.name + " = zext i1 " + value + " to i32");
-            return TokResult { state: s, pos: 0, value: t.name, ty: "i32" };
+            return TokResult { state: s, pos: 0, value: t.name, ty: to_ty };
         }
     }
     return TokResult { state: state, pos: 0, value: value, ty: from_ty };
@@ -2115,7 +2205,7 @@ fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): E
         }
         if left.ty == right.ty && (left.ty == "i64" || left.ty == "i32" || left.ty == "i1") {
             let t: NameResult = st_new_temp(state);
-            let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " " + left.ty + " " + left.value + ", " + right.value);
+            let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " " + ir_type_for(left.ty) + " " + left.value + ", " + right.value);
             return EmitResult { state: s, value: t.name, ty: "i1" };
         }
         let lc: TokResult = coerce_i64(state, left.value, left.ty);
@@ -2268,7 +2358,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
             let s2: GenState = st_emit(z.state, "call void @miko_print_bool(i32 " + z.value + ")");
             return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
         }
-        if first.ty == "i32" {
+        if first.ty == "char" {
             let s2: GenState = st_emit(first.state, "call void @miko_print_char(i32 " + first.value + ")");
             return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
         }
@@ -2358,7 +2448,11 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         let idx: TokResult = coerce_i64(second.state, second.value, second.ty);
         let t: NameResult = st_new_temp(idx.state);
         let s2: GenState = st_emit(t.state, t.name + " = call i32 @miko_char_at(ptr " + first.value + ", i64 " + idx.value + ")");
-        return TokResult { state: s2, pos: 0, value: t.name, ty: "i32" };
+        // A character at the language level. The comment above is about the C `char` type being
+        // allowed to be signed, which is why the runtime hands back an i32 rather than an i8; it is
+        // not a claim that the value is an integer. Tagging it `char` is what makes `print` emit it
+        // as a character, and the tag survives because every emission site converts it back.
+        return TokResult { state: s2, pos: 0, value: t.name, ty: "char" };
     }
     if callee == "substring" {
         let st2: TokResult = coerce_i64(second.state, second.value, second.ty);
@@ -2582,7 +2676,7 @@ fn parse_place(state: GenState, toks: string, pos: i64): Place {
             let s3: GenState = st_emit(both.state, both.name + " = and i1 " + lower.name + ", " + upper.name);
             let s4: GenState = emit_runtime_check(s3, both.name, "array index out of bounds");
             let t: NameResult = st_new_temp(s4);
-            let s: GenState = st_emit(t.state, t.name + " = getelementptr " + ty + ", ptr " + slot + ", i32 0, i64 " + widened.value);
+            let s: GenState = st_emit(t.state, t.name + " = getelementptr " + ir_type_for(ty) + ", ptr " + slot + ", i32 0, i64 " + widened.value);
             state = s;
             slot = t.name;
             ty = elem_ty;
@@ -2597,7 +2691,7 @@ fn parse_place(state: GenState, toks: string, pos: i64): Place {
                 if idx < 0 {
                     done = true;
                 } else {
-                    let fty = ir_type_for_table(state.structs, struct_field_type(state.structs, base, field));
+                    let fty = miko_type_for_table(state.structs, struct_field_type(state.structs, base, field));
                     let t: NameResult = st_new_temp(state);
                     let s: GenState = st_emit(t.state, t.name + " = getelementptr %struct." + base + ", ptr " + slot + ", i32 0, i32 " + number_to_text(idx));
                     state = s;
@@ -2665,14 +2759,14 @@ fn parse_struct_literal(state: GenState, toks: string, pos: i64, name: string): 
             let value_end = literal_field_end(toks, value_start);
             let value_toks = substring(toks, value_start, value_end - value_start);
             let idx = struct_field_index(s.structs, name, field);
-            let fty = ir_type_for_table(s.structs, struct_field_type(s.structs, name, field));
+            let fty = miko_type_for_table(s.structs, struct_field_type(s.structs, name, field));
             let value: TokResult = parse_or(s, value_toks, 0);
             s = value.state;
             let coerced: TokResult = coerce_value(s, value.value, value.ty, fty);
             s = coerced.state;
             let gep: NameResult = st_new_temp(s);
             s = st_emit(gep.state, gep.name + " = getelementptr %struct." + name + ", ptr " + slot.name + ", i32 0, i32 " + number_to_text(idx));
-            s = st_emit(s, "store " + fty + " " + coerced.value + ", ptr " + gep.name);
+            s = st_emit(s, "store " + ir_type_for(fty) + " " + coerced.value + ", ptr " + gep.name);
             let next_cursor = tok_next(toks, value_end);
             let sep = tok_peek(toks, value_end);
             // The closing '}' ends the literal. Advancing past it without stopping let the loop read
@@ -2724,7 +2818,10 @@ fn parse_primary(state: GenState, toks: string, pos: i64): TokResult {
     }
     if starts_with_at(tok, 0, "'") {
         let code = char_literal_code(tok);
-        return TokResult { state: state, pos: tok_next(toks, pos), value: number_to_text(code), ty: "i32" };
+        // Tagged `char`, not `i32`. The IR type of a character is i32 and that is applied when
+        // the value is emitted; the tag says what the language thinks the value is, and that is the
+        // only thing `print` can dispatch on.
+        return TokResult { state: state, pos: tok_next(toks, pos), value: number_to_text(code), ty: "char" };
     }
     let first = char_at(tok, 0);
     if first >= '0' && first <= '9' {
@@ -2752,7 +2849,7 @@ fn parse_primary(state: GenState, toks: string, pos: i64): TokResult {
         let place: Place = parse_place(state, toks, pos);
         if place.slot != "" {
             let t: NameResult = st_new_temp(place.state);
-            let s: GenState = st_emit(t.state, t.name + " = load " + place.ty + ", ptr " + place.slot);
+            let s: GenState = st_emit(t.state, t.name + " = load " + ir_type_for(place.ty) + ", ptr " + place.slot);
             return TokResult { state: s, pos: place.pos, value: t.name, ty: place.ty };
         }
         return TokResult { state: state, pos: tok_next(toks, pos), value: "0", ty: "i64" };
@@ -2825,7 +2922,7 @@ fn parse_named_call(state: GenState, tok: string, toks: string, args_pos: i64): 
             if call_args != "" {
                 call_args = call_args + ", ";
             }
-            call_args = call_args + coerced.ty + " " + coerced.value;
+            call_args = call_args + ir_type_for(coerced.ty) + " " + coerced.value;
             k = k + 1;
         }
         if ret_ty == "void" {
@@ -2833,7 +2930,7 @@ fn parse_named_call(state: GenState, tok: string, toks: string, args_pos: i64): 
             return TokResult { state: s2, pos: after, value: "0", ty: "void" };
         }
         let t: NameResult = st_new_temp(s);
-        let s2: GenState = st_emit(t.state, t.name + " = call " + ret_ty + " @" + target + "(" + call_args + ")");
+        let s2: GenState = st_emit(t.state, t.name + " = call " + ir_type_for(ret_ty) + " @" + target + "(" + call_args + ")");
         return TokResult { state: s2, pos: after, value: t.name, ty: ret_ty };
     }
     return TokResult { state: state, pos: args_pos, value: "0", ty: "i64" };
@@ -3053,7 +3150,7 @@ fn lower_place_store(state: GenState, toks: string, text: string): GenState {
     }
     let rhs: TokResult = parse_or(place.state, toks, tok_next(toks, eq));
     let coerced: TokResult = coerce_value(rhs.state, rhs.value, rhs.ty, place.ty);
-    return st_emit(coerced.state, "store " + place.ty + " " + coerced.value + ", ptr " + place.slot);
+    return st_emit(coerced.state, "store " + ir_type_for(place.ty) + " " + coerced.value + ", ptr " + place.slot);
 }
 
 fn lower_line_expr(state: GenState, tree: string, index: i64): LineResult {
@@ -3155,9 +3252,9 @@ fn count_array_elems(toks: string, open_pos: i64): i64 {
 fn store_array_elem(state: GenState, slot: string, arr_ty: string, elem_ty: string, index: i64, value: string, value_ty: string): GenState {
     let coerced: TokResult = coerce_value(state, value, value_ty, elem_ty);
     let t: NameResult = st_new_temp(coerced.state);
-    let gep = t.name + " = getelementptr " + arr_ty + ", ptr " + slot + ", i32 0, i64 " + number_to_text(index);
+    let gep = t.name + " = getelementptr " + ir_type_for(arr_ty) + ", ptr " + slot + ", i32 0, i64 " + number_to_text(index);
     let s: GenState = st_emit(t.state, gep);
-    return st_emit(s, "store " + elem_ty + " " + coerced.value + ", ptr " + t.name);
+    return st_emit(s, "store " + ir_type_for(elem_ty) + " " + coerced.value + ", ptr " + t.name);
 }
 
 // Lower `let <name> = [a, b, c];` starting at the `[`.
@@ -3168,9 +3265,13 @@ fn lower_let_array(state: GenState, toks: string, name: string, open_pos: i64): 
     if n == 0 {
         elem_ty = "i64";
     }
+    // The array keeps the element's source name in its tag, and the conversion happens on emission.
+    // Converting here instead looked right and was not: the tag is what `array_elem_type` reads back
+    // when an element is loaded, so an element tagged `i32` lost the fact that it was a character and
+    // the load emitted i64 for a 32-bit slot. Two spellings, one for the language, one for LLVM.
     let arr_ty = "[" + number_to_text(n) + " x " + elem_ty + "]";
     let slot: NameResult = st_new_temp(first.state);
-    let s: GenState = st_alloc(slot.state, slot.name + " = alloca " + arr_ty);
+    let s: GenState = st_alloc(slot.state, slot.name + " = alloca " + ir_type_for(arr_ty));
     let cursor = first.pos;
     let k: i64 = 0;
     let elem_value = first.value;
@@ -3243,8 +3344,8 @@ fn lower_stmt_text(state: GenState, text: string): GenState {
         }
         let value: TokResult = parse_or(state, toks, tok_next(toks, tok_next(toks, tok_next(toks, 0))));
         let slot: NameResult = st_new_temp(value.state);
-        let s: GenState = st_alloc(slot.state, slot.name + " = alloca " + value.ty);
-        let s2: GenState = st_emit(s, "store " + value.ty + " " + value.value + ", ptr " + slot.name);
+        let s: GenState = st_alloc(slot.state, slot.name + " = alloca " + ir_type_for(value.ty));
+        let s2: GenState = st_emit(s, "store " + ir_type_for(value.ty) + " " + value.value + ", ptr " + slot.name);
         return st_put_sym(s2, name, value.ty, slot.name);
     }
     if tok1 == "=" && tok2 != "=" {
@@ -3256,7 +3357,7 @@ fn lower_stmt_text(state: GenState, text: string): GenState {
             let ty = substring(lookup, 0, colon);
             let slot = substring(lookup, colon + 1, len(lookup) - colon - 1);
             let coerced: TokResult = coerce_value(value.state, value.value, value.ty, ty);
-            return st_emit(coerced.state, "store " + ty + " " + coerced.value + ", ptr " + slot);
+            return st_emit(coerced.state, "store " + ir_type_for(ty) + " " + coerced.value + ", ptr " + slot);
         }
         return value.state;
     }
@@ -3484,7 +3585,7 @@ fn param_names_parts(params: string): string {
                 out = append_str(out, ", ");
             }
             first = false;
-            out = append_str(out, ty + " %" + name);
+            out = append_str(out, ir_type_for(ty) + " %" + name);
         }
         if line_end >= n {
             i = n;
@@ -3507,8 +3608,8 @@ fn st_open_function(state: GenState, name: string, ret_ty: string, params: strin
             let pname = substring(line, 0, colon);
             let pty = substring(line, colon + 1, len(line) - colon - 1);
             let slot = "%" + pname + ".a";
-            s = st_alloc(s, slot + " = alloca " + pty);
-            s = st_emit(s, "store " + pty + " %" + pname + ", ptr " + slot);
+            s = st_alloc(s, slot + " = alloca " + ir_type_for(pty));
+            s = st_emit(s, "store " + ir_type_for(pty) + " %" + pname + ", ptr " + slot);
             s = st_put_sym(s, pname, pty, slot);
         }
         if line_end >= n {
@@ -4005,7 +4106,7 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
         if starts_with_at(line, 0, "Param ") {
             let colon = find_char(line, 0, ':');
             let pname = substring(line, 6, colon - 6);
-            let pty = ir_type_for_table(state.structs, trim_spaces(substring(line, colon + 2, len(line) - colon - 2)));
+            let pty = miko_type_for_table(state.structs, trim_spaces(substring(line, colon + 2, len(line) - colon - 2)));
             cur_params = cur_params + pname + ":" + pty + "\n";
             i = next_line_index(tree, i);
             continue;
@@ -4038,7 +4139,7 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             let cursor = next_line_index(tree, i);
             let type_line = line_at(tree, cursor);
             if starts_with_at(type_line, 0, "Type ") {
-                ty = ir_type_for_table(state.structs, substring(type_line, 5, len(type_line) - 5));
+                ty = miko_type_for_table(state.structs, substring(type_line, 5, len(type_line) - 5));
                 cursor = next_line_index(tree, cursor);
             }
             let value_line = line_at(tree, cursor);
@@ -4078,8 +4179,8 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
                 final_ty = "i64";
                 value_text = "0";
             }
-            let s1: GenState = st_alloc(state, slot.name + " = alloca " + final_ty);
-            let s2: GenState = st_emit(s1, "store " + final_ty + " " + value_text + ", ptr " + slot.name);
+            let s1: GenState = st_alloc(state, slot.name + " = alloca " + ir_type_for(final_ty));
+            let s2: GenState = st_emit(s1, "store " + ir_type_for(final_ty) + " " + value_text + ", ptr " + slot.name);
             state = st_put_sym(s2, name, final_ty, slot.name);
             if has_value {
                 i = value.next;
