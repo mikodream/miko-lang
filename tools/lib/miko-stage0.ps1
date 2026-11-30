@@ -468,12 +468,103 @@ function Update-MikoStage0 {
         }
     }
 
+    # ---------------------------------------------------------------- prove it before publishing
+    #
+    # The freshly linked binary is still at a private path here. Before it replaces the shared one, it
+    # has to compile a program and have that program accepted by clang - the cheapest end-to-end claim
+    # that it works at all.
+    #
+    # This gate exists because its absence had a cost today: a binary that clang refused
+    # (error: '%t0' defined with type 'i32' but expected 'i64') was copied into dist/ and four seats
+    # began taking readings on it in the same minute. Nothing in the pipeline objected, because nothing
+    # in the pipeline asked. A build that cannot compile a hello world is not a newer compiler; it is a
+    # broken one, and "newer" must not be able to displace "working".
+    #
+    # Failure here returns without touching $Stage0Path, so the previous artifact survives.
+    $probeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("miko-stage0-probe-" + [guid]::NewGuid().ToString('n'))
+    try {
+        New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+        $probeSrc = Join-Path $probeDir 'probe.miko'
+        [System.IO.File]::WriteAllText($probeSrc, "fn main(): i32 { return 0; }`n", (New-Object System.Text.UTF8Encoding($false)))
+        $probePrefix = Join-Path $probeDir 'probe'
+        $emit = Invoke-MikoCaptured -Exe $out -Arguments @('--emit-ir', $probeSrc, $probePrefix) `
+            -WorkingDirectory $RepoRoot -TimeoutMs $TimeoutMs `
+            -EnvInjection $EnvInjection -EnvUnset $EnvUnset
+        $probeIr = "$probePrefix.ll"
+        if ($emit.ExitCode -ne 0 -or -not (Test-Path $probeIr)) {
+            return [pscustomobject]@{
+                Ok = $false; Kind = 'PROBE'
+                Detail = ("the new binary cannot emit IR for a hello world (exit {0}): {1} - the previous artifact was left in place" -f $emit.ExitCode, (($emit.Stderr + ' ' + $emit.Stdout).Trim()))
+            }
+        }
+        $cc = Get-Command clang -ErrorAction SilentlyContinue
+        if ($cc) {
+            $obj = Join-Path $probeDir 'probe.o'
+            $compile = Invoke-MikoCaptured -Exe $cc.Source -Arguments @('-c', $probeIr, '-o', $obj) `
+                -WorkingDirectory $RepoRoot -TimeoutMs $TimeoutMs `
+                -EnvInjection $EnvInjection -EnvUnset $EnvUnset
+            if ($compile.ExitCode -ne 0) {
+                return [pscustomobject]@{
+                    Ok = $false; Kind = 'PROBE'
+                    Detail = ("clang rejected the IR the new binary produced: {0} - the previous artifact was left in place" -f (($compile.Stderr + ' ' + $compile.Stdout).Trim()))
+                }
+            }
+        }
+    } finally {
+        Remove-Item -Recurse -Force $probeDir -ErrorAction SilentlyContinue
+    }
+
     # Replace in one move so a failed copy cannot leave a half-written compiler in
-    # place of the previous one.
+    # place of the previous one - and only after the probe above said the new one works.
     Copy-Item $out $Stage0Path -Force
+
+    # ---------------------------------------------------------------- provenance stamp
+    #
+    # Written here, immediately after the link and the move into place, and nowhere else.
+    #
+    # Not during configure: a stamp written at configure time describes the configure action. Measured
+    # today, that produced a BUILDINFO which kept saying the newly rebuilt binary was 24 commits behind,
+    # identically on every run - a stable wrong answer rather than an admitted absence.
+    #
+    # The commit is the one checked out at build time, not at read time. That distinction is the whole
+    # point: recording HEAD later would stamp a newer commit onto an older binary, and the binary would
+    # then report a distance of zero while being stale - turning the number that reveals staleness into
+    # the number that hides it. `-dirty` is kept when the tree differed, because a binary that cannot be
+    # reproduced from its commit is not the same claim as one that can.
+    $stampCommit = ''
+    try {
+        $rev = & git -C $RepoRoot rev-parse --short=12 HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $rev) {
+            $stampCommit = ([string]$rev).Trim()
+            $porcelain = & git -C $RepoRoot status --porcelain -- compiler runtime 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($porcelain | Where-Object { $_ -and $_.Trim() })) {
+                $stampCommit = "$stampCommit-dirty"
+            }
+        }
+    } catch { }
+    if (-not $stampCommit) { $stampCommit = 'unknown' }
+    $stampPath = Join-Path (Split-Path -Parent $Stage0Path) 'miko.buildinfo'
+    $stampBuilt = (Get-Item -LiteralPath $Stage0Path).LastWriteTime.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ssZ')
+    $stage0Hash = (Get-MikoFileSha256 -Path $Stage0Path)
+    $stampLines = @(
+        'version: 0.2.0'
+        "commit: $stampCommit"
+        "built: $stampBuilt"
+        "sha256: $stage0Hash"
+    )
+    try {
+        [System.IO.File]::WriteAllLines($stampPath, $stampLines, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        # A missing stamp degrades the binary to "cannot report its provenance", which the reader check
+        # reports. It must not fail the build that already succeeded.
+        Write-Host "stage0: could not write $stampPath (readings will say unknown): $($_.Exception.Message)"
+    }
+
     return [pscustomobject]@{
         Ok = $true; Kind = ''; Detail = ''
         IrBytes = (Get-Item $ir).Length
-        Stage0Sha256 = (Get-MikoFileSha256 -Path $Stage0Path)
+        Stage0Sha256 = $stage0Hash
+        ProvenanceCommit = $stampCommit
+        BuildInfoPath = $stampPath
     }
 }
