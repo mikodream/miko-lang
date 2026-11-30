@@ -482,3 +482,65 @@ product - which is a statement about the build, not about the code.
 
 This is the twin of "green can be stably wrong". Both are answered the same way: state which artifact
 was measured before interpreting the colour.
+
+## 19. Empty stdout does not say where a crash happened
+
+A claim was made and then measured, and the measurement refuted it. Recorded in that order because
+the refuted version is the one a reader is likely to invent on their own.
+
+**What was claimed.** Case `65_i32_division_at_min` on the cpp column reads:
+
+```
+exit = -1073741675    stdout = (empty)
+```
+
+`-1073741675 + 2^32 = 3221225621 = 0xC0000095` = `STATUS_INTEGER_OVERFLOW`. The program prints before
+it divides, so the reasoning went: the print must have run, its line is missing, therefore buffered
+output was lost in the crash, therefore the missing line names the position. **That reasoning is wrong,
+and the last step is wrong in a way that would have been trusted.**
+
+**What was measured.** A program written to test exactly this - print a marker, then perform
+`INT_MIN / -1`, then print again:
+
+```
+fn main() {
+    print("BEFORE");
+    let min: i32 = -2147483647 - 1;
+    let q: i32 = min / -1;
+    print("AFTER=" + ...);
+}
+```
+
+| how stdout was captured | exit | stdout |
+|---|---|---|
+| piped to the shell | -1073741675 | **empty** |
+| redirected to a file | -1073741675 | **0 bytes** |
+
+The `BEFORE` line was executed and is gone. So the buffering half of the claim is true: a fatal
+exception ends the process without flushing, and every line written but not yet flushed is lost.
+
+**And that is precisely why the localisation half cannot work.** Zero output is produced both by a
+program that never printed and by a program that printed and lost it. The two cases are
+indistinguishable from the outside, so empty stdout carries no information about position - only the
+exit code survives, and it names the failure class without naming the statement.
+
+> Losing buffered output makes a crash quiet. It does not make silence informative.
+
+In `65` and `66` the crash happens **before** the first print - percent is deliberately the first
+division in the program - so nothing had been written at all. The empty stdout there was never
+evidence of a lost buffer, and reading it as such would have been reading a coincidence as a
+measurement. It also means the earlier reasoning had two errors stacked: the wrong conclusion, and a
+reason to believe it that came from a program order that did not exist.
+
+### What the exit code is worth
+
+It is worth what it names: the exception class, and through it the operation. `0xC0000095` says integer
+overflow, which says division, which narrows to one statement in a program with one division. That is
+localisation by elimination from the program text, not from stdout - and it works regardless of
+buffering.
+
+### The reusable rule
+
+An empty stream is evidence of nothing until flushing is proven. A test that wants to observe output
+before a fault must force a flush, or the observation is unavailable and should be reported as
+unavailable rather than inferred from silence.
