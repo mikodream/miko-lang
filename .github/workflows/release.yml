@@ -718,7 +718,12 @@ jobs:
             # the bounds and division-by-zero cases look like mismatches when their
             # stdout was exactly right.
             $actual = Normalize (& $exe.FullName 2>$null | Out-String)
-            $want = Normalize (Get-Content $expected -Raw)
+            # The first line of an .expected file may be the [backends=...] declaration.
+            # The native difftest parses it as a header; this comparison must strip it
+            # the same way, or every case that declares its engines "disagrees" with
+            # output the program never printed.
+            $raw = (Get-Content $expected -Raw) -replace '(?s)\A\[backends=[^\]]*\]\s*', ''
+            $want = Normalize $raw
             if ($actual -eq $want) { $pass++ }
             else {
               $fail++

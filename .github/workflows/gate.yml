@@ -263,6 +263,13 @@ jobs:
         run: |
           $binary = 'build-vs-llvm\Release\miko.exe'
           if (-not (Test-Path $binary)) { throw "$binary not found - the build step did not produce it" }
+          # doctor resolves the link compiler through miko.toolchain. The stage0 rebuild
+          # writes it, but only through a code path that can be skipped; when it is absent
+          # doctor reports EX_CONFIG and the tier choice below has nothing to stand on.
+          if (-not (Test-Path 'miko.toolchain')) {
+            Set-Content -Path 'miko.toolchain' -Value 'dist\miko-link.bat' -Encoding ascii -NoNewline
+            Write-Host 'wrote miko.toolchain (dist\miko-link.bat)'
+          }
           $doctor = & $binary --doctor 2>&1 | Out-String
           Write-Host $doctor
           $linker = 'unknown'

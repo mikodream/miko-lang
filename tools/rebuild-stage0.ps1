@@ -63,8 +63,11 @@ $exeSuffix = Get-MikoExeSuffix
 if (-not $Stage0Path) { $Stage0Path = Join-Path $RepoRoot "dist/miko$exeSuffix" }
 if (-not $LedgerPath) { $LedgerPath = Join-Path $RepoRoot 'tools/fixedpoint-ledger.json' }
 if (-not $HostCompiler) {
+    # The third candidate is single-config generator layout: Ninja writes
+    # build-vs-llvm/miko with no Release/ level, and the Linux gate builds that way.
     $HostCompiler = Resolve-MikoExecutable -Candidates @(
         (Join-Path $RepoRoot "build-vs-llvm/Release/miko$exeSuffix"),
+        (Join-Path $RepoRoot "build-vs-llvm/miko$exeSuffix"),
         (Join-Path $RepoRoot "build/miko$exeSuffix")
     )
 }
