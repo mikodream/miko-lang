@@ -481,7 +481,14 @@ function Update-MikoStage0 {
     # broken one, and "newer" must not be able to displace "working".
     #
     # Failure here returns without touching $Stage0Path, so the previous artifact survives.
-    $probeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("miko-stage0-probe-" + [guid]::NewGuid().ToString('n'))
+    #
+    # The probe lives inside the repository, not in the system temp directory. The first version used
+    # [System.IO.Path]::GetTempPath() and the gate then rejected a *good* build with
+    # "failed to open file ...probe.ast for writing": this repository's convention is that TMP/TEMP
+    # point inside the tree, and the child is launched with an environment where the system temp is not
+    # the one it can write. A gate that blocks every build is worse than no gate, and the only reason
+    # this was caught is that the good-input case was run separately from the bad-input case.
+    $probeDir = Join-Path $RepoRoot ("out/stage0-probe-" + [guid]::NewGuid().ToString('n'))
     try {
         New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
         $probeSrc = Join-Path $probeDir 'probe.miko'
