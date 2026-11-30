@@ -834,12 +834,15 @@ jobs:
             foreach ($entry in $data.entries.PSObject.Properties) {
               $record = $entry.Value
               if ($null -eq $record.convergence) { continue }
+              $builtAtRaw = $record.stage0Identity.builtAt
               $candidate = [pscustomobject]@{
                 Platform    = $platform
                 Fingerprint = $record.sourceFingerprint
                 Converged   = [bool]$record.convergence.converged
                 Hash        = $record.convergence.convergedHash
-                BuiltAt     = [datetime]$record.stage0Identity.builtAt
+                # Some historical entries predate the builtAt stamp; they lose to
+                # anything this run wrote, which is exactly the ranking we want.
+                BuiltAt     = $(if ($builtAtRaw) { [datetime]$builtAtRaw } else { [datetime]::MinValue })
               }
               if ($null -eq $latest -or $candidate.BuiltAt -gt $latest.BuiltAt) { $latest = $candidate }
             }
