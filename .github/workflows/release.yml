@@ -508,6 +508,8 @@ jobs:
               case "$src" in *_error.miko) continue ;; esac
               expected="${src%.miko}.expected"
               [ -f "$expected" ] || continue
+              # Rejection markers are authoritative: these cases must not emit IR.
+              [ -f "${src%.miko}.reject" ] && continue
               # A case may explicitly exclude self-llvm. The native differential harness
               # renders that cell n/a; this cross-link check must honor the same declaration.
               header="$(head -n1 "$expected" || true)"
