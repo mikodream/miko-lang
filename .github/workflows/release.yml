@@ -826,16 +826,24 @@ jobs:
           foreach ($file in (Get-ChildItem artifacts -Recurse -Filter 'fixedpoint-ledger.json')) {
             $platform = $file.Directory.Name -replace '^fixedpoint-', ''
             $data = Get-Content $file.FullName -Raw | ConvertFrom-Json
+            # The ledger accumulates: it still holds convergence records for sources that
+            # are long gone. Comparing every entry demanded one fingerprint across seven
+            # and failed a release whose platforms had all agreed. The record this run
+            # wrote is the one with the newest stage0 build; take that per platform.
+            $latest = $null
             foreach ($entry in $data.entries.PSObject.Properties) {
               $record = $entry.Value
               if ($null -eq $record.convergence) { continue }
-              $records += [pscustomobject]@{
+              $candidate = [pscustomobject]@{
                 Platform    = $platform
                 Fingerprint = $record.sourceFingerprint
                 Converged   = [bool]$record.convergence.converged
                 Hash        = $record.convergence.convergedHash
+                BuiltAt     = [datetime]$record.stage0Identity.builtAt
               }
+              if ($null -eq $latest -or $candidate.BuiltAt -gt $latest.BuiltAt) { $latest = $candidate }
             }
+            if ($null -ne $latest) { $records += $latest }
           }
           if ($records.Count -eq 0) { throw "no fixed-point records were produced by any platform" }
 
