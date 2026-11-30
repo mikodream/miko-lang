@@ -794,7 +794,8 @@ foreach ($case in $cases) {
         # boundary, not new information. They are neither failures nor known defects.
         if ($declaredBackends -notcontains $backend) { continue }
         if ($entry -and ($entry.Backend -contains $backend)) {
-            if ($($_e=$entry; $k=@($_e.Kind); $b=@($_e.Backend); if ($k.Count -le 1) { $k[0] } else { $ix=[array]::IndexOf($b,$backend); if ($ix -ge 0 -and $ix -lt $k.Count) { $k[$ix] } else { $k[0] } }) -eq $verdicts[$backend].Kind) {
+            $expectedKind = $($_e=$entry; $k=@($_e.Kind); $b=@($_e.Backend); if ($k.Count -le 1) { $k[0] } else { $ix=[array]::IndexOf($b,$backend); if ($ix -ge 0 -and $ix -lt $k.Count) { $k[$ix] } else { $k[0] } })
+            if ($expectedKind -eq '*' -or $expectedKind -eq $verdicts[$backend].Kind) {
                 $knownFailures += $backend
                 $ledgerUsed[$name] = $true
             } else {

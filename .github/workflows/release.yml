@@ -100,6 +100,8 @@ jobs:
     name: ${{ matrix.name }}
     needs: version
     runs-on: ${{ matrix.os }}
+    env:
+      MIKO_VERSION: ${{ needs.version.outputs.version }}
     strategy:
       # One platform failing must not cancel the others: a release missing only one
       # archive is still worth shipping, and the gap is visible in the run summary.
@@ -362,8 +364,9 @@ jobs:
           MIKO_VERSION="$(grep -oP 'MIKO_VERSION=\"\K[^\"]+' CMakeLists.txt | head -n1)"
           if [ -z "$MIKO_VERSION" ]; then echo 'MIKO_VERSION missing from CMakeLists.txt' >&2; exit 1; fi
           export MIKO_VERSION
-          tar -czf "${{ matrix.archive }}" -C stage miko
-          ls -l "${{ matrix.archive }}"
+          archive="miko-${MIKO_VERSION}-${{ matrix.target }}.tar.gz"
+          tar -czf "$archive" -C stage miko
+          ls -l "$archive"
 
       # ---- prove the package is self-contained -----------------------------
       # Unpack it somewhere else and compile a program with nothing but what is
@@ -373,7 +376,8 @@ jobs:
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
-          tar -xzf "${{ matrix.archive }}" -C "$work"
+          archive="miko-${MIKO_VERSION}-${{ matrix.target }}.tar.gz"
+          tar -xzf "$archive" -C "$work"
           cd "$work/miko"
           printf 'fn main() {\n    print("package ok");\n}\n' > smoke.miko
           ./miko smoke.miko smoke
@@ -382,7 +386,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: ${{ matrix.archive }}
+          path: miko-${{ needs.version.outputs.version }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -393,6 +397,8 @@ jobs:
     name: windows, cross-compiled
     needs: version
     runs-on: ubuntu-latest
+    env:
+      MIKO_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -504,9 +510,11 @@ jobs:
               [ -f "$expected" ] || continue
               # A case may explicitly exclude self-llvm. The native differential harness
               # renders that cell n/a; this cross-link check must honor the same declaration.
-              if grep -q '^\[backends=' "$expected" && ! grep -q 'self-llvm' "$expected"; then
-                continue
-              fi
+              header="$(head -n1 "$expected" || true)"
+              case "$header" in
+                "[backends="*"self-llvm"*"]") ;;
+                "[backends="*"]") continue ;;
+              esac
               name="$(basename "${src%.miko}")"
               # IR from the Linux self-hosted compiler: no triple, so it is as valid
               # for this target as for the host it was produced on.
