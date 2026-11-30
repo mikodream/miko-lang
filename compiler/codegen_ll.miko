@@ -427,7 +427,16 @@ fn ir_type_for(ty: string): string {
     if t == "f32" || t == "float" {
         return "float";
     }
-    if t == "i32" || t == "i64" || t == "long long" {
+    if t == "i32" {
+        // S6: a declared i32 is a 32-bit value.
+        //
+        // Until this line existed, i32 was an alias for i64 and every i32 lived in a 64-bit slot. The
+        // two were told apart only by their name, which is why `print` could dispatch on the name and
+        // still be correct by accident. Making the width real is what turns that accident into a
+        // decision - and what makes every place that relied on the old width start showing.
+        return "i32";
+    }
+    if t == "i64" || t == "long long" {
         return "i64";
     }
     if t == "bool" {
@@ -1976,11 +1985,20 @@ fn coerce_i64(state: GenState, value: string, ty: string): TokResult {
     if ty == "i64" || ty == "" {
         return TokResult { state: state, pos: 0, value: value, ty: "i64" };
     }
-    // `char` is 0..255, so the widening below is the same instruction either way; it is shared with
-    // i32 on purpose so that changing the widening once changes it for both spellings.
-    if ty == "i32" || ty == "char" {
+    // `i32` is signed and `char` is not, so they do not share an instruction any more.
+    //
+    // They used to, and it was right while i32 was an alias for i64 that never reached this branch.
+    // The moment a declared i32 became a real 32-bit value, `zext` turned -1 into 4294967295: the
+    // arithmetic was correct and the widening threw the sign away. Sharing one instruction was only
+    // ever safe because the two names could not be told apart; now that they can, they must not.
+    if ty == "char" {
         let t: NameResult = st_new_temp(state);
         let s: GenState = st_emit(t.state, t.name + " = zext i32 " + value + " to i64");
+        return TokResult { state: s, pos: 0, value: t.name, ty: "i64" };
+    }
+    if ty == "i32" {
+        let t: NameResult = st_new_temp(state);
+        let s: GenState = st_emit(t.state, t.name + " = sext i32 " + value + " to i64");
         return TokResult { state: s, pos: 0, value: t.name, ty: "i64" };
     }
     if ty == "i1" {

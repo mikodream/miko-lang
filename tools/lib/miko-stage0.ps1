@@ -554,7 +554,7 @@ function Update-MikoStage0 {
     $stampBuilt = (Get-Item -LiteralPath $Stage0Path).LastWriteTime.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ssZ')
     $stage0Hash = (Get-MikoFileSha256 -Path $Stage0Path)
     $stampLines = @(
-        'version: 0.2.0'
+        'version: 0.3.0'
         "commit: $stampCommit"
         "built: $stampBuilt"
         "sha256: $stage0Hash"

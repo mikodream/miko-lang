@@ -25,6 +25,7 @@ dist/*.ll
 dist/*.ast
 dist/*.sema
 dist/*.log
+dist/miko.buildinfo
 dist/miko_gen*.exe
 
 # The compiler reads this to find the platform's link script. It is generated per

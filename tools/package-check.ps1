@@ -13,7 +13,7 @@
 # binary inert.
 #
 #   pwsh -NoProfile -File tools/package-check.ps1 -Prefix <installed-dir>
-#   pwsh -NoProfile -File tools/package-check.ps1 -Archive miko-0.2.0-Windows-AMD64.zip
+#   pwsh -NoProfile -File tools/package-check.ps1 -Archive miko-0.3.0-Windows-AMD64.zip
 #
 # Exit codes: 0 complete and self-consistent, 1 a check failed OR could not run.
 #

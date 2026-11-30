@@ -38,7 +38,7 @@
 # A reader who finds six reds here and assumes six defects will go looking for six fixes.
 
 param(
-    [Parameter(Mandatory = $true)][ValidateRange(0, 4)][int]$Step
+    [Parameter(Mandatory = $true)][ValidateRange(0, 6)][int]$Step
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,42 +46,81 @@ $ErrorActionPreference = 'Stop'
 # ---------------------------------------------------------------- 期望表
 # 键 = 用例名；值 = @(interp, cpp, self) 的期望格。
 # 'n/a' 表示该用例未声明该引擎 —— 它本身也是一个期望值，不许自由漂移。
+#
+# 2026-11-30 修订，两件事让 old table 过期了：
+#
+#   ① C1（5ed8fcd）落地，65 的 cpp 格从"崩溃 RUN"变成 ok。所以 step=0 描述的那个
+#      "改造之前"的产物状态**已经不存在了，也无法重建**（要重建它得 revert C1）。
+#      旧 step=0 的读数保留在 docs/T55_BASELINE_READINGS.md 里作为历史，本脚本不再
+#      假装能重新测它 —— 一个测不出来的期望值就是假判据。
+#      现在 -Step 0 等价于 -Step 1，并打印一行说明。
+#
+#   ② 66 被重写成"除法符号约定"，今天三引擎全绿。它不再是"待修的红用例"，而是回归
+#      守卫，因此它在**每一步**的期望都是 ok ok ok。旧表里那些 DIFF / n/a 全部作废。
+#      注意 66 的 cpp 格：旧表写 n/a 是因为当时 backends= 没含 cpp；现在含了，所以是 ok。
 $table = @{
-    0 = @{
-        '64_i32_arithmetic_wraps'     = @('DIFF', 'ok', 'DIFF')
-        '65_i32_division_at_min'      = @('n/a', 'RUN', 'n/a')
-        '66_i32_division_width'       = @('DIFF', 'n/a', 'DIFF')
-        '67_i32_literal_out_of_range' = @('ACCEPTED', 'reject', 'ACCEPTED')
-        '68_int32_min_literal'        = @('ok', 'REJECT', 'ok')
-    }
     1 = @{
         '64_i32_arithmetic_wraps'     = @('DIFF', 'ok', 'DIFF')
-        '65_i32_division_at_min'      = @('n/a', 'ok', 'n/a')      # <- 唯一该变的一格
-        '66_i32_division_width'       = @('DIFF', 'n/a', 'DIFF')
+        '65_i32_division_at_min'      = @('n/a', 'ok', 'n/a')      # C1 已落地
+        '66_i32_division_width'       = @('ok', 'ok', 'ok')        # 回归守卫，全绿
         '67_i32_literal_out_of_range' = @('ACCEPTED', 'reject', 'ACCEPTED')
         '68_int32_min_literal'        = @('ok', 'REJECT', 'ok')
     }
     2 = @{
         '64_i32_arithmetic_wraps'     = @('DIFF', 'ok', 'ok')      # <- self 转绿
         '65_i32_division_at_min'      = @('n/a', 'ok', 'n/a')
-        '66_i32_division_width'       = @('DIFF', 'n/a', 'ok')     # <- self 转绿
+        '66_i32_division_width'       = @('ok', 'ok', 'ok')
         '67_i32_literal_out_of_range' = @('ACCEPTED', 'reject', 'ACCEPTED')
         '68_int32_min_literal'        = @('ok', 'REJECT', 'ok')
     }
     3 = @{
         '64_i32_arithmetic_wraps'     = @('DIFF', 'ok', 'ok')
         '65_i32_division_at_min'      = @('n/a', 'ok', 'n/a')
-        '66_i32_division_width'       = @('DIFF', 'n/a', 'ok')
-        '67_i32_literal_out_of_range' = @('ACCEPTED', 'reject', 'ACCEPTED')  # cpp 措辞变了，但格不变
+        '66_i32_division_width'       = @('ok', 'ok', 'ok')
+        '67_i32_literal_out_of_range' = @('ACCEPTED', 'reject', 'ACCEPTED')  # cpp 措辞变，格不变
         '68_int32_min_literal'        = @('ok', 'ok', 'ok')        # <- cpp 转绿
     }
     4 = @{
         '64_i32_arithmetic_wraps'     = @('ok', 'ok', 'ok')        # <- interp 转绿
         '65_i32_division_at_min'      = @('n/a', 'ok', 'n/a')
-        '66_i32_division_width'       = @('ok', 'n/a', 'ok')       # <- interp 转绿
+        '66_i32_division_width'       = @('ok', 'ok', 'ok')
         '67_i32_literal_out_of_range' = @('reject', 'reject', 'ACCEPTED')   # <- interp 转红
         '68_int32_min_literal'        = @('ok', 'ok', 'ok')
     }
+    # S6：宽度强制必须同时覆盖**聚合元素槽**，不只是标量槽。见下面的 $irChecks。
+    # 值格与 step 4 相同 —— S6 不改变任何打印值，它改的是存储宽度。这正是不加 IR 格
+    # 就测不到它的原因：五个用例的 stdout 在 S6 前后完全一样。
+    6 = @{
+        '64_i32_arithmetic_wraps'     = @('ok', 'ok', 'ok')
+        '65_i32_division_at_min'      = @('n/a', 'ok', 'n/a')
+        '66_i32_division_width'       = @('ok', 'ok', 'ok')
+        '67_i32_literal_out_of_range' = @('reject', 'reject', 'ACCEPTED')
+        '68_int32_min_literal'        = @('ok', 'ok', 'ok')
+    }
+}
+
+# ---------------------------------------------------------------- IR 格（S6）
+#
+# 为什么需要这一格：81_char_array_paired 里有 `let n: [i32; 2] = [7, 8];`，今天发出的
+# 是 `alloca [2 x i64]` —— **i32 数组的元素按 64 位存**。这是 T55 的"宽度未强制"从
+# 标量槽扩散到聚合槽。它不使 81 出错（值打印正确），81 也没有任何断言依赖它。
+#
+# 所以这一格必须单独断言，否则它会在 S6 之后仍然存在，而所有用例都是绿的。
+#
+# 设计要点（这一格不能写成"永远绿"或"永远红"）：
+#    S6 之前 (step < 6)  期望 [2 x i64]  —— 这是**已知现状**，不是失败
+#    S6 之后 (step >= 6) 期望 [2 x i32]  —— 这是 S6 的验收判据
+#    若 step < 6 却看到 [2 x i32]：不是失败，是**能力边界提前移动了**，必须报出来
+#    若 step >= 6 却看到 [2 x i64]：失败，S6 没生效
+#
+# 把 [2 x i64] 写成"必须如此"是错的：S6 落地时它会红，而红得对 —— 那正是"能力边界
+# 动了"的正常表现。用 step 决定期望，才不会变成假判据。
+$irCheck = @{
+    Case     = '81_char_array_paired_with_i32_array'
+    Source   = 'tests/diff/81_char_array_paired_with_i32_array.miko'
+    Want     = 'i32 array element slot width'
+    Before   = 'alloca [2 x i64]'   # 当前现状，S6 之前
+    After    = 'alloca [2 x i32]'   # S6 之后的验收值
 }
 
 # 含 i32 的既有用例：实测都不做 i32 溢出运算，任何一步之后都不许变。

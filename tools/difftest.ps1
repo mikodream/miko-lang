@@ -607,6 +607,7 @@ $envCount = 0
 # Set by any case that declares [backends=...] as a subset; drives the legend line so
 # that an `n/a` cell explains itself instead of looking like a missing result.
 $script:declaredSubsets = $false
+$script:noBackendsHeader = New-Object System.Collections.Generic.List[string]
 $failureNotes = New-Object System.Collections.Generic.List[string]
 $staleNotes = New-Object System.Collections.Generic.List[string]
 # A stale entry means the ledger is out of date, not that the program is wrong. Counted separately:
@@ -683,6 +684,12 @@ foreach ($case in $cases) {
     # reason the way a stale ledger entry would.
     $expected = ''
     $declaredBackends = $backends
+    # Whether the case stated its engines, as opposed to inheriting them. The two are the same
+    # judgement here and must not be the same record: a case that omits [backends=...] is judged on all
+    # three by default, and if that happens to be what it meant, correct behaviour covers a missing
+    # declaration. Measured: case 80 had no header line at all and nothing noticed, because the default
+    # value was exactly the value it would have declared.
+    $backendsDeclared = $false
     if (Test-Path $expPath) {
         $body = New-Object System.Collections.Generic.List[string]
         foreach ($line in (Get-Content $expPath)) {
@@ -705,6 +712,7 @@ foreach ($case in $cases) {
                             $mapped.Add($backendFromDeclared[$lookup])
                         }
                         $declaredBackends = @($mapped | Select-Object -Unique)
+                        $backendsDeclared = $true
                     }
                     default {
                         # A misspelt key would otherwise be silently absorbed and the
@@ -722,6 +730,7 @@ foreach ($case in $cases) {
         $expected = Normalize (($body -join "`n"))
     }
     if (-not $declaredBackends -or $declaredBackends.Count -eq 0) { $declaredBackends = $backends }
+    if (-not $backendsDeclared) { $script:noBackendsHeader.Add($name) }
     if ($declaredBackends.Count -ne $backends.Count) { $script:declaredSubsets = $true }
 
     $verdicts = [ordered]@{}
@@ -860,6 +869,9 @@ $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
 if ($script:declaredSubsets) {
     Write-Host 'difftest: n/a = the case declares [backends=...] and makes no claim about that engine; it is not a skip and not a pass. An engine that satisfies a case it is omitted from raises UNEXPECTED-PASS.' -ForegroundColor DarkGray
     Write-Host ("difftest: engine names are {0} (cpp and self are accepted as aliases in a declaration)" -f $canonicalBackendList) -ForegroundColor DarkGray
+}
+if ($script:noBackendsHeader.Count -gt 0) {
+    Write-Host ("difftest: WARNING: {0} case(s) omit [backends=...]; defaulting to all engines is deprecated: {1}" -f $script:noBackendsHeader.Count, ($script:noBackendsHeader -join ', ')) -ForegroundColor Yellow
 }
 
 $passCount = @($rows | Where-Object { $_.Status -eq 'pass' }).Count

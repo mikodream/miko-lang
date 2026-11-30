@@ -3538,7 +3538,7 @@ fn build_commit(): string {
 }
 
 fn version() {
-    print("miko 0.2.0 (miko-implemented, LLVM IR backend)");
+    print("miko 0.3.0 (miko-implemented, LLVM IR backend)");
     print("commit: " + build_commit());
 }
 

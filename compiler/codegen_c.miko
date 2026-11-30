@@ -1166,6 +1166,105 @@ fn emit_binding(param_types: string, local_symbols: string, name: string, ty: st
     return declare_value(name, ty, value);
 }
 
+// The "@N" a diagnostic must carry, taken out of the line as text.
+//
+// Formatting an i64 here would need a digits helper this module does not have,
+// and the position is already in the line: every AST line ends with " @N"
+// (ast.strip_pos removes exactly that). Slicing from the '@' keeps the number
+// without ever parsing or reformatting it.
+fn position_suffix(raw: string): string {
+    let at = find_char(raw, 0, '@');
+    if at >= len(raw) {
+        return "";
+    }
+    return " " + substring(raw, at, len(raw) - at);
+}
+
+// Every struct declared in this program. A struct name is a type this backend can
+// emit, because the same emission pass writes its typedef.
+fn declared_user_types(tree: string): string {
+    let out = "\n";
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let trimmed = trim_spaces(ast.strip_pos(line_at(tree, i)));
+        if starts_with_at(trimmed, 0, "Struct ") {
+            out = out + trim_spaces(substring(trimmed, 7, len(trimmed) - 7)) + "\n";
+        }
+        i = next_line_index(tree, i);
+    }
+    return out;
+}
+
+// Whether this backend has a C spelling for `ty`.
+//
+// The list is deliberately a whitelist rather than a blacklist: the failure this
+// guards against is a type reaching the generated C because nobody checked, and a
+// blacklist only recognises the types someone already remembered to forbid.
+fn type_is_emittable(ty: string, user_types: string): bool {
+    if ty == "i32" || ty == "i64" || ty == "long long" {
+        return true;
+    }
+    if ty == "bool" || ty == "string" || ty == "char" || ty == "void" {
+        return true;
+    }
+    if is_array_type(ty) {
+        return true;
+    }
+    // The AST spells a generic type with spaces around the brackets: "vec < i64 >".
+    if starts_with_at(ty, 0, "vec<") || starts_with_at(ty, 0, "vec <") {
+        return true;
+    }
+    return contains_text(user_types, "\n" + ty + "\n");
+}
+
+// A type this backend cannot spell must stop here, as a compiler diagnostic.
+//
+// It used to reach the output: a `let d: f64 = 1.0;` produced `f64 d = 1.0;`,
+// because map_type() ends in `return ty` and f64 has no branch. clang then said
+// `unknown type name 'f64'` - the diagnostic exists, but it is clang's, it names
+// clang's vocabulary, and the reader is left to work out that the compiler above
+// it never supported the type. Worse for the builtin case: an unknown *inferred*
+// type is spelled `unknown`, so `let s = append_str(a, b);` became
+// `unknown s = append_str(a, b);` and clang answered `use of undeclared identifier
+// 'unknown'` - pointing the reader at a name that means nothing anywhere.
+//
+// A diagnostic aimed at the wrong object is worse than a missing one: the reader
+// goes looking for what `unknown` is instead of learning that this backend does not
+// support the operation.
+//
+// Returns "" when every type is emittable.
+pub fn check_unsupported_types(tree: string): string {
+    let user_types = declared_user_types(tree);
+    // A `Type` line carries no position of its own: the AST puts "@N" on the `Let`
+    // line and leaves the annotation as an unmarked child. The enclosing `Let` is
+    // therefore where a reader has to look, so its position is the one to report.
+    let enclosing = "";
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        // line_at() strips both the indentation and the "@N", which is what the
+        // emitter wants everywhere else. A diagnostic needs the opposite, so the
+        // slice is taken raw here.
+        let raw_end = find_char(tree, i, '\n');
+        let raw = substring(tree, i, raw_end - i);
+        let trimmed = line_at(tree, i);
+        if starts_with_at(trimmed, 0, "Let ") {
+            enclosing = raw;
+        }
+        if starts_with_at(trimmed, 0, "Type ") {
+            let ty = trim_spaces(substring(trimmed, 5, len(trimmed) - 5));
+            if !type_is_emittable(ty, user_types) {
+                return "error: the C backend has no C spelling for type '" + ty
+                    + "'; this backend does not support it, so no code was generated"
+                    + position_suffix(enclosing);
+            }
+        }
+        i = next_line_index(tree, i);
+    }
+    return "";
+}
+
 fn c_expr_from_line(line: string, local_symbols: string): string {
     let expr = line;
     if starts_with_at(line, 0, "Expr ") {

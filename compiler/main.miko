@@ -12,7 +12,7 @@ import "parser.miko" as parser;
 import "sema.miko" as sema;
 import "codegen_c.miko" as codegen_c;
 
-fn compile_sample(source_path: string, output_prefix: string) {
+fn compile_sample(source_path: string, output_prefix: string): i32 {
     let source = read_file(source_path);
     let stream = lexer.lex(source);
     write_file(output_prefix + ".tokens", stream);
@@ -20,9 +20,25 @@ fn compile_sample(source_path: string, output_prefix: string) {
     write_file(output_prefix + ".ast", tree);
     let checked = sema.check_program(tree);
     write_file(output_prefix + ".sema", checked);
+    // A type this backend cannot spell stops the pipeline here, with this
+    // compiler's own diagnostic. Without this call the type name reached the
+    // generated C and clang answered in its own vocabulary - `unknown type name
+    // 'f64'` - which names the wrong thing and points the reader at a concept
+    // that exists nowhere. No .c is written when this reports, so a downstream
+    // step cannot compile output that was never emitted on purpose.
+    let unsupported = codegen_c.check_unsupported_types(tree);
+    if len(unsupported) > 0 {
+        eprint(unsupported);
+        // exit rather than `return 1`: the interpreter driving this driver does
+        // not propagate main's return value (measured: a main returning 3 leaves
+        // the process at 0), so a returned 1 would be invisible to any caller that
+        // keys on the exit status. exit() is the only channel that reaches them.
+        exit(1);
+    }
     let c_source = codegen_c.generate_c(tree);
     write_file(output_prefix + ".c", c_source);
     print(c_source);
+    return 0;
 }
 
 // Self-check mode: run a sample through every stage and print each artifact in
@@ -40,8 +56,7 @@ fn self_check(source_path: string) {
 
 fn main(): i32 {
     if arg_count() >= 2 {
-        compile_sample(arg_at(0), arg_at(1));
-        return 0;
+        return compile_sample(arg_at(0), arg_at(1));
     }
     if arg_count() == 1 {
         self_check(arg_at(0));
