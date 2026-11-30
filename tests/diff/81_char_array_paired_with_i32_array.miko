@@ -1,0 +1,66 @@
+// A character array and an integer array in one file, on purpose.
+//
+// Testing only the character array would let "treat every element as i32" pass; testing only the
+// integer array would let "treat every element as char" pass. Together, only an engine that really
+// keeps the element type apart satisfies both lines.
+//
+// The IR for this file must not contain a standalone `char`: `char` is the language's name for the
+// type and `i32` is what LLVM calls it, so the element type has to be converted on the way out.
+// A file that emits `alloca [2 x char]` is not IR at all, and clang rejects it with a message about
+// the generated .ll rather than about this declaration.
+//
+// Measured on 2dc8386 (self engine): A B 7 8, and zero standalone `char` in the emitted module.
+//
+// REGISTERED BY miko-stdlib as 81. Runtime wrote the program and measured it on self; the other
+// two engines had not been measured when it arrived, so all three were measured during
+// registration on driver f49a5658 and self 64fb730c. All three print A B 7 8. The IR criteria
+// were re-checked independently rather than taken from the handover, because that is the half of
+// this case a stdout comparison cannot see.
+//
+// What it is, stated in the form the handover asked for:
+//
+//   TESTS        two arrays of different element types in one file, each printing its own values,
+//                plus the emitted module containing no standalone `char` token.
+//
+//   TODAY        interp A B 7 8 | cpp A B 7 8 | self A B 7 8. Emitted IR: alloca [2 x i32] for
+//                the char array, alloca [2 x i64] for the i32 array, zero standalone `char`,
+//                miko_print_char called for the char elements and miko_print_i64 for the ints.
+//
+//   GOES RED     1. Array element types stop going through ir_type_for, so the module emits
+//                   alloca [2 x char] and clang refuses it - IR_INVALID for the whole case.
+//                   This was the original symptom on the old 161e12cc artifact.
+//                2. The element tag loses char-ness, so c[0] prints 65 instead of A -
+//                   WRONG-OUTPUT, visible on stdout.
+//                3. The element tag becomes char for everything, so n[0] prints a control
+//                   character instead of 7. Only the pairing catches this one: testing the char
+//                   array alone leaves it completely invisible.
+//
+// A note on criterion 1 and what carried it: T69's requirement that [char; N] emit [N x i32] was
+// already satisfied by 2dc8386 as a side effect of T63, so this case is 2 and 3's regression
+// guard rather than proof that 1 was built deliberately. The distinction is worth keeping: a
+// side-effect fix and a deliberate fix look identical on stdout, and if the side effect ever
+// regresses, nothing would have recorded what it was quietly holding up.
+//
+// And the case is worth more than a regression guard for the reason the handover gives: [char; N]
+// did not appear anywhere in the corpus before this file. The structural scan over 47 emitted
+// modules could not have covered a construct that no case contained, so until now the shape was
+// invisible to the structure criterion as well as to stdout.
+//
+// One thing to do when this goes red rather than assume: check whether array element types still
+// pass through ir_type_for before suspecting the case.
+//
+// Side observation made while registering, recorded here because it belongs to T55 and would
+// otherwise be lost: the [i32; 2] array emits alloca [2 x i64]. An i32 array whose elements are
+// stored as 64 bits is the same non-enforcement T55 covers for scalars, now visible on aggregate
+// storage. It does not make this case wrong - the values print correctly - and it is not this
+// case's subject, so no assertion here depends on it. It is written down because the emitted
+// module is where that fact is legible, and nobody reads this module for aggregate types.
+fn main() {
+    let c: [char; 2] = ['A', 'B'];
+    print(c[0]);
+    print(c[1]);
+
+    let n: [i32; 2] = [7, 8];
+    print(n[0]);
+    print(n[1]);
+}

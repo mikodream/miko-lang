@@ -1,0 +1,77 @@
+// A character value that arrives by four different routes must still print as a character.
+//
+// The four routes are the ones where a type tag can be dropped independently: a declared local, a
+// struct field read, a returned value, and a parameter. A tag lost at any one of them reappears as the
+// same defect at that boundary, and a test that covers one boundary measures only that boundary.
+//
+// The two integer lines are the control. They must print as numbers. Without them, an engine that
+// treats every value as a character passes the four character lines.
+//
+// Measured on 2dc8386 (self engine): L F 42 P R 97
+//
+// REGISTERED BY miko-stdlib as 82. Runtime wrote the program and measured all three engines; the
+// readings were re-taken during registration on driver f49a5658 and self 64fb730c. All three
+// print L F 42 P R 97. No ledger entry, because nothing fails today.
+//
+// What it is, stated the way the registration asked for it:
+//
+//   TESTS    a char value reaching print by four routes whose type tag could be dropped
+//            independently - a declared local, a struct field read, a return value, and a
+//            parameter - plus two integer lines that must still print as numbers.
+//
+//   TODAY    interp L F 42 P R 97 | cpp L F 42 P R 97 | self L F 42 P R 97.
+//
+//   GOES RED 1. Tag lost at the declared local   -> print(lit) gives 76, not L
+//            2. Tag lost at the struct field read -> print(h.ch) gives 70, not F
+//            3. Tag lost at the return value     -> print(returns_char()) gives 82, not R
+//            4. Tag lost at the parameter        -> print(takes_char('P')) gives 80, not P
+//            5. The reverse: every value treated as a char -> print(h.num) is not 42, and
+//               print(n) is not 97. This one is carried by the two integer lines alone, and
+//               without them an engine that calls everything a character passes all four
+//               character lines.
+//
+// Why four routes and not one, in the words that make it a design rather than thoroughness: a tag
+// is dropped at ONE boundary, and the same defect then reappears at that boundary. Covering one
+// route measures one route and reports "char works".
+//
+// Why this case carries more weight than a regression guard would, and the argument is runtime's:
+// T63 (2dc8386) is UNOBSERVABLE on the corpus that existed before it. Seven of the 48 files then
+// in the corpus did contain char, but they produced byte-identical IR before and after, because
+// char and i32 lower to the same instruction today - T63 changed a type tag inside the compiler,
+// not any instruction. So no existing case could have held T63 down; this one is the only guard at
+// the corpus level. It also means the structural criterion could not see the defect either, which
+// is why the case had to be written rather than found.
+//
+// When this goes red, check whether miko_type_for_table still covers the four producers - field
+// read, parameter, return, declaration - before suspecting the case.
+//
+// Companion to 81, which covers the fifth boundary, array elements. Both were written by runtime
+// after the fact, which is worth recording: the five paths T63 touches were not covered by the
+// corpus while T63 was being built, so the guards for it arrived after the change they guard.
+struct Holder {
+    ch: char;
+    num: i32;
+}
+
+fn takes_char(c: char): char {
+    return c;
+}
+
+fn returns_char(): char {
+    return 'R';
+}
+
+fn main() {
+    let lit: char = 'L';
+    print(lit);
+
+    let h: Holder = Holder { ch: 'F', num: 42 };
+    print(h.ch);
+    print(h.num);
+
+    print(takes_char('P'));
+    print(returns_char());
+
+    let n: i32 = 97;
+    print(n);
+}
