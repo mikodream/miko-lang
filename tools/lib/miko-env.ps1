@@ -638,6 +638,11 @@ function Get-MikoEnv {
         # the recovery with its own diagnosis. Everything except the probe still runs, so a missing
         # SDK or clang is still reported before any work starts.
         #
+        # The second legitimate use is a caller that never enters the lineage at all: dwarfcheck
+        # -IROnly compiles with --emit-ir and stops. Probing clang-and-linker there demanded
+        # machinery the mode does not use, and the Windows verify jobs died in exit 78 before
+        # reaching the IR assertions they exist to make.
+        #
         # Any other caller wants the probe. A runner about to *use* the compiler especially wants
         # it: run-in-vs-env.ps1 passed this switch for a while, and as a result it ran harnesses
         # under a broken environment and reported their failures as harness defects. Nothing

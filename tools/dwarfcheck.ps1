@@ -69,7 +69,13 @@ if ($Compiler -eq "") { $Compiler = Join-Path $RepoRoot "dist/miko$((Get-MikoExe
 # denied", which used to surface as exit 1 - an environment gap reported as a code
 # error. A gate whose correctness depends on the caller remembering to wrap it in a
 # developer shell is not a gate.
-$envState = Get-MikoEnv -RepoRoot $RepoRoot -Mode $EnvMode -SelfCompiler $Compiler
+# -IROnly emits IR and stops: no clang, no linker, no C runtime are involved in
+# anything the mode asserts. The positive control proves the full lineage, which
+# is exactly the machinery this mode does not use - and demanding it here made
+# the Windows verify jobs report NO_LINKER (exit 78) on a check that never links.
+$envParams = @{ RepoRoot = $RepoRoot; Mode = $EnvMode; SelfCompiler = $Compiler }
+if ($IROnly) { $envParams.SkipControl = $true }
+$envState = Get-MikoEnv @envParams
 if ($envState.Mode -ne 'Ready') {
     Write-MikoEnvReport -Env $envState -Prefix 'dwarf-check'
     Write-Host "dwarf-check: ENV_UNREADY: nothing was checked, so this is not a pass (exit 78)"

@@ -361,7 +361,11 @@ jobs:
           cp compiler/*.miko "$root/compiler/"
           cp README.md BUILD.md TUTORIAL.md BOOTSTRAP.md ROADMAP.md "$root/"
           cp -r tests "$root/"
-          MIKO_VERSION="$(grep -oP 'MIKO_VERSION=\"\K[^\"]+' CMakeLists.txt | head -n1)"
+          # The version comes from the job-level env. The grep fallback uses only
+          # POSIX basic regex: BSD grep on macOS rejects GNU's -P.
+          if [ -z "${MIKO_VERSION:-}" ]; then
+            MIKO_VERSION="$(sed -n 's/^set(MIKO_VERSION "\([^"]*\)")$/\1/p' CMakeLists.txt | head -n1)"
+          fi
           if [ -z "$MIKO_VERSION" ]; then echo 'MIKO_VERSION missing from CMakeLists.txt' >&2; exit 1; fi
           export MIKO_VERSION
           archive="miko-${MIKO_VERSION}-${{ matrix.target }}.tar.gz"
