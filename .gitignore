@@ -68,6 +68,15 @@ miko.toolchain
 *.bc
 *.s
 *.asm
+# AST and Sema dumps. These are per-file diagnostics, never inputs: the compiler
+# writes one beside the source it was pointed at. `dist/` was the only place they
+# were ignored, so a dump produced anywhere else (a fixture directory, a test
+# directory, the repo root) was committable. That is how 600k lines of .ast and
+# 530k lines of .sema ended up staged during T55 - and it is not visible in review,
+# because the diff says "new file" and nobody opens a 600k-line file to check.
+# `*.ll` was already global, so IR was never the problem; these two were.
+*.ast
+*.sema
 
 # Logs and temporary files
 *.log

@@ -798,7 +798,7 @@ foreach ($case in $cases) {
             $expectedKind = $($_e=$entry; $k=@($_e.Kind); $b=@($_e.Backend); if ($k.Count -le 1) { $k[0] } else { $ix=[array]::IndexOf($b,$backend); if ($ix -ge 0 -and $ix -lt $k.Count) { $k[$ix] } else { $k[0] } })
             if ($expectedKind -eq '*' -or $expectedKind -eq $verdicts[$backend].Kind) {
                 $knownFailures += $backend
-                $ledgerUsed[$name] = $true
+                $ledgerUsed["$name|$backend"] = $true
             } else {
                 $kindDrift += ("{0}: ledger expects {1}, got {2}" -f $backend, $kindExpr, $verdicts[$backend].Kind)
             }
@@ -808,9 +808,25 @@ foreach ($case in $cases) {
     }
 
     # --- ledger: an entry whose case now passes is a stale expectation
-    if ($entry -and -not $ledgerUsed.ContainsKey($name)) {
-        foreach ($lb in @($entry.Backend)) { $entryVerdict = $verdicts[$lb]
-        if ($entryVerdict -and $entryVerdict.State -eq 'PASS') {
+    #
+    # Keyed by CASE NAME + BACKEND, not by case name. The per-name boolean that used
+    # to sit here made a half-fixed defect invisible: one engine still failing set
+    # the flag for the whole case, and the scan below never ran for any engine, so an
+    # engine that had been repaired never raised STALE-LEDGER, was never counted, and
+    # was never mentioned again. 64 and 78 sat with a stale `self` half for exactly
+    # this reason, and T55's own S2 step walked straight into it - 67 and 87 became
+    # correct on interp while the ledger still claimed interp, and the run reported
+    # "0 stale-ledger".
+    #
+    # That is the same shape as this repo's other instrument failures: silence that
+    # cannot be told apart from success. A ledger entry is a claim about ONE engine's
+    # behaviour, so it has to be checked one engine at a time.
+    if ($entry) {
+        foreach ($lb in @($entry.Backend)) {
+            $entryVerdict = $verdicts[$lb]
+            if (-not $entryVerdict) { continue }
+            if ($ledgerUsed.ContainsKey("$name|$lb")) { continue }
+            if ($entryVerdict.State -eq 'PASS') {
                 $staleNotes.Add(("{0}: ledgered as known {1} on {2} but it now passes - remove it from the entry" -f $name, $entry.Kind, $lb))
             }
         }
