@@ -1,4 +1,4 @@
-# 15 typical static errors, one per file. Each must be rejected by the self-hosted
+# 16 typical static errors, one per file. Each must be rejected by the self-hosted
 # frontend with a message that carries file:line:col and a caret.
 
 param(
@@ -26,6 +26,7 @@ $cases = [ordered]@{
     '13_undefined_enum'       = @('fn main() {', '    let e: NoEnum = NoEnum::A;', '    print(1);', '}')
     '14_undefined_enum_case'  = @('enum E {', '    A,', '    B,', '}', 'fn main() {', '    let e: E = E::C;', '    print(1);', '}')
     '15_not_callable'         = @('fn main() {', '    let n: i64 = 1;', '    print(n(2));', '}')
+    '16_operator_not_applicable' = @('struct P {', '    x: i64,', '}', 'fn main() {', '    let a: P = P { x: 1 };', '    let b: P = P { x: 2 };', '    let c: P = a + b;', '    print(c.x);', '}')
 }
 
 $root = $RepoRoot

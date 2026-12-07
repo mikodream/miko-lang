@@ -295,10 +295,6 @@ bool canImplicitlyConvert(Type from, Type to) {
 }
 
 Type commonType(Type left, Type right) {
-    if (left == right) {
-        return left;
-    }
-
     if (left.isUnknown()) {
         return right;
     }
@@ -312,6 +308,10 @@ Type commonType(Type left, Type right) {
         || left.isEnum() || right.isEnum()
         || !left.isNumeric() || !right.isNumeric()) {
         return Type::unknown();
+    }
+
+    if (left == right) {
+        return left;
     }
 
     if (left.kind() == TypeKind::F64 || right.kind() == TypeKind::F64) {

@@ -1,0 +1,12 @@
+// The same arithmetic as a call argument. Here the arithmetic sits one level down
+// inside parentheses, so a depth-0 scan of the call text finds no operator at all
+// and reports nothing; the arguments have to be descended into explicitly.
+struct P {
+    x: i64,
+}
+
+fn main() {
+    let a: P = P { x: 1 };
+    let b: P = P { x: 2 };
+    print(a + b == a);
+}

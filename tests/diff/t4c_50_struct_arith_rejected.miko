@@ -1,0 +1,10 @@
+struct Point {
+    x: i64,
+}
+
+fn main() {
+    let a: Point = Point { x: 1 };
+    let b: Point = Point { x: 2 };
+    let c: Point = a + b;
+    print(c.x);
+}

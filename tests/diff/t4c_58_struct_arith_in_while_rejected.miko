@@ -1,0 +1,16 @@
+// The same arithmetic inside a `while` condition. Kept separate from the `if` case
+// because the two are different node shapes: a regression fixed in one has already
+// missed the other.
+struct P {
+    x: i64,
+}
+
+fn main() {
+    let a: P = P { x: 1 };
+    let b: P = P { x: 2 };
+    let n: i64 = 0;
+    while a + b == a {
+        n = n + 1;
+    }
+    print(n);
+}

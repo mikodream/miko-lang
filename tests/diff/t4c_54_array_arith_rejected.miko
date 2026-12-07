@@ -1,0 +1,6 @@
+fn main() {
+    let a: [i64; 2] = [1, 2];
+    let b: [i64; 2] = [3, 4];
+    let c: [i64; 2] = a - b;
+    print(c[0]);
+}

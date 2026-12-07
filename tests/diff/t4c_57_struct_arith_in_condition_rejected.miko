@@ -1,0 +1,16 @@
+// Struct arithmetic inside an `if` condition. The condition is an `Expr` node
+// holding the whole expression as text, so the arithmetic is not a `Binary` node
+// of its own: a check that only visits `Binary` nodes never sees the `+`. Before
+// T4c-R this was accepted by the self front end and lowered to an `add` on a
+// struct, while the C++ front end rejected it.
+struct P {
+    x: i64,
+}
+
+fn main() {
+    let a: P = P { x: 1 };
+    let b: P = P { x: 2 };
+    if a + b == a {
+        print(1);
+    }
+}

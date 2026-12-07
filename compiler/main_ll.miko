@@ -1741,22 +1741,79 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
             return "";
         }
     }
-    // Walk the field chain: `p.x` is the type of field x of p's struct.
+    // Field access and indexing interleave, so one left-to-right loop walks both:
+    // `a[0].name` indexes and then takes a field, `p.items[1]` takes a field and
+    // then indexes. Walking only the field chain typed `a[0].name` as the array's
+    // element type and never applied `.name`, so an expression that is plainly a
+    // string was reported as a struct - and once the arithmetic check descends into
+    // call arguments, that mis-typing rejected correct programs.
     let cursor: i64 = j;
-    while cursor < n && char_at(text, cursor) == '.' {
-        let fstart: i64 = tc_skip_space(text, cursor + 1);
-        let field = tc_read_word(text, fstart);
-        if field == "" {
-            return "";
+    while cursor < n {
+        // The AST writes tokens with spaces between them - `a [ 0 ] . name` - so the
+        // punctuation is never at `cursor` itself. Skipping spaces here is the
+        // difference between reading the suffix and silently dropping it.
+        let at: i64 = tc_skip_space(text, cursor);
+        if at >= n {
+            break;
         }
-        let next = tc_field_type(structs, current, field);
-        if next == "" {
-            return "";
+        let ch = char_at(text, at);
+        if ch == '.' {
+            let fstart: i64 = tc_skip_space(text, at + 1);
+            let field = tc_read_word(text, fstart);
+            if field == "" {
+                return "";
+            }
+            let next = tc_field_type(structs, current, field);
+            if next == "" {
+                return "";
+            }
+            current = next;
+            cursor = fstart + len(field);
+        } else if ch == '[' {
+            // One subscript: the value is the element type, and any field access
+            // after it applies to that.
+            if len(current) > 0 && char_at(current, 0) == '[' {
+                current = tc_declared_type(current);
+            }
+            cursor = tc_skip_subscript(text, at);
+        } else {
+            break;
         }
-        current = next;
-        cursor = tc_skip_space(text, fstart + len(field));
     }
     return current;
+}
+
+// Index just past the ']' closing the '[' at `open`.
+fn tc_skip_subscript(text: string, open: i64): i64 {
+    let n = len(text);
+    let i = open;
+    let depth: i64 = 0;
+    let quote: char = ' ';
+    while i < n {
+        let ch = char_at(text, i);
+        if quote != ' ' {
+            if ch == quote {
+                quote = ' ';
+            }
+            i = i + 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = ch;
+            i = i + 1;
+            continue;
+        }
+        if ch == '[' {
+            depth = depth + 1;
+        } else if ch == ']' {
+            depth = depth - 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return n;
 }
 
 // First top-level occurrence of any character in `ops`, or len(text).
@@ -1821,6 +1878,213 @@ fn tc_type_of(text: string, locals: string, structs: string, fns: string): strin
         return tc_type_of(substring(text, arith + 1, len(text) - arith - 1), locals, structs, fns);
     }
     return tc_atom_type(text, locals, structs, fns);
+}
+
+// Whether `op` is one of the arithmetic operators, the only ones this check types.
+fn tc_is_arith_op(op: string): bool {
+    return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
+}
+
+// The operator text at `pos`, taking the second character of a two-character
+// comparison with it. `<=` must not be read as `<` followed by an operand "= b",
+// and `==` must not be read as a one-character operator at all.
+fn tc_op_at(text: string, pos: i64): string {
+    let ch = char_at(text, pos);
+    let two_char = ch == '=' || ch == '!' || ch == '<' || ch == '>';
+    if two_char && pos + 1 < len(text) && char_at(text, pos + 1) == '=' {
+        return substring(text, pos, 2);
+    }
+    return substring(text, pos, 1);
+}
+
+// The index of this expression's root operator: the loosest one at depth 0.
+//
+// Precedence, loosest first: `||`, `&&`, comparisons, arithmetic. Splitting on the
+// loosest operator is what makes the recursion follow the expression the language
+// actually describes, instead of whatever operator happens to appear first.
+fn tc_find_lowest_op(text: string): i64 {
+    let pos = tc_find_top_op(text, "|");
+    if pos < len(text) {
+        return pos;
+    }
+    pos = tc_find_top_op(text, "&");
+    if pos < len(text) {
+        return pos;
+    }
+    pos = tc_find_top_op(text, "=!<>");
+    if pos < len(text) {
+        return pos;
+    }
+    return tc_find_top_op(text, "+-*/%");
+}
+
+// The index of the first `(` that is not inside a quote.
+fn tc_find_open_paren(text: string): i64 {
+    let n = len(text);
+    let i: i64 = 0;
+    let quote: char = ' ';
+    while i < n {
+        let ch = char_at(text, i);
+        if quote != ' ' {
+            if ch == quote {
+                quote = ' ';
+            }
+            i = i + 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = ch;
+            i = i + 1;
+            continue;
+        }
+        if ch == '(' {
+            return i;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// The index of the `)` that closes the `(` at `open`.
+fn tc_matching_close(text: string, open: i64): i64 {
+    let n = len(text);
+    let i = open;
+    let depth: i64 = 0;
+    let quote: char = ' ';
+    while i < n {
+        let ch = char_at(text, i);
+        if quote != ' ' {
+            if ch == quote {
+                quote = ' ';
+            }
+            i = i + 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = ch;
+            i = i + 1;
+            continue;
+        }
+        if ch == '(' {
+            depth = depth + 1;
+        } else if ch == ')' {
+            depth = depth - 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// Types one arithmetic application. The three exceptions are deliberate:
+// `string + string` is concatenation, `char` counts as arithmetic, and an operand
+// whose type cannot be resolved is left to whichever check owns that case rather
+// than being reported here as a bad operator.
+fn tc_check_arith(op: string, left_text: string, right_text: string,
+                  operator_locals: string, structs: string, fns: string): string {
+    let left = tc_type_of(left_text, operator_locals, structs, fns);
+    let right = tc_type_of(right_text, operator_locals, structs, fns);
+    if left == "" || right == "" {
+        return "";
+    }
+    if op == "+" && left == "string" && right == "string" {
+        return "";
+    }
+    let left_numeric = tc_is_numeric(left) || left == "char";
+    let right_numeric = tc_is_numeric(right) || right == "char";
+    if !left_numeric || !right_numeric {
+        return "operator operands are incompatible";
+    }
+    return "";
+}
+
+// Checks every arithmetic application inside one expression, at any depth.
+//
+// The earlier version of this check searched the whole text once for "+-*/%" and
+// took the first hit. That answers a different question from "where does this
+// expression split": in `i % 2 == 0` the root operator is `==`, which is not in
+// the set, so the search returned the `%` one level down and then typed " 2 == 0"
+// as the right operand. A type error was reported on a program that has none.
+//
+// This walks the expression as it is built: split on the loosest depth-0 operator,
+// then recurse into both halves. Comparison and logical operators split without
+// judging types, because `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||` are legal on
+// enums, structs and strings alike; only the arithmetic below them is checked.
+fn tc_check_expr(text: string, operator_locals: string, structs: string, fns: string): string {
+    let t = trim_line(text);
+    if t == "" {
+        return "";
+    }
+    let pos = tc_find_lowest_op(t);
+    if pos >= len(t) {
+        // No operator at depth 0. A call's arguments are one level down inside
+        // parentheses, so without descending into them `print(a + b == a)` would
+        // be accepted while `if a + b == a` is rejected - the same arithmetic, a
+        // different verdict, decided by which node happens to hold the text.
+        return tc_check_call_args(t, operator_locals, structs, fns);
+    }
+    let op = tc_op_at(t, pos);
+    let left = substring(t, 0, pos);
+    let right = substring(t, pos + len(op), len(t) - pos - len(op));
+    if tc_is_arith_op(op) {
+        let verdict = tc_check_arith(op, left, right, operator_locals, structs, fns);
+        if verdict != "" {
+            return verdict;
+        }
+    }
+    let left_error = tc_check_expr(left, operator_locals, structs, fns);
+    if left_error != "" {
+        return left_error;
+    }
+    return tc_check_expr(right, operator_locals, structs, fns);
+}
+
+// Checks each comma-separated argument of a call-shaped text as an expression.
+fn tc_check_call_args(text: string, operator_locals: string, structs: string, fns: string): string {
+    let open = tc_find_open_paren(text);
+    if open >= len(text) {
+        return "";
+    }
+    let close = tc_matching_close(text, open);
+    if close <= open {
+        return "";
+    }
+    let inner = substring(text, open + 1, close - open - 1);
+    let n = len(inner);
+    let start: i64 = 0;
+    while start <= n {
+        let tail = substring(inner, start, n - start);
+        let comma = tc_find_top_op(tail, ",");
+        let verdict = tc_check_expr(substring(tail, 0, comma), operator_locals, structs, fns);
+        if verdict != "" {
+            return verdict;
+        }
+        if comma >= len(tail) {
+            break;
+        }
+        start = start + comma + 1;
+    }
+    return "";
+}
+
+// The `Binary` node entry point: judge this node's own operator, then descend into
+// both operands so that arithmetic nested inside an operand is checked too. The
+// operator is supplied by the caller, never searched for.
+fn tc_check_operator(op: string, left_text: string, right_text: string,
+                     operator_locals: string, structs: string, fns: string): string {
+    if tc_is_arith_op(op) {
+        let verdict = tc_check_arith(op, left_text, right_text, operator_locals, structs, fns);
+        if verdict != "" {
+            return verdict;
+        }
+    }
+    let left_error = tc_check_expr(left_text, operator_locals, structs, fns);
+    if left_error != "" {
+        return left_error;
+    }
+    return tc_check_expr(right_text, operator_locals, structs, fns);
 }
 
 // The declared type in a `Type ...` node: "i32", "Point", "[ i32 ; 3 ]".
@@ -2230,14 +2494,44 @@ fn tc_check_calls(text: string, locals: string, structs: string, fns: string): s
 
 // The expression text inside a value node, with the node keyword removed.
 fn tc_payload(node_line: string): string {
-    if imp_starts(node_line, "Expr ") {
+    if imp_starts(node_line, "Expr ") || imp_starts(node_line, "Call ")
+        || imp_starts(node_line, "Left ") {
         return trim_line(substring(node_line, 5, len(node_line) - 5));
     }
-    if imp_starts(node_line, "Call ") {
-        return trim_line(substring(node_line, 5, len(node_line) - 5));
+    // "Right " is one character longer than "Left ", "Expr " and "Call ". Sharing
+    // the offset of 5 happened to work because the slice began on the separator
+    // space and trim_line removed it, which is a coincidence rather than a reason.
+    if imp_starts(node_line, "Right ") {
+        return trim_line(substring(node_line, 6, len(node_line) - 6));
     }
     if imp_starts(node_line, "Binary ") {
         return trim_line(substring(node_line, 7, len(node_line) - 7));
+    }
+    return "";
+}
+
+// The text of one operand of a `Binary` node.
+//
+// A `Binary` node carries its operator in its own line and its two operands as
+// `Left`/`Right` children whose payloads are source slices, not child nodes. The
+// two are therefore read separately and never reassembled into one string: a
+// reassembled string is what let the operator check re-search for an operator it
+// had already been told.
+fn tc_binary_operand(tree: string, index: i64, indent: i64, prefix: string): string {
+    let j = imp_next_line(tree, index);
+    let n = len(tree);
+    while j < n {
+        let d = tc_indent_at(tree, j);
+        if d <= indent {
+            break;
+        }
+        if d == indent + 2 {
+            let child = imp_line_at(tree, j);
+            if imp_starts(child, prefix) {
+                return tc_payload(child);
+            }
+        }
+        j = imp_next_line(tree, j);
     }
     return "";
 }
@@ -2271,6 +2565,7 @@ fn check_types(tree: string): string {
     let structs = tc_struct_table(tree);
     let fns = tc_fn_table(tree);
     let locals = "";
+    let operator_locals = "";
     let cur_ret = "void";
     let loop_depth: i64 = 0;
     let seen_fns = "\n";
@@ -2287,6 +2582,7 @@ fn check_types(tree: string): string {
             }
             seen_fns = seen_fns + fname + "\n";
             locals = "";
+            operator_locals = "";
             cur_ret = "void";
             loop_depth = 0;
         }
@@ -2296,9 +2592,11 @@ fn check_types(tree: string): string {
             let colon = find_char_in(spec, 0, ':');
             if colon < len(spec) {
                 let pname = trim_line(substring(spec, 0, colon));
-                let ptype = tc_declared_type(substring(spec, colon + 1, len(spec) - colon - 1));
+                let raw_type = trim_line(substring(spec, colon + 1, len(spec) - colon - 1));
+                let ptype = tc_declared_type(raw_type);
                 if pname != "" && ptype != "" {
                     locals = locals + pname + ":" + ptype + "\n";
+                    operator_locals = operator_locals + pname + ":" + raw_type + "\n";
                 }
             }
         }
@@ -2384,6 +2682,11 @@ fn check_types(tree: string): string {
                     bound = tc_type_of(tc_payload(value_text), locals, structs, fns);
                 }
                 locals = locals + name + ":" + bound + "\n";
+                let operator_bound = type_text;
+                if operator_bound == "" {
+                    operator_bound = bound;
+                }
+                operator_locals = operator_locals + name + ":" + operator_bound + "\n";
             }
         }
 
@@ -2447,6 +2750,26 @@ fn check_types(tree: string): string {
 
         if imp_starts(line, "Expr ") || imp_starts(line, "Call ") || imp_starts(line, "Binary ") || imp_starts(line, "Left ") || imp_starts(line, "Right ") {
             let payload = tc_payload(line);
+            // One judgment for every context an expression can appear in. A
+            // `Binary` node knows its own operator; an `Expr` or `Call` node holds
+            // the whole expression as text and has to be split. Both end up in the
+            // same recursion, so `let c: P = a + b`, `a + b;`, `if a + b == a`,
+            // `while a + b == a` and `print(a + b == a)` cannot disagree.
+            if imp_starts(line, "Binary ") {
+                let node_op = tc_payload(line);
+                let left_operand = tc_binary_operand(tree, i, indent, "Left ");
+                let right_operand = tc_binary_operand(tree, i, indent, "Right ");
+                let operator = tc_check_operator(node_op, left_operand, right_operand,
+                                                 operator_locals, structs, fns);
+                if operator != "" {
+                    return at_node(operator, tree, i);
+                }
+            } else {
+                let nested = tc_check_expr(payload, operator_locals, structs, fns);
+                if nested != "" {
+                    return at_node(nested, tree, i);
+                }
+            }
             let verdict = tc_check_calls(payload, locals, structs, fns);
             if verdict != "" {
                 return at_node(verdict, tree, i);

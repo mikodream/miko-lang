@@ -1,0 +1,10 @@
+enum Color {
+    Red,
+    Green,
+}
+
+fn main() {
+    let a: Color = Color::Red;
+    let b: Color = Color::Green;
+    let c: Color = a + b;
+}

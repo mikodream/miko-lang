@@ -1586,6 +1586,12 @@ private:
         }
 
         Type type = commonType(left.type, right.type);
+        if (type.isUnknown()
+            && (op == "==" || op == "!=")
+            && left.type == right.type
+            && left.type.isEnum()) {
+            type = left.type;
+        }
         if (type.isUnknown()) {
             throw std::runtime_error("operator '" + op + "' cannot be lowered for '" + left.type.name() + "' and '" + right.type.name() + "'");
         }
@@ -2429,7 +2435,12 @@ private:
             if (op == "&&" || op == "||" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
                 return Type(TypeKind::Bool);
             }
-            return commonType(inferExprType(binary->left()), inferExprType(binary->right()));
+            Type left = inferExprType(binary->left());
+            Type right = inferExprType(binary->right());
+            if (op == "+" && left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
+                return Type(TypeKind::String);
+            }
+            return commonType(left, right);
         }
 
         if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {

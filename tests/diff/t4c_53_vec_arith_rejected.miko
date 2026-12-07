@@ -1,0 +1,6 @@
+fn main() {
+    let a: vec<i64> = vec_new();
+    let b: vec<i64> = vec_new();
+    let c: vec<i64> = a + b;
+    print(len(c));
+}
