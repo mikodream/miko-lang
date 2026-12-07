@@ -69,7 +69,7 @@ target_include_directories(miko PRIVATE
 # Kept in step by hand with the version the self-hosted compiler prints in
 # compiler/main_ll.miko. The two drifted once (0.1.0 here, 0.2.0 there), which made
 # "which compiler built this binary" unanswerable.
-set(MIKO_VERSION "0.3.0")
+set(MIKO_VERSION "0.4.0")
 
 target_compile_definitions(miko PRIVATE
     MIKO_VERSION="${MIKO_VERSION}"

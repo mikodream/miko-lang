@@ -81,7 +81,7 @@ if ($Write) {
     $built = (Get-Item -LiteralPath $Binary).LastWriteTime.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ssZ')
     $sha = (Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash.ToLowerInvariant()
     $lines = @(
-        'version: 0.3.0'
+        'version: 0.4.0'
         "commit: $commit"
         "built: $built"
         "sha256: $sha"

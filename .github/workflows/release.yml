@@ -83,7 +83,7 @@ jobs:
         id: read
         run: |
           set -euo pipefail
-          # The declaration is set(MIKO_VERSION "0.3.0") - no equals sign, and a
+          # The declaration is set(MIKO_VERSION "0.4.0") - no equals sign, and a
           # space before the quote. The old grep -oP 'MIKO_VERSION="\K[^"]+'
           # matched none of that and instead captured ${MIKO_VERSION} from the
           # target_compile_definitions line below it, which named the release
