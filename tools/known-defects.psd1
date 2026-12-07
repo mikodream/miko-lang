@@ -164,13 +164,22 @@
     #
     # Removal rule, unchanged: a reading on a current binary authorizes deletion.
 
-    '64_i32_arithmetic_wraps' = @{
-        Backend = @('interp', 'self')
-        Kind    = 'DIFF'
-        Owner   = 'miko-runtime'
-        Task    = 'T55'
-        Note    = 'i32 must mean exactly 32 bits, so overflow wraps. Four shapes are pinned: max+1, min-1, max*2 and unary minus at the minimum. cpp already produces all four correct values and passes; interp and self both escape the declared width and fail identically, because they share one implementation choice - i32 is stored as 64 bits and arithmetic runs at 64 bits, so the result simply leaves the type. Measured today: interp and self give 2147483648 for max+1, -2147483649 for min-1, 4294967294 for max*2 and 2147483648 for -min. Every one of those is outside the range of the type the variable is declared to be, and no diagnostic says so. Two engines agreeing here is not evidence: they agree because they made the same choice, not because the choice is right. The unary minus line is the one that matters for T52, whose abs_i32 body is exactly that operation. interp half is src/runtime/Interpreter.cpp applyBinary plus the missing static type on BinaryExpr in include/miko/ast/Ast.h; self half is compiler/codegen_ll.miko, where coerce_i64 is applied to both operands before every arithmetic operation - that call is the mechanism behind its at-least-32-bit behaviour. What this case cannot see: it compares results, so a backend that kept 64-bit storage and masked on every read would pass while every intermediate step is still the wrong width. That needs the IR side, not stdout.'
-    }
+    # REMOVED 2026-12-07 by T55 S6: '64_i32_arithmetic_wraps'.
+    #
+    # It was known DIFF on interp. The reading that authorises removal, on the current
+    # binary: interp prints add=-2147483648 / sub=2147483647 / mul=-2 / neg=-2147483648,
+    # all four lines matching .expected, and difftest printed STALE-LEDGER saying it was
+    # ledgered as known DIFF on interp but now passes.
+    #
+    # S6 is what removed it: the interpreter now reads the result type Sema writes on the
+    # expression node and wraps a 32-bit result at 32 bits. The unary-minus line is why the
+    # annotation sits on Expr rather than on BinaryExpr - `-min` is a UnaryExpr, and an
+    # annotation only on binary nodes left that line at 2147483648 after the first attempt.
+    #
+    # The case stays and must keep passing. What its green still does not say: it compares
+    # values, so a backend storing 64 bits and masking on every read would also pass. The
+    # width itself is 89 for arithmetic and 93 for division.
+
 
     # REMOVED 2026-11-30: '65_i32_division_at_min'.
     #
@@ -205,27 +214,104 @@
     # cannot hold two Kinds. C1 removed that premise - see discipline 228, which this pair is
     # the example for.
 
-    '67_i32_literal_out_of_range' = @{
-        Backend = @('interp', 'self')
-        Kind    = 'ACCEPTED'
-        Owner   = 'miko-frontend'
-        Task    = 'T55'
-        Note    = 'A value that does not fit its declared type must be refused at compile time. let x: i32 = 2147483648; is accepted by interp and self today, and the variable then holds a number outside its own declared type - measured, it prints 2147483648 from an i32. cpp refuses it, so cpp passes this case, but for the wrong reason and in the wrong place, which is recorded here because a case cannot see either. Wording: cpp says "cannot convert i64 to i32 in native codegen", which reports an internal conversion rather than "this value does not fit in i32" - same family as 60, where a diagnostic named the wrong quantity. Position: the refusal arrives in codegen, after type checking has passed, so the type system did not catch an ill-typed program, the backend did; the fix is specifically that sema must catch it. difftest compares program output and cannot assert a message or a refusal site, so both requirements live in docs/T55_IMPLEMENTATION_PLAN.md and are checked by reading. Fix sites: the C++ Sema range check for the interp and cpp paths, and the self-hosted front end separately, since it carries its own type checking in compiler/.'
-    }
+     # 67 and 87 are gone, and that is the point of both of them. They were written to
+     # describe a defect that all three engines had in different ways; T55 S1 fixed the
+     # cpp half, S2 the interp half, S3 the self half, so there is no shorter entry to
+     # leave behind. The cases stay in tests/diff and must keep passing on all three
+     # engines: a literal that does not fit its declared type is now refused by the type
+     # checker in both front ends, with the same wording.
+     #
+     # What the entries recorded, kept because it is the reason the cases exist: cpp used
+     # to refuse them from codegen ("cannot convert 'i64' to 'i32' in native codegen"),
+     # which reports an internal conversion rather than "this value does not fit" and
+     # arrives after type checking has already said the program is fine; interp and self
+     # accepted them outright, and the variable then held a number outside its own type.
+     # 87 covered the return position precisely so that a fix touching only declarations
+     # would leave a red cell - it did its job in S2, when `return 2147483648;` was the
+     # last thing interp still took.
 
-    '68_int32_min_literal' = @{
-        Backend = 'cpp'
-        Kind    = 'REJECT'
-        Owner   = 'miko-runtime'
-        Task    = 'T55'
-        Note    = 'A type minimum must be writable, and today on cpp it is not. -2147483648 parses as unary minus applied to 2147483648, that literal does not fit in an i32 so it becomes i64, and cpp refuses to narrow it back: "cannot convert i64 to i32 in native codegen". Measured on all three: let x = -2147483648 works everywhere because x is inferred i64; let x: i32 = -2147483648 is refused by cpp; fn f(): i32 { return -2147483648; } is refused by cpp with the same message. So a program that needs INT32_MIN as data cannot compile at all on cpp, and the only workaround is to write -2147483647 - 1 and let arithmetic land on it. Every probe written while investigating T55 used that workaround, and it took until now to notice the workaround was evidence rather than style. This case is why the fix has to decide whether the sign participates in typing a literal: if it does not, the documented advice becomes "write arithmetic to reach your own type minimum". It is also the other side of 67 - 2147483648 must be refused as i32 while -2147483648 must be accepted as i32, and both follow from one boundary. Both the initialiser form and the return-value form are in the program because cpp refuses them through different code paths, and a fix covering one would leave half a type minimum expressible, which is worse than none because it would look like it worked.'
-    }
+    # REMOVED 2026-12-07 by T55 S6: '78_i32_min_div_neg_one_direct'.
+    #
+    # It was known DIFF on interp (the self half had already been narrowed away in S0).
+    # Reading on the current binary: interp prints -2147483648 and difftest raised
+    # STALE-LEDGER for this entry.
+    #
+    # Worth recording why the interp half needed the toI32 guard to be SCOPE-limited
+    # rather than extended: applyBinary already threw "integer overflow in /" for the
+    # 64-bit pair INT64_MIN / -1, and the tempting move was to reuse that guard for i32.
+    # That would have made this line a diagnosed error instead of a wrapped value, and
+    # would have turned 78 green only by refusing to answer. The guard is now conditioned
+    # on !toI32, so the i32 boundary wraps and the 64-bit boundary still reports.
 
-    '78_i32_min_div_neg_one_direct' = @{
-        Backend = @('interp', 'self')
-        Kind    = 'DIFF'
-        Owner   = 'miko-runtime'
-        Task    = 'T55'
-        Note    = 'The smallest program for this defect: INT_MIN / -1 computed in i32 and printed from that same i32, with no widening helper and no arithmetic after the division. interp and self print 2147483648, which is outside the type that produced it - a contradiction needing no comparison across engines and no knowledge of what widening should do. cpp prints -2147483648 and passes, since C1 (5ed8fcd) branched around the boundary pair. It exists alongside 65 and 66 because both of those reach to_string_i64 through a widen() helper, which leaves a reader room to argue that the helper is what made the value large; here there is no middle. Measured 2026-11-30 on driver f49a5658: interp 2147483648, cpp -2147483648, self 2147483648. The strongest available statement would fail on the STORAGE width rather than on the value - a program correct in result while the type is still 64 bits - and that cannot be written in this language: a wrong width surfaces either as a wrong value, which is this case, or in the emitted IR, which is not a diff case. INT_MIN is spelled -2147483647 - 1 because a literal cannot reach it on cpp, which is 68.'
-    }
+
+    # ------------------------------------------------------------------------
+    # 92 is the one entry here that was ADDED by T55 rather than found already red.
+    # It is not a regression: no earlier case ever covered this shape, so known
+    # going 8 -> 9 on the day it is added records a newly identified pre-existing
+    # defect, not a case that got worse. The distinction matters at acceptance
+    # time, so it is written down instead of left to be inferred.
+    #
+    # Why the shape needed a case at all: 64 pins wrapped values and 83 pins the
+    # shortest wrap, but both end at print, so a backend can produce every one of
+    # those values correctly while its intermediate steps are 64 bits wide - the
+    # final truncation hides the width. Here the overflowing sum is never stored:
+    # it feeds a comparison directly, so the width cannot hide behind a trunc.
+    # self went from 1 to 0 in S5a for exactly that reason, and nothing was
+    # watching the transition. interp is still 1.
+    #
+    # S6 acceptance cell: when interp's i32 arithmetic, division and comparison
+    # all hold in 32 bits, the interp column here turns 0 and this entry leaves.
+    # REMOVED 2026-12-07 by T55 S6: '92_i32_overflow_comparison_after_wrap'.
+    #
+    # Added by S5b and removed one step later, which is the shortest life any entry here
+    # has had, so the accounting is stated plainly: known went 8 -> 9 when it arrived and
+    # 9 -> 4 when it left. The rise recorded a newly identified pre-existing defect; the
+    # fall records that S6 fixed it along with the four that predated it. Neither movement
+    # was a regression.
+    #
+    # Reading on the current binary: interp prints 0, matching .expected on all three
+    # engines, and difftest raised STALE-LEDGER for this entry.
+    #
+    # The case stays. It remains the only one where an overflowing i32 is consumed by a
+    # comparison rather than stored or printed, so it is still the cell that catches a fix
+    # which masks at assignment and leaves intermediates wide.
+
+
+    # REMOVED 2026-12-07 by T55 S6: '83_i32_wrap_interp_witness'.
+    #
+    # It was known DIFF on interp. Reading on the current binary: interp prints
+    # -2147483648 and difftest raised STALE-LEDGER for this entry.
+    #
+    # The case stays, and its role changes exactly as designed: it was written to be the
+    # frozen four-line witness that no later fix could quietly rewrite, so it is now the
+    # frozen four-line regression guard. It says nothing about storage width - that was
+    # always stated in its own header and is 89's subject.
+
+
+    # REMOVED 2026-12-07 by T55 S6: '84_i32_div_min_by_neg_one_interp'.
+    #
+    # It was known DIFF on interp. Reading on the current binary: interp prints
+    # -2147483648 and difftest raised STALE-LEDGER for this entry.
+    #
+    # Its original justification is worth keeping because it was about the INSTRUMENT:
+    # 65 could not cover interp by construction (it declared backends=cpp-llvm,self-llvm),
+    # and a legitimate n/a is invisible - it never goes red, never goes stale, and the gate
+    # never mentions it. 84 existed so the interp half of the INT_MIN/-1 boundary had a
+    # case at all.
+    #
+    # That premise has now moved: 65 itself declares interp as of this same step, because
+    # difftest reported interp on 65 as UNEXPECTED-PASS. So the boundary is now covered
+    # twice, once by a case that names all three engines (65) and once by the case that
+    # was written because it could not.
+
+
+    # 87 is gone as of T55 S3, for the same reason as 67: self now refuses the return
+    # position too, so the case passes on all three engines and there is no shorter
+    # entry to leave. Both cases stay in tests/diff and must keep passing.
+    #
+    # The pairing above is what made that possible to check and is kept as the record:
+    # 68 requires -2147483648 to be accepted, 87 requires 2147483648 to be refused. A
+    # later change that widens the rule until it accepts everything turns 87 red; one
+    # that narrows it until INT32_MIN is refused turns 68 red. Neither can be satisfied
+    # alone, which is the whole reason they were written as a pair.
 }

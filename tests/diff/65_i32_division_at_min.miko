@@ -1,30 +1,29 @@
-// RED TODAY on cpp, by design. This is the division boundary of i32: the one pair of
-// operands where division has no answer in the width, so the language has to name the answer
-// it wants. Lead ruled: INT_MIN % -1 is 0 and INT_MIN / -1 is INT_MIN, which is what
+// GREEN NOW on all three engines, by design. This is the division boundary of i32: the one
+// pair of operands where division has no answer in the width, so the language has to name the
+// answer it wants. Lead ruled: INT_MIN % -1 is 0 and INT_MIN / -1 is INT_MIN, which is what
 // two's-complement wrapping gives everywhere else in the type.
 //
-// Today cpp does not wrap and does not answer - it dies. Measured, exit -1073741675, which
-// is 0xC0000095 STATUS_INTEGER_OVERFLOW: the hardware raises an exception on this division
-// and LLVM's sdiv i32 of exactly this pair is a poison value rather than a defined result.
-// A crash is not a semantics. It is honest, in that it does not pretend to have produced a
-// number, but honesty is not the same as definition and a cross-platform language cannot
-// leave an operator's value to the host CPU.
+// History, kept because the declaration used to say the opposite. cpp used to die here:
+// exit -1073741675, which is 0xC0000095 STATUS_INTEGER_OVERFLOW, because LLVM's sdiv i32 of
+// exactly this pair is a poison value rather than a defined result and the hardware raises an
+// exception. S5b gave cpp a branch whose min arm never performs the division, so the pair now
+// has a defined answer.
 //
-// interp and self are not declared here, and the reason is worth writing down because it is
-// the opposite of what a reader would guess: they are not declared because they are not the
-// subject, and ALSO because their behaviour on these two lines is not what it looks like.
-// Measured, they return 0 for both. For percent that is the correct answer, arrived at by
-// accident - they compute at 64 bits, where -2147483648 % -1 is 0, and 0 happens to equal
-// what i32 wrapping gives. For division they return 2147483648, which is outside i32 and
-// wrong. So the same engine is accidentally right on one line and wrong on the other, and
-// that engine's real defect - values escaping the declared width - is 64's subject, not
-// this one. Splitting them keeps each red cell pointing at one mechanism.
+// interp was NOT declared while it was wrong, and the reasoning was written down because it
+// read against intuition: interp returned 0 for percent - the correct answer, arrived at by
+// accident, since at 64 bits -2147483648 % -1 is 0 - and 2147483648 for division, which is
+// outside i32 and wrong. Same engine, accidentally right on one line and wrong on the other,
+// so its real defect belonged to 64's subject and not this one.
 //
-// Ordering in main() is deliberate: percent first, division second. cpp dies at the first
-// division it performs, so whichever comes first is the one whose crash the RUN cell
-// reports. Percent first means the crash is attributable to the remainder path, and the
-// .expected file still pins both values, so the fix is checked on both lines regardless of
-// where the crash happened to land.
+// S6 changed that. interp now consumes the type Sema computed and wraps at 32 bits, so it
+// returns rem=0 and div=-2147483648 like the other two, and is therefore declared here.
+// difftest reported the change itself as UNEXPECTED-PASS, which is the mechanism that catches
+// a declaration that has gone stale. Declaring interp is not a new claim about it - it is
+// deleting a claim that stopped being true.
+//
+// Ordering in main() stays as it was: percent first, division second. cpp used to die at the
+// first division it performed, so percent first made the crash attributable to the remainder
+// path. That ordering costs nothing now and still keeps each line separately visible.
 //
 // Neither line can be reached by a program that also prints the division-by-zero cases:
 // those exit 1, and a diff case compares stdout of a program that finished. Division and

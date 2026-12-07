@@ -1,0 +1,42 @@
+// A value written into a position declared i32 that cannot hold it must be refused at compile
+// time. This is the RETURN position, deliberately - not the declaration.
+//
+// Why not the declaration: 67 already is `let x: i32 = 2147483648;`. Writing the same program
+// again would add a second case with the same subject, the same defect and the same expected
+// reading - it would look like coverage without being any. The declaration and the return are
+// different code paths in both front ends (an initialiser is checked where the variable is
+// declared, a return is checked against the function's declared result), so this case covers a
+// path 67 does not.
+//
+// Why this pairs with 68 specifically. 68 is the same return position with the OTHER boundary
+// value:
+//
+//   68  fn min_value(): i32 { return -2147483648; }   must be ACCEPTED after S1
+//   87  fn f(): i32 { return 2147483648; }            must stay REJECTED after S2 and S3
+//
+// That pair is what stops S1 from being satisfied by widening acceptance until everything fits.
+// A fix that made any literal spellable as i32 would turn 68 green and 87 green too - and 87
+// must never be green. Read together: the boundary is inclusive at INT32_MIN and exclusive at
+// INT32_MAX+1.
+//
+// Measured 2026-12-07 on the S0 artifact:
+//   interp ACCEPTED, prints 2147483648   <- accepted a value outside its own declared type
+//   cpp    reject, but in codegen: "cannot convert 'i64' to 'i32' in native codegen"
+//   self   ACCEPTED, prints -2147483648  <- silently wrapped, which is the quietest failure
+//
+// Three different behaviours for one program, and only one of them is even in the right layer.
+//
+// What this case cannot see, and difftest cannot be made to see:
+//   - the wording. T55 requires the diagnostic to name the value, the type and the legal range.
+//     cpp's message names an internal conversion instead. difftest compares stdout, so wording
+//     is checked by reading, in docs/T55_PROPOSAL_RUNTIME.md D6.
+//   - where the refusal happens. cpp refuses in codegen, after sema has already accepted the
+//     program. A case that only observes "compilation failed" cannot tell sema from codegen,
+//     and the fix is specifically that sema must be the one to refuse.
+fn f(): i32 {
+    return 2147483648;
+}
+
+fn main() {
+    print(f());
+}

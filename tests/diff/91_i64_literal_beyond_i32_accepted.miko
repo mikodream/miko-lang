@@ -1,0 +1,19 @@
+// The other side of 87: a literal that exceeds i32 but fits i64 must be ACCEPTED when i64 is
+// what is asked for.
+//
+// Why this case has to exist: 87 says 2147483648 must be REJECTED as an i32. A range check
+// written as "reject anything outside the i32 range" satisfies 87 and destroys this program,
+// which is legal today and must stay legal. One case can only show that a check rejects; it
+// takes a second case to show that the check does not reject too much. 87 alone is passed by a
+// check with the wrong denominator.
+//
+// Measured 2026-12-07 on the S0 artifact: all three engines print 5000000000. This is a
+// regression guard - it is green now and must stay green through S2 and S3.
+//
+// The program is deliberately dull. There is no arithmetic and no division, no boundary value:
+// just a literal, a declaration, and a print. If it ever goes red, the range check is the only
+// thing that could have done it.
+fn main() {
+    let x: i64 = 5000000000;
+    print(x);
+}

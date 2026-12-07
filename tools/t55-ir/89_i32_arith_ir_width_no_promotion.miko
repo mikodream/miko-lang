@@ -1,0 +1,10 @@
+fn main() {
+    let a: i32 = 7;
+    let b: i32 = 5;
+    let sum: i32 = a + b;
+    let dif: i32 = a - b;
+    let prd: i32 = a * b;
+    print(sum);
+    print(dif);
+    print(prd);
+}

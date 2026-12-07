@@ -1,0 +1,6 @@
+fn main() {
+    let n: [i32; 2] = [7, 8];
+    let a: i32 = n[0];
+    let b: i32 = n[1];
+    print(a + b);
+}

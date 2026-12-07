@@ -1,0 +1,44 @@
+// An i32 sum that overflows, then compared. The comparison must see the value
+// the type actually produced, not the exact mathematical one.
+//
+// a + b is 4000000000 exactly, which does not fit in i32; the sum wraps to
+// -294967296, so `a + b > 0` must be false and this program must print 0.
+//
+// An implementation that computes the sum in i64 and truncates only for the
+// destination gets 4000000000 > 0 -> true -> 1. The two answers differ on
+// stdout, so telling them apart needs no IR reader.
+//
+// Why this case exists at all: 64 pins the wrapped VALUES, and a backend can
+// produce all four of them correctly while its intermediate steps are still 64
+// bits wide. Here the intermediate is not stored anywhere - it goes straight
+// into a comparison - so the wrong width cannot hide behind a truncation.
+// self went from 1 to 0 in S5a for exactly this reason; the ticket is that
+// nothing was watching.
+//
+// The condition is written without parentheses on purpose: the cpp front end
+// rejects `if (a + b) > 0` with "expected '{' before block, got Greater" while
+// the self front end accepts it. That parser disagreement is a separate defect
+// and is not this case's subject, so the form used here is the one all three
+// engines parse. A case one engine cannot parse measures nothing on that engine.
+//
+// Measured 2026-12-07 on the S5a artifact (self miko.exe@d7020e2869a8):
+//   interp 1   - the sum is 4000000000 in 64-bit arithmetic, so the test is true
+//   cpp    0   - correct
+//   self   0   - correct; IR is add i32, sext i32 to i64, icmp sgt i64
+// interp is the remaining gap and belongs to S6, which makes interp's i32
+// arithmetic, division and comparison all hold in 32 bits. This case is its
+// acceptance cell: when S6 lands, the interp column here must turn 0 and this
+// entry leaves the ledger.
+//
+// What this case cannot see: it observes one wrapped value, not the width of any
+// intermediate. A backend that kept 64-bit storage and masked on every read would
+// pass. That is 88/89's subject, not this one's.
+fn main() {
+    let a: i32 = 2000000000;
+    let b: i32 = 2000000000;
+    if a + b > 0 {
+        print(1);
+    } else {
+        print(0);
+    }
+}

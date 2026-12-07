@@ -28,6 +28,139 @@ fn is_digit(ch: char): bool {
     return ch >= '0' && ch <= '9';
 }
 
+// ---- integer literal range (T55 S3) ----------------------------------------
+//
+// An integer literal carries a value, and a value has a range. The C++ front end
+// learned this in T55 S1 (NativeCompiler, for codegen) and S2 (Sema, for the type
+// checker); this module is the self-hosted front end's half of the same rule, so
+// that all three engines agree on which programs are legal.
+//
+// The comparison is done on DIGIT STRINGS, not on numbers. Parsing into i64 first
+// would mean the check itself overflows on exactly the input it exists to judge:
+// a literal too large for i64 has no i64 to be compared with. Comparing length,
+// then lexicographically, decides "does this magnitude exceed that limit" for any
+// number of digits, with no arithmetic and no overflow.
+
+// The digits of `text` with sign, separators and leading zeros removed, or "" when
+// `text` is not a plain decimal integer literal.
+//
+// "" is the "cannot decide" answer, not an error. A range check that guesses on
+// text it does not understand would reject correct programs that merely look
+// numeric: `0xFF` is spelled with digits, `1.5` starts with one, and a call
+// `f(2)` would hand over the whole expression. Staying silent on all of them
+// leaves the decision where it belongs.
+pub fn int_literal_digits(text: string): string {
+    let n = len(text);
+    if n == 0 {
+        return "";
+    }
+    let i: i64 = 0;
+    if char_at(text, 0) == '-' {
+        i = 1;
+    }
+    if i >= n {
+        return "";
+    }
+    let out = "";
+    let started = false;
+    while i < n {
+        let c = char_at(text, i);
+        if c == '_' {
+            i = i + 1;
+        } else {
+            if !is_digit(c) {
+                return "";
+            }
+            // Leading zeros are dropped so that length compares magnitude:
+            // 007 is 7, and three digits would otherwise out-rank 12.
+            if c != '0' || started {
+                out = out + substring(text, i, 1);
+                started = true;
+            }
+            i = i + 1;
+        }
+    }
+    if out == "" {
+        return "0";
+    }
+    return out;
+}
+
+// Whether the magnitude `digits` exceeds the magnitude `limit`. Both are pure
+// digits with no leading zeros, so a longer string is always the larger number,
+// and at equal length the first differing digit decides. Digits compare correctly
+// as characters because '0'..'9' is contiguous and ordered.
+fn magnitude_exceeds(digits: string, limit: string): bool {
+    if len(digits) != len(limit) {
+        return len(digits) > len(limit);
+    }
+    let i: i64 = 0;
+    while i < len(digits) {
+        let a = char_at(digits, i);
+        let b = char_at(limit, i);
+        if a != b {
+            return a > b;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// The magnitude a value of type `ty` may reach, given its sign. Asymmetric on
+// purpose: two's complement reaches one step further negative than positive, and
+// that asymmetry is the whole reason -2147483648 is writable while 2147483648 is
+// not.
+fn magnitude_limit(ty: string, negative: bool): string {
+    if ty == type_i32() {
+        if negative {
+            return "2147483648";
+        }
+        return "2147483647";
+    }
+    if negative {
+        return "9223372036854775808";
+    }
+    return "9223372036854775807";
+}
+
+fn legal_range_text(ty: string): string {
+    if ty == type_i32() {
+        return "-2147483648..2147483647";
+    }
+    return "-9223372036854775808..9223372036854775807";
+}
+
+// The diagnostic for a literal that cannot hold its own value in `want`, or "" when
+// there is nothing to report.
+//
+// Three things, because a message naming only two of them cannot be acted on: the
+// value that does not fit, the type it does not fit in, and the range that type
+// does allow. The wording is identical to the C++ Sema message on purpose - one
+// defect should not read as two different defects depending on which engine found
+// it.
+//
+// Checked against the TARGET type, never against "is it an i32 literal":
+// `let x: i64 = 5000000000;` is legal and must stay legal, so the range under test
+// is the destination's.
+pub fn literal_range_error(value_text: string, want: string): string {
+    if want != type_i32() && want != type_i64() {
+        return "";
+    }
+    let t = trim_spaces(value_text);
+    let negative = false;
+    if len(t) > 0 && char_at(t, 0) == '-' {
+        negative = true;
+    }
+    let digits = int_literal_digits(t);
+    if digits == "" {
+        return "";
+    }
+    if !magnitude_exceeds(digits, magnitude_limit(want, negative)) {
+        return "";
+    }
+    return "integer literal " + t + " does not fit in '" + want + "' (legal range " + legal_range_text(want) + ")";
+}
+
 fn is_alpha(ch: char): bool {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
 }
@@ -102,6 +235,12 @@ fn infer_literal_type(expr: string): string {
         if contains_text(expr, ".") {
             return "f64";
         }
+        // T55 S3: typed by VALUE, the way the C++ Sema types it since S2, so that
+        // the three engines describe the same number the same way. 5 is an i32 and
+        // so is anything else that fits one; 5000000000 is an i64.
+        if literal_range_error(expr, type_i32()) == "" {
+            return type_i32();
+        }
         return type_i64();
     }
     if first == '"' {
@@ -114,6 +253,12 @@ fn infer_literal_type(expr: string): string {
         return "[i64]";
     }
     if first == '-' && len(expr) > 1 && is_digit(char_at(expr, 1)) {
+        // The sign participates: -2147483648 is an i32 because the value fits,
+        // even though the magnitude 2147483648 does not. Testing the magnitude
+        // would have made the one number an i32 is allowed to end at into an i64.
+        if literal_range_error(expr, type_i32()) == "" {
+            return type_i32();
+        }
         return type_i64();
     }
     if expr == "true" || expr == "false" {

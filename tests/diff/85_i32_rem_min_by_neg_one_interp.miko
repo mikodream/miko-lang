@@ -1,0 +1,15 @@
+// INT_MIN % -1 must be 0. The divisor divides the dividend exactly, so the remainder is zero and
+// zero is representable - this half of the pair has an answer that fits the type.
+//
+// This is a regression guard, not a witness: measured 2026-12-07 on the S0 artifact, all three
+// engines already print 0. It exists because S5b moves self's / and % onto real 32-bit width and
+// adds a CFG branch for the boundary pair, and the branch could break the remainder while fixing
+// the quotient. A case that only watched / would stay green through that break.
+//
+// A green case here means "the thing it pins has not moved", which is only worth saying once the
+// value is known to be right. It is.
+fn main() {
+    let min: i32 = -2147483647 - 1;
+    let r: i32 = min % -1;
+    print(r);
+}

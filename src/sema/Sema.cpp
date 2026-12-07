@@ -1,11 +1,39 @@
 #include "miko/sema/Sema.h"
 
 #include "miko/Builtins.h"
+#include "miko/NumericLiterals.h"
 
+#include <limits>
 #include <sstream>
 #include <unordered_set>
 
 namespace miko {
+
+namespace {
+
+// Sema writes one thing onto the tree it analyses: an expression's result type, so the
+// interpreter can read what the type checker decided instead of inferring it a second
+// time. (Two inferences would be two homes for the rules, and T55 is the record of what
+// happens when the same rule lives in three places.)
+//
+// The walk from analyze() down to inferExpr() takes const references, and widening
+// those five signatures would touch every call site for no behavioural gain. The cast
+// below is narrow and its precondition holds: every caller passes a Program it owns -
+// loadProgramWithImports() hands back a unique_ptr<Program> - so no const object is
+// modified.
+Expr* annotatable(const Expr& expression) {
+    return const_cast<Expr*>(&expression);
+}
+
+// Record the result type and return it, so a return site reads as one expression.
+Type annotateResult(Expr* node, Type type) {
+    if (node != nullptr) {
+        node->setResultTypeName(type.name());
+    }
+    return type;
+}
+
+}  // namespace
 
 bool Sema::analyze(const Program& program) {
     errors_.clear();
@@ -193,7 +221,14 @@ void Sema::analyzeStmt(const Stmt& statement) {
                        + "', expected '" + declared.elementType().name() + "'");
             }
         } else if (let->initializer() && !canImplicitlyConvert(inferred, declared)) {
-            report(*let, "cannot initialize variable '" + let->name() + "' of type '" + declared.name() + "' with '" + inferred.name() + "'");
+            // T55 S2: an out-of-range literal gets the specific diagnostic (value,
+            // type, legal range); everything else keeps the generic one. Checked by
+            // the TARGET type, not by "is it an i32 literal": `let x: i64 =
+            // 5000000000;` is legal and must stay legal, which is why the range
+            // being tested is the destination's.
+            if (!reportIfLiteralOutOfRange(*let->initializer(), declared)) {
+                report(*let, "cannot initialize variable '" + let->name() + "' of type '" + declared.name() + "' with '" + inferred.name() + "'");
+            }
         }
 
         if (declared.isUnknown()) {
@@ -245,7 +280,9 @@ void Sema::analyzeStmt(const Stmt& statement) {
 
         Type value = inferExpr(assign->value());
         if (!canImplicitlyConvert(value, target)) {
-            report(assign->value(), "cannot assign '" + value.name() + "' to variable '" + assign->name() + "' of type '" + target.name() + "'");
+            if (!reportIfLiteralOutOfRange(assign->value(), target)) {
+                report(assign->value(), "cannot assign '" + value.name() + "' to variable '" + assign->name() + "' of type '" + target.name() + "'");
+            }
         }
 
         record("  assign " + assign->name() + ": " + target.name());
@@ -261,7 +298,13 @@ void Sema::analyzeStmt(const Stmt& statement) {
     if (const auto* returnStmt = dynamic_cast<const ReturnStmt*>(&statement)) {
         Type type = returnStmt->value() ? inferExpr(*returnStmt->value()) : Type::voidType();
         if (!canImplicitlyConvert(type, currentReturnType_)) {
-            report(*returnStmt, "cannot return '" + type.name() + "' from function returning '" + currentReturnType_.name() + "'");
+            // T55 S2: 87 is this path - `return 2147483648;` from a function
+            // declared i32. It must be refused here, in the type checker, not by
+            // codegen after the type checker has already said the program is fine.
+            const bool reportedByRange = returnStmt->value() && reportIfLiteralOutOfRange(*returnStmt->value(), currentReturnType_);
+            if (!reportedByRange) {
+                report(*returnStmt, "cannot return '" + type.name() + "' from function returning '" + currentReturnType_.name() + "'");
+            }
         }
         record("  return: " + type.name());
         return;
@@ -338,9 +381,82 @@ void Sema::analyzeStmt(const Stmt& statement) {
     report(statement, "unknown statement node");
 }
 
+bool Sema::tryIntegerLiteralValue(const Expr& expression, long long& value) {
+    if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
+        value = parseIntegerLiteral(integer->value());
+        return true;
+    }
+    // A signed literal is two nodes: unary minus over a positive literal. Reading
+    // only the inner node asks whether the MAGNITUDE fits, which is the wrong
+    // question for a type minimum - 2147483648 does not fit an i32, but -2147483648
+    // is exactly what an i32 ends at.
+    if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
+        if (unary->op() != "-") {
+            return false;
+        }
+        if (const auto* integer = dynamic_cast<const IntegerExpr*>(&unary->operand())) {
+            const long long magnitude = parseIntegerLiteral(integer->value());
+            if (magnitude == std::numeric_limits<long long>::min()) {
+                return false;
+            }
+            value = -magnitude;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Sema::reportIfLiteralOutOfRange(const Expr& expression, Type target) {
+    // Only the two integer targets have a range this check can name. Char and byte
+    // have their own transfer rules and their own task (T63); widening this check
+    // to them here would answer a question T55 was not asked.
+    long long low = 0;
+    long long high = 0;
+    if (target.kind() == TypeKind::I32) {
+        low = -2147483648LL;
+        high = 2147483647LL;
+    } else if (target.kind() == TypeKind::I64) {
+        low = std::numeric_limits<long long>::min();
+        high = std::numeric_limits<long long>::max();
+    } else {
+        return false;
+    }
+
+    long long value = 0;
+    if (!tryIntegerLiteralValue(expression, value)) {
+        return false;
+    }
+    if (value >= low && value <= high) {
+        return false;
+    }
+
+    // Three things, because a diagnostic that names only two of them cannot be
+    // acted on: the value that does not fit, the type it does not fit in, and the
+    // range that type does allow. The message must also be a type error rather than
+    // a codegen error - being told "cannot convert 'i64' to 'i32' in native
+    // codegen" says something went wrong inside the compiler, not that the number
+    // is too large.
+    report(expression,
+           "integer literal " + std::to_string(value) + " does not fit in '" + target.name()
+               + "' (legal range " + std::to_string(low) + ".." + std::to_string(high) + ")");
+    return true;
+}
+
 Type Sema::inferExpr(const Expr& expression) {
-    if (dynamic_cast<const IntegerExpr*>(&expression)) {
-        return Type(TypeKind::I32);
+    if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
+        // T55 S2: a literal is typed by its VALUE, not by a fixed default.
+        //
+        // This used to be `return Type(TypeKind::I32)` for every integer literal,
+        // which meant 5000000000 was an i32 that could not hold its own value. The
+        // type was a guess about the size of the number, made without looking at
+        // the number. Now the range decides: i32 when it fits, i64 when it does
+        // not, and parseIntegerLiteral has already thrown above i64.
+        //
+        // The negative half of this rule lives in the UnaryExpr branch below,
+        // because `-2147483648` is a minus applied to the literal 2147483648: the
+        // magnitude does not fit an i32 while the value does.
+        const long long value = parseIntegerLiteral(integer->value());
+        return (value >= -2147483648LL && value <= 2147483647LL) ? Type(TypeKind::I32) : Type(TypeKind::I64);
     }
 
     if (dynamic_cast<const FloatExpr*>(&expression)) {
@@ -388,10 +504,15 @@ Type Sema::inferExpr(const Expr& expression) {
     if (const auto* binary = dynamic_cast<const BinaryExpr*>(&expression)) {
         Type left = inferExpr(binary->left());
         Type right = inferExpr(binary->right());
+        // T55 S6: every result this branch decides is written onto the node, because
+        // the interpreter reads it back to know at which width to compute. Recording
+        // it at each return site rather than once at the end keeps the recording and
+        // the decision in the same place - a single trailing assignment would have to
+        // re-derive which branch ran.
+        Expr* node = annotatable(expression);
 
-        const std::string& op = binary->op();
-        if (op == "+" && left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
-            return Type(TypeKind::String);
+        const std::string& op = binary->op();        if (op == "+" && left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
+            return annotateResult(node, Type(TypeKind::String));
         }
 
         if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
@@ -399,48 +520,61 @@ Type Sema::inferExpr(const Expr& expression) {
             if (result.isUnknown()) {
                 report(*binary, "operator '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
             }
-            return result;
+            return annotateResult(node, result);
         }
 
         if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
             if (left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
-                return Type(TypeKind::Bool);
+                return annotateResult(node, Type(TypeKind::Bool));
             }
 
             Type result = commonType(left, right);
             if (result.isUnknown() && left != right) {
                 report(*binary, "comparison '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
             }
-            return Type(TypeKind::Bool);
+            return annotateResult(node, Type(TypeKind::Bool));
         }
 
         if (op == "&&" || op == "||") {
             if (!canImplicitlyConvert(left, Type(TypeKind::Bool)) || !canImplicitlyConvert(right, Type(TypeKind::Bool))) {
                 report(*binary, "logical operator '" + op + "' requires bool-compatible operands");
             }
-            return Type(TypeKind::Bool);
+            return annotateResult(node, Type(TypeKind::Bool));
         }
 
         report(*binary, "unknown binary operator '" + op + "'");
-        return Type::unknown();
+        return annotateResult(node, Type::unknown());
     }
 
     if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
         Type operand = inferExpr(unary->operand());
+        // T55 S6: unary minus needs the same annotation as a binary operator, because
+        // the interpreter wraps the result of `-a` at the width of `a`. 64's `neg` line
+        // is exactly this: -(-2147483648) has to wrap to -2147483648, and without a
+        // recorded type the runtime computed it in 64 bits and printed 2147483648.
+        Expr* node = annotatable(expression);
         if (unary->op() == "!") {
             if (!canImplicitlyConvert(operand, Type(TypeKind::Bool))) {
                 report(*unary, "unary '!' requires a bool-compatible operand, got '" + operand.name() + "'");
             }
-            return Type(TypeKind::Bool);
+            return annotateResult(node, Type(TypeKind::Bool));
         }
         if (unary->op() == "-") {
             if (!operand.isNumeric()) {
                 report(*unary, "unary '-' requires a numeric operand, got '" + operand.name() + "'");
             }
-            return operand;
+            // T55 S2: the sign participates in typing, exactly as it now does in
+            // the native backend. `-2147483648` must be an i32 even though its
+            // magnitude is not; `-2147483649` must stay an i64.
+            long long negated = 0;
+            if (tryIntegerLiteralValue(*unary, negated)) {
+                const Type literalType = (negated >= -2147483648LL && negated <= 2147483647LL) ? Type(TypeKind::I32) : Type(TypeKind::I64);
+                return annotateResult(node, literalType);
+            }
+            return annotateResult(node, operand);
         }
         report(*unary, "unknown unary operator '" + unary->op() + "'");
-        return Type::unknown();
+        return annotateResult(node, Type::unknown());
     }
 
     if (const auto* array = dynamic_cast<const ArrayExpr*>(&expression)) {

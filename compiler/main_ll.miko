@@ -24,6 +24,7 @@ import "ast.miko" as ast;
 import "lexer.miko" as lexer;
 import "parser.miko" as parser;
 import "sema.miko" as sema;
+import "type.miko" as types;
 import "codegen_ll.miko" as codegen_ll;
 
 // The modules that make up the compiler itself, in dependency order.
@@ -2666,6 +2667,16 @@ fn check_types(tree: string): string {
                 }
             }
             if want != "" && value_text != "" {
+                // T55 S3: a value written into a slot declared i32 that cannot hold
+                // it must be refused here, by the type checker. This is checked
+                // BEFORE tc_compatible because that predicate says two numeric types
+                // always agree - right for the type, silent about the value. A
+                // literal can be the same type as its destination and still not fit
+                // in it, which is exactly what 67 records.
+                let range_error = types.literal_range_error(tc_payload(value_text), want);
+                if range_error != "" {
+                    return at_node(range_error, tree, i);
+                }
                 let have = tc_type_of(tc_payload(value_text), locals, structs, fns);
                 if !tc_compatible(have, want) {
                     return at_node("cannot initialize variable '" + name + "' of type '" + want + "' with '" + have + "'", tree, i);
@@ -2698,6 +2709,15 @@ fn check_types(tree: string): string {
                     let have = tc_type_of(tc_payload(child), locals, structs, fns);
                     if cur_ret == "void" {
                         return at_node("'return' with a value in a function that returns nothing", tree, i);
+                    }
+                    // T55 S3: 87 is this path - `return 2147483648;` from a function
+                    // declared i32. Same rule as the let site above, at the other
+                    // position where a value is written into a declared type. Without
+                    // this, a fix that covered declarations only would still let the
+                    // return form through.
+                    let range_error = types.literal_range_error(tc_payload(child), cur_ret);
+                    if range_error != "" {
+                        return at_node(range_error, tree, i);
                     }
                     if !tc_compatible(have, cur_ret) {
                         return at_node("function returns '" + cur_ret + "' but 'return' supplies '" + have + "'", tree, i);
@@ -3861,7 +3881,7 @@ fn build_commit(): string {
 }
 
 fn version() {
-    print("miko 0.4.0 (miko-implemented, LLVM IR backend)");
+    print("miko 0.5.0 (miko-implemented, LLVM IR backend)");
     print("commit: " + build_commit());
 }
 

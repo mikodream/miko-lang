@@ -1,0 +1,19 @@
+// INT_MIN / -1 must wrap to INT_MIN. This is the one division whose mathematical answer does not
+// fit the type that produced it: 2147483648 is one past INT32_MAX.
+//
+// Split from 85 (the remainder side) on purpose. INT_MIN % -1 has an answer that fits (0), so
+// the two halves fail for different reasons and a single case would hide which half is wrong.
+//
+// Measured 2026-12-07 on the S0 artifact:
+//   interp 2147483648    <- the mathematical answer, printed from an i32
+//   cpp    -2147483648
+//   self   -2147483648
+//
+// INT_MIN is spelled -2147483647 - 1 rather than -2147483648 because the literal form is not
+// writable on cpp yet - that is 86. Using the arithmetic form here keeps this case measuring
+// division and nothing else.
+fn main() {
+    let min: i32 = -2147483647 - 1;
+    let q: i32 = min / -1;
+    print(q);
+}

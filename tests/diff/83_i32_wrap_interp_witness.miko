@@ -1,0 +1,24 @@
+// Does an i32 wrap on overflow? Written as the smallest witness that can answer it.
+//
+// No widen() helper and no to_string_i64: 65/66/78 all reach printing through a helper, which
+// leaves a reader room to argue that the helper is what made the number large. Here the value
+// goes straight from an i32 variable into print, so there is no middle to blame.
+//
+// What the language must do: an i32 is exactly 32 bits, so INT32_MAX + 1 is INT32_MIN.
+//
+// Measured 2026-12-07 on the S0 artifact (commit b04c217eb592):
+//   interp 2147483648    <- outside the range of the variable's own declared type
+//   cpp    -2147483648
+//   self   -2147483648
+//
+// So this is a witness against interp, and after T55 it becomes a regression guard for all
+// three: the value must not move again.
+//
+// What this case cannot see: it compares results, so a backend that kept 64-bit storage and
+// masked on every read would pass while every intermediate step is still the wrong width.
+// The width itself needs the IR, which is 89 - and 89 is not a difftest case for that reason.
+fn main() {
+    let max: i32 = 2147483647;
+    let wrapped: i32 = max + 1;
+    print(wrapped);
+}

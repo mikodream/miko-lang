@@ -763,7 +763,18 @@ Value Interpreter::evalExpr(const Expr& expression) {
             if (operand.isFloat()) {
                 return Value::floating(-operand.asFloat());
             }
-            return Value::integer(-operand.asInteger());
+            // T55 S6: `-min` where min is an i32 -2147483648 is 2147483648, which does
+            // not fit in i32 and has to wrap back to -2147483648. Case 64's `neg=` line
+            // is precisely this, and it is the operation inside abs_i32, so leaving it
+            // at 64 bits would hand T52 a value outside its own type's range.
+            //
+            // The width comes from the annotation, same as applyBinary: nothing here
+            // infers a type.
+            const long long negated = -operand.asInteger();
+            if (unary->resultTypeName() == "i32") {
+                return Value::integer(static_cast<long long>(static_cast<std::int32_t>(static_cast<std::uint32_t>(negated))));
+            }
+            return Value::integer(negated);
         }
         throw std::runtime_error("unsupported unary operator '" + unary->op() + "'");
     }
@@ -840,7 +851,8 @@ Value Interpreter::evalExpr(const Expr& expression) {
             Value left = evalExpr(binary->left());
             return Value::boolean(left.asBool() || evalExpr(binary->right()).asBool());
         }
-        return applyBinary(binary->op(), evalExpr(binary->left()), evalExpr(binary->right()));
+        return applyBinary(binary->op(), evalExpr(binary->left()), evalExpr(binary->right()),
+                           binary->resultTypeName());
     }
 
     if (const auto* call = dynamic_cast<const CallExpr*>(&expression)) {
@@ -1026,7 +1038,29 @@ void Interpreter::report(const std::string& message) {
     errors_.push_back(message);
 }
 
-Value Interpreter::applyBinary(const std::string& op, const Value& left, const Value& right) {
+Value Interpreter::applyBinary(const std::string& op, const Value& left, const Value& right,
+                               const std::string& resultType) {
+    // T55 S6. An i32 result is wrapped to 32 bits here, using the type Sema already
+    // worked out and wrote on the node. Before this the interpreter computed every
+    // integer operation on `long long` and returned it whole, so an i32 that
+    // overflowed printed a number outside its own type's range and a comparison saw
+    // the exact value instead of the wrapped one.
+    //
+    // The width is read, never inferred: `resultType` comes from the annotation, and
+    // an empty string means Sema said nothing, which keeps the old behaviour.
+    const bool toI32 = (resultType == "i32");
+
+    // Wrapping is defined for two's complement and is what the two LLVM backends
+    // produce, so it is written as an explicit conversion rather than left to
+    // whatever the host does on signed overflow. Converting to uint32_t first keeps
+    // the operation well-defined for the INT_MIN cases.
+    auto wrap = [toI32](long long value) -> long long {
+        if (!toI32) {
+            return value;
+        }
+        return static_cast<long long>(static_cast<std::int32_t>(static_cast<std::uint32_t>(value)));
+    };
+
     if (op == "+" && (left.kind() == ValueKind::String || right.kind() == ValueKind::String)) {
         return Value::string(left.toString() + right.toString());
     }
@@ -1044,9 +1078,9 @@ Value Interpreter::applyBinary(const std::string& op, const Value& left, const V
 
         const long long l = left.asInteger();
         const long long r = right.asInteger();
-        if (op == "+") return Value::integer(l + r);
-        if (op == "-") return Value::integer(l - r);
-        if (op == "*") return Value::integer(l * r);
+        if (op == "+") return Value::integer(wrap(l + r));
+        if (op == "-") return Value::integer(wrap(l - r));
+        if (op == "*") return Value::integer(wrap(l * r));
         if (op == "/" || op == "%") {
             // Dividing by zero is undefined behaviour in C++, so the process
             // died with a hardware exception (0xC0000094) and the user saw a
@@ -1055,12 +1089,16 @@ Value Interpreter::applyBinary(const std::string& op, const Value& left, const V
             if (r == 0) {
                 throw std::runtime_error(op == "/" ? "division by zero" : "remainder by zero");
             }
-            // The single pair that overflows a 64-bit division.
-            if (l == std::numeric_limits<long long>::min() && r == -1) {
+            // The single pair that overflows a 64-bit division. For an i32 result the
+            // same pair is NOT an error: -2147483648 / -1 wraps to -2147483648 and
+            // -2147483648 % -1 is 0, which is what the compiled backends produce. So
+            // this guard stays scoped to 64 bits - widening it to i32 would report an
+            // overflow that the other two engines do not consider one.
+            if (!toI32 && l == std::numeric_limits<long long>::min() && r == -1) {
                 throw std::runtime_error("integer overflow in " + op);
             }
-            if (op == "/") return Value::integer(l / r);
-            return Value::integer(l % r);
+            if (op == "/") return Value::integer(wrap(l / r));
+            return Value::integer(wrap(l % r));
         }
     }
 

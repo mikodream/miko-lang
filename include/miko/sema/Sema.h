@@ -52,6 +52,19 @@ private:
     void analyzeStmt(const Stmt& statement);
     Type inferExpr(const Expr& expression);
 
+    // T55 S2. An integer literal carries a value, and a value has a range; the
+    // type checker is the only place that can say so before codegen runs.
+    //
+    // tryIntegerLiteralValue reads a literal - including a minus applied directly
+    // to one, which is two AST nodes - and reports the signed value.
+    static bool tryIntegerLiteralValue(const Expr& expression, long long& value);
+
+    // Reports "literal does not fit the target type" with the value, the type and
+    // the legal range, and returns true when it did. Returning true lets the caller
+    // suppress its generic conversion message so the user sees one diagnostic, not
+    // two: the specific one, and then a vaguer restatement of it.
+    bool reportIfLiteralOutOfRange(const Expr& expression, Type target);
+
     void pushScope();
     void popScope();
     bool declareSymbol(const std::string& name, Type type, bool isConst = false);

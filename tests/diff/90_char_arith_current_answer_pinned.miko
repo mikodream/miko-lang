@@ -1,0 +1,23 @@
+// THIS CASE PINS A CURRENT ANSWER. IT DOES NOT DECIDE ONE.
+//
+// print(c + 1) where c is char: what is the type of the result? char, or i32?
+// T55 does not decide this and neither does this file. Recorded as an open question under T65.
+//
+// Measured 2026-12-07 on the S0 artifact, all three engines print 98 (an integer, not 'b').
+// The three agree - and the agreement is not evidence of a decision. They agree because none
+// of them has made the choice: char and i32 both lower to the same 32-bit slot today, so the
+// question never has to be answered for the program to run. Three engines agreeing because
+// they made the same choice and three engines agreeing because none of them chose look
+// identical from the outside. Only the source tells them apart, and the source says: no choice.
+//
+// Why pin it at all: S5a moves self's arithmetic onto real 32-bit width, and that step will
+// make the question explicit whether or not anyone answers it. A step that silently decides a
+// semantic question is worse than one that breaks - it leaves a decision in the code with no
+// record that a decision was made. This case makes the answer move loudly instead.
+//
+// When T65 rules, this case's expectation changes to whatever is ruled - deliberately, by a
+// person reading the ruling, not by someone updating a number until the gate goes green.
+fn main() {
+    let c: char = 'a';
+    print(c + 1);
+}

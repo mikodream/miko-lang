@@ -1,0 +1,25 @@
+// A type minimum must be writable. INT32_MIN as a literal, in the smallest form that can hold it.
+//
+// -2147483648 is the smallest value an i32 can hold, and today it cannot be written as a
+// literal into any position declared i32 on cpp: the parser makes it unary minus applied to
+// 2147483648, that literal does not fit an i32 so it becomes i64, and cpp refuses to narrow
+// i64 back down. The fix decides whether the sign participates in typing a literal.
+//
+// Measured 2026-12-07 on the S0 artifact:
+//   interp -2147483648
+//   cpp    REJECT  error: cannot convert 'i64' to 'i32' in native codegen
+//   self   -2147483648
+//
+// Kept minimal on purpose: only the declaration form, no function return. 68 covers both forms
+// at once, which is right for acceptance but useless for locating a partial fix - a fix that
+// handled the declaration and not the return would leave 68 red with no way to see why. This
+// case answers "did the declaration form start working" and nothing else.
+//
+// Paired with 87 in the opposite direction: 86 says -2147483648 must be ACCEPTED as an i32,
+// 87 says 2147483648 must be REJECTED as an i32. A fix that only satisfied 86 - by widening
+// the acceptance until everything fits - would turn 87 green for the wrong reason, which is
+// exactly what the pair exists to prevent.
+fn main() {
+    let x: i32 = -2147483648;
+    print(x);
+}

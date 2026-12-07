@@ -5,7 +5,7 @@
       "sourceFingerprint": "0802ace2a5aa96044ec61e4419a65def9087c839fe8a5251167b0e893b483b21",
       "platform": "windows-x64",
       "stage0Identity": {
-        "builtAt": "2026-11-30T11:42:51.8980960+08:00",
+        "builtAt": "2026-11-30T11:42:51.898096+08:00",
         "builtFrom": "build-vs-llvm/Release/miko.exe",
         "builtFromFingerprint": "0802ace2a5aa96044ec61e4419a65def9087c839fe8a5251167b0e893b483b21",
         "bytes": 1010688,
@@ -66,6 +66,45 @@
         "irBytes": 2880800,
         "path": "dist/miko.exe",
         "sha256": "7c267f5db0b06a6edda56ae7eb8948473af044317ddf4e6086c32727126c45b7"
+      }
+    },
+    "4d9e23bb6b938d1f850c7ec7f118a9c2d6410a833b600358de9db6c96367d49f/windows-x64": {
+      "sourceFingerprint": "4d9e23bb6b938d1f850c7ec7f118a9c2d6410a833b600358de9db6c96367d49f",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T22:29:40.9971530+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "4d9e23bb6b938d1f850c7ec7f118a9c2d6410a833b600358de9db6c96367d49f",
+        "bytes": 1027584,
+        "irBytes": 3152085,
+        "path": "dist/miko.exe",
+        "sha256": "46979b1a3600130431691ce8efa5279f1245a3c8c2df56e938bb0e180206be73"
+      }
+    },
+    "5b72592a21228d4837346b31bb94a0c2c955b4cfccd75a7329d3d391b8750447/windows-x64": {
+      "sourceFingerprint": "5b72592a21228d4837346b31bb94a0c2c955b4cfccd75a7329d3d391b8750447",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T20:42:47.1751487+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "5b72592a21228d4837346b31bb94a0c2c955b4cfccd75a7329d3d391b8750447",
+        "bytes": 1027584,
+        "irBytes": 3152085,
+        "path": "dist/miko.exe",
+        "sha256": "04ac5c976054af380993dca202b6a5323d399d02a710127062bce85a3f426afa"
+      }
+    },
+    "5d3589e2af44aa5fdddd9025e9669da5660c5933a53deac9eda7ba4573eec9ff/windows-x64": {
+      "sourceFingerprint": "5d3589e2af44aa5fdddd9025e9669da5660c5933a53deac9eda7ba4573eec9ff",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T17:56:10.2608742+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "5d3589e2af44aa5fdddd9025e9669da5660c5933a53deac9eda7ba4573eec9ff",
+        "bytes": 1015808,
+        "irBytes": 3050425,
+        "path": "dist/miko.exe",
+        "sha256": "e477632dca41efd442bb6d78608f8482535795f7a84d8bb8bf3c3d24901fa0f4"
       }
     },
     "5f89cd27fe3a9e308632378398616177bc66d2d028d9724815d42b1eb0dbcdb5/windows-x64": {
@@ -149,6 +188,73 @@
         "sourceFileCount": 12
       }
     },
+    "87a52f3303a54af0770999a540a1731f086f637782bc67b0dc2ad887ade44c55/windows-x64": {
+      "sourceFingerprint": "87a52f3303a54af0770999a540a1731f086f637782bc67b0dc2ad887ade44c55",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T20:00:43.4530244+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "87a52f3303a54af0770999a540a1731f086f637782bc67b0dc2ad887ade44c55",
+        "bytes": 1020416,
+        "irBytes": 3099542,
+        "path": "dist/miko.exe",
+        "sha256": "2f4266668af52e1586a5323007a39c1a0631280e71c32c5b6154103289ccbe41"
+      },
+      "convergence": {
+        "clang": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+        "converged": true,
+        "convergedHash": "6a335380ce9a192be08442e129cbc15fa654a704b3aae93b340b2a3ccd38d8f7",
+        "convergedPair": "gen1==gen2",
+        "generationHashes": "gen1:6a335380ce9a192be08442e129cbc15fa654a704b3aae93b340b2a3ccd38d8f7 gen2:6a335380ce9a192be08442e129cbc15fa654a704b3aae93b340b2a3ccd38d8f7 gen3:6a335380ce9a192be08442e129cbc15fa654a704b3aae93b340b2a3ccd38d8f7",
+        "generations": 3,
+        "observedStage0": "dist/miko.exe",
+        "observedStage0Reasons": "",
+        "observedStage0Sha256": "2f4266668af52e1586a5323007a39c1a0631280e71c32c5b6154103289ccbe41",
+        "observedStage0Stale": false,
+        "recordedAt": "2026-12-07T20:10:54.1206364+08:00",
+        "sourceFileCount": 12
+      }
+    },
+    "a86bb699aac94e6b265eea147035215ddc00f587c03129685177a66259eab1c2/windows-x64": {
+      "sourceFingerprint": "a86bb699aac94e6b265eea147035215ddc00f587c03129685177a66259eab1c2",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T19:47:51.3950909+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "a86bb699aac94e6b265eea147035215ddc00f587c03129685177a66259eab1c2",
+        "bytes": 1018880,
+        "irBytes": 3084414,
+        "path": "dist/miko.exe",
+        "sha256": "1f6994107830a6b3c01f7a01430d6db14a1454a4cc69ca6cb0dff32315ab8f96"
+      },
+      "convergence": {
+        "clang": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+        "converged": true,
+        "convergedHash": "e0316a8fd75cdbb7e4738685c14f8dd986f0f5fa6efab8ed17bfa949914976c3",
+        "convergedPair": "gen1==gen2",
+        "generationHashes": "gen1:e0316a8fd75cdbb7e4738685c14f8dd986f0f5fa6efab8ed17bfa949914976c3 gen2:e0316a8fd75cdbb7e4738685c14f8dd986f0f5fa6efab8ed17bfa949914976c3 gen3:e0316a8fd75cdbb7e4738685c14f8dd986f0f5fa6efab8ed17bfa949914976c3",
+        "generations": 3,
+        "observedStage0": "dist/miko.exe",
+        "observedStage0Reasons": "",
+        "observedStage0Sha256": "1f6994107830a6b3c01f7a01430d6db14a1454a4cc69ca6cb0dff32315ab8f96",
+        "observedStage0Stale": false,
+        "recordedAt": "2026-12-07T19:57:35.3903441+08:00",
+        "sourceFileCount": 12
+      }
+    },
+    "bdacc4d739029a936916cfc32b6cb3913908d2cccd5047c089ff343247908a2b/windows-x64": {
+      "sourceFingerprint": "bdacc4d739029a936916cfc32b6cb3913908d2cccd5047c089ff343247908a2b",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T19:44:21.1835027+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "bdacc4d739029a936916cfc32b6cb3913908d2cccd5047c089ff343247908a2b",
+        "bytes": 1018880,
+        "irBytes": 3083064,
+        "path": "dist/miko.exe",
+        "sha256": "4dea602bffb21607b26bd3d1e257dfc16fb3fbe56d71817bb046e672591505a2"
+      }
+    },
     "d4be3b247c902b06b848ae3cd8d691fe83c43e0e18cbe680df24978ed1f6d1fc/windows-x64": {
       "sourceFingerprint": "d4be3b247c902b06b848ae3cd8d691fe83c43e0e18cbe680df24978ed1f6d1fc",
       "platform": "windows-x64",
@@ -160,6 +266,19 @@
         "irBytes": 2979488,
         "path": "dist/miko.exe",
         "sha256": "a1bfe172c9de03efbe68fc9deb2ded4c6d8c29348430a4764574ec32575fc42b"
+      }
+    },
+    "d6411339224f80bde9da5e7c9342671a8a67e8f5f6d48a1a56276fe04009420e/windows-x64": {
+      "sourceFingerprint": "d6411339224f80bde9da5e7c9342671a8a67e8f5f6d48a1a56276fe04009420e",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T20:11:27.2570947+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "d6411339224f80bde9da5e7c9342671a8a67e8f5f6d48a1a56276fe04009420e",
+        "bytes": 1020416,
+        "irBytes": 3101440,
+        "path": "dist/miko.exe",
+        "sha256": "17cdcb98f0c04f2a30d1f56ee25fd7f84eff846d8a14cba2feff252165504434"
       }
     },
     "e30f7f67d118c0ac29aede5c559e17042cabe34908a2baf4283172e162130a70/windows-x64": {
@@ -186,6 +305,73 @@
         "observedStage0Sha256": "2ca22dee5d5bbabc0b851409b6d802131051d8781042a1c814b39dbf8ecb71d5",
         "observedStage0Stale": false,
         "recordedAt": "2026-11-29T23:52:55.9616079+08:00",
+        "sourceFileCount": 12
+      }
+    },
+    "e68c6267b3ee0a28cc411916161ef9e6fb675a1aa3effc0065617d68e6f0ccf4/windows-x64": {
+      "sourceFingerprint": "e68c6267b3ee0a28cc411916161ef9e6fb675a1aa3effc0065617d68e6f0ccf4",
+      "platform": "windows-x64",
+      "convergence": {
+        "clang": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+        "converged": true,
+        "convergedHash": "70c6f86cba7c84d9f2d5e44a33b98ccfbed6f3e330d349f14658ce54925c38be",
+        "convergedPair": "gen1==gen2",
+        "generationHashes": "gen1:70c6f86cba7c84d9f2d5e44a33b98ccfbed6f3e330d349f14658ce54925c38be gen2:70c6f86cba7c84d9f2d5e44a33b98ccfbed6f3e330d349f14658ce54925c38be gen3:70c6f86cba7c84d9f2d5e44a33b98ccfbed6f3e330d349f14658ce54925c38be",
+        "generations": 3,
+        "observedStage0": "dist/miko.exe",
+        "observedStage0Reasons": "no-provenance,sources-newer",
+        "observedStage0Sha256": "ca00ab85e19effcaccdf6d7c1d753fa444de53bdd6100ee0bb19562db104ac24",
+        "observedStage0Stale": true,
+        "recordedAt": "2026-12-07T19:11:12.1348879+08:00",
+        "sourceFileCount": 12
+      },
+      "stage0Identity": {
+        "builtAt": "2026-12-07T19:16:57.575161+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "e68c6267b3ee0a28cc411916161ef9e6fb675a1aa3effc0065617d68e6f0ccf4",
+        "bytes": 1018368,
+        "irBytes": 3072424,
+        "path": "dist/miko.exe",
+        "sha256": "b749a9c126444162ee339287d9c6cf25f0e88012017f2a2a5a21cc5bef7fb5f3"
+      }
+    },
+    "ebf54033ce79126c81f43fd18f9a0efc81314fbcafc9ad6d369e79c5ba45ab0a/windows-x64": {
+      "sourceFingerprint": "ebf54033ce79126c81f43fd18f9a0efc81314fbcafc9ad6d369e79c5ba45ab0a",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T21:01:48.810173+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "ebf54033ce79126c81f43fd18f9a0efc81314fbcafc9ad6d369e79c5ba45ab0a",
+        "bytes": 1027584,
+        "irBytes": 3152095,
+        "path": "dist/miko.exe",
+        "sha256": "0cdfd50a69c1dba39772522e29901bc447b69c125bedca0ea3b8d7bd875f5d23"
+      }
+    },
+    "ff283ea805ad871301dac2a5e79bf41cef91f3ff20c96ce18580a730a9202cc5/windows-x64": {
+      "sourceFingerprint": "ff283ea805ad871301dac2a5e79bf41cef91f3ff20c96ce18580a730a9202cc5",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-07T20:44:27.0070441+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "ff283ea805ad871301dac2a5e79bf41cef91f3ff20c96ce18580a730a9202cc5",
+        "bytes": 1027584,
+        "irBytes": 3152085,
+        "path": "dist/miko.exe",
+        "sha256": "1cec78a70eacaf00109c14a38e8e9cc7a2ace0aa3fc40f7cef4b4f9fbb0f7708"
+      },
+      "convergence": {
+        "clang": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+        "converged": true,
+        "convergedHash": "98a5232513b12472ee7d79491ac3c0d617e0e921d99a36dad2a40d92a6c9a29d",
+        "convergedPair": "gen1==gen2",
+        "generationHashes": "gen1:98a5232513b12472ee7d79491ac3c0d617e0e921d99a36dad2a40d92a6c9a29d gen2:98a5232513b12472ee7d79491ac3c0d617e0e921d99a36dad2a40d92a6c9a29d gen3:98a5232513b12472ee7d79491ac3c0d617e0e921d99a36dad2a40d92a6c9a29d",
+        "generations": 3,
+        "observedStage0": "dist/miko.exe",
+        "observedStage0Reasons": "",
+        "observedStage0Sha256": "1cec78a70eacaf00109c14a38e8e9cc7a2ace0aa3fc40f7cef4b4f9fbb0f7708",
+        "observedStage0Stale": false,
+        "recordedAt": "2026-12-07T20:54:55.524305+08:00",
         "sourceFileCount": 12
       }
     }

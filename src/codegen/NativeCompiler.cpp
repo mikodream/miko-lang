@@ -35,6 +35,7 @@
 #include <llvm/Passes/OptimizationLevel.h>
 
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -90,6 +91,41 @@ std::string unquoteString(const std::string& value) {
 // and this backend cannot disagree about what a literal means.
 bool integerLiteralFitsI32(long long value) {
     return value >= -2147483648LL && value <= 2147483647LL;
+}
+
+// A signed literal is two nodes, not one. `-2147483648` is a unary minus applied
+// to the literal 2147483648, and typing the inner node alone asks only whether the
+// MAGNITUDE fits an i32. For INT32_MIN's magnitude the answer is no, so the value
+// became i64 and an i32 could not be initialised with its own minimum - the type
+// minimum was not writable at all.
+//
+// T55 S1: when a minus is applied directly to an integer literal, the sign
+// participates in typing and the value to test is the negated one.
+//
+// What this deliberately does NOT do is widen what an i32 accepts. The unadorned
+// literal 2147483648 still does not fit an i32, which is what keeps
+// `let x: i32 = 2147483648;` a rejection. The two directions are a pair: if both
+// started fitting, the boundary would have moved instead of being found.
+//
+// Returns false when the expression is not a minus over a literal, so every other
+// unary expression keeps its existing path through emitUnary and inferExprType.
+bool negatedIntegerLiteralValue(const UnaryExpr& expression, long long& negated) {
+    if (expression.op() != "-") {
+        return false;
+    }
+    const auto* integer = dynamic_cast<const IntegerExpr*>(&expression.operand());
+    if (integer == nullptr) {
+        return false;
+    }
+    const long long magnitude = parseIntegerLiteral(integer->value());
+    // parseIntegerLiteral throws rather than truncating above INT64_MAX, so the
+    // magnitude is always representable here; the guard is for the one value whose
+    // negation is not, and it falls back to the pre-S1 path rather than wrapping.
+    if (magnitude == std::numeric_limits<long long>::min()) {
+        return false;
+    }
+    negated = -magnitude;
+    return true;
 }
 
 char unquoteChar(const std::string& value) {
@@ -1516,6 +1552,19 @@ private:
     }
 
     ValueInfo emitUnary(const UnaryExpr& expression) {
+        // T55 S1: emit a signed literal as ONE constant at the width the signed
+        // value needs. The old path built the positive magnitude first and negated
+        // it afterwards, which is exactly how the type and the value came apart:
+        // the operand node typed as i64, so the negation happened in i64, and a
+        // declaration of type i32 had an i64 expression to narrow.
+        long long negated = 0;
+        if (negatedIntegerLiteralValue(expression, negated)) {
+            if (integerLiteralFitsI32(negated)) {
+                return {llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), negated, true), Type(TypeKind::I32)};
+            }
+            return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), negated, true), Type(TypeKind::I64)};
+        }
+
         ValueInfo operand = emitExpr(expression.operand());
         if (expression.op() == "!") {
             ValueInfo value = convertToBool(operand);
@@ -2448,6 +2497,13 @@ private:
                 return Type(TypeKind::Bool);
             }
             if (unary->op() == "-") {
+                // T55 S1: the sign participates. `-2147483648` is typed by the
+                // negated value, so it is an i32 - while `2147483648` on its own
+                // still is not, and still gets refused where an i32 is required.
+                long long negated = 0;
+                if (negatedIntegerLiteralValue(*unary, negated)) {
+                    return integerLiteralFitsI32(negated) ? Type(TypeKind::I32) : Type(TypeKind::I64);
+                }
                 return inferExprType(unary->operand());
             }
         }

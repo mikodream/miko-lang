@@ -50,6 +50,14 @@ void AstNode::setSpan(SourceSpan span) {
     span_ = span;
 }
 
+void Expr::setResultTypeName(std::string name) {
+    resultTypeName_ = std::move(name);
+}
+
+const std::string& Expr::resultTypeName() const {
+    return resultTypeName_;
+}
+
 IntegerExpr::IntegerExpr(std::string value) : value_(std::move(value)) {
 }
 

@@ -47,7 +47,11 @@ private:
     Value lookupVariable(const std::string& name) const;
     void report(const std::string& message);
 
-    static Value applyBinary(const std::string& op, const Value& left, const Value& right);
+    // `resultType` is the name Sema recorded for this expression's result ("i32"),
+    // or empty when it recorded nothing. It is used only to decide the width at
+    // which an integer result is wrapped - the interpreter does not infer types.
+    static Value applyBinary(const std::string& op, const Value& left, const Value& right,
+                             const std::string& resultType);
     static std::string unquoteString(const std::string& value);
     static char unquoteChar(const std::string& value);
 

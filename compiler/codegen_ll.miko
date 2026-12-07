@@ -2169,6 +2169,32 @@ fn emit_runtime_check(state: GenState, condition: string, message: string): GenS
     return st_label(s3, ok.name);
 }
 
+// Whether `op` on these two operand types is computed in 32 bits, for T55 S5a.
+//
+// Only `+ - *`, and only when BOTH sides are already i32. Three deliberate
+// exclusions, each for its own reason:
+//
+//   `/ %`     integer division's INT_MIN / -1 has no i32 result and traps in sdiv,
+//             so a correct i32 division needs a CFG branch. That is S5b; mixing it
+//             in here would make a crash on that boundary indistinguishable from a
+//             regression introduced by this step.
+//
+//   `char`    `char + 1` is an open question in T65 - the result type has not been
+//             decided, and case 90 pins the current answer WITHOUT deciding it.
+//             Widening this gate to char would answer T65 as a side effect of a
+//             width step.
+//
+//   literals  an integer literal carries the i64 tag at this layer (`tc_atom_type`
+//             types every literal i64), so `a + 1` presents one i32 side and one i64
+//             side and stays on the old path. That is a stated limitation, not an
+//             oversight - it is written down in the S5a' residual list.
+fn int_arith_32bit(op: string, left_ty: string, right_ty: string): bool {
+    if op != "+" && op != "-" && op != "*" {
+        return false;
+    }
+    return left_ty == "i32" && right_ty == "i32";
+}
+
 fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): EmitResult {
     if op == "+" && (left.ty == "ptr" || right.ty == "ptr") {
         let lc: TokResult = coerce_value(state, left.value, left.ty, "ptr");
@@ -2231,6 +2257,110 @@ fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): E
         let t: NameResult = st_new_temp(rc.state);
         let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " i64 " + lc.value + ", " + rc.value);
         return EmitResult { state: s, value: t.name, ty: "i1" };
+    }
+    // T55 S5a: `+ - *` on two i32 operands stays 32 bits wide.
+    //
+    // Before this, every integer operation promoted both sides to i64, computed in
+    // i64 and truncated back to i32 for the declared destination. The value was
+    // usually right, so nothing on stdout could see it - the width was only legible
+    // in the emitted IR, where `sext i32 -> add i64 -> trunc i32` is three
+    // instructions and two conversions per operator, and where an intermediate that
+    // overflows i32 is not an overflow at all because the slot holding it is 64 bits.
+    //
+    // / and % are deliberately NOT included. Integer division has its own edge case -
+    // INT_MIN / -1 traps in sdiv because the correct result has no i32 representation -
+    // and fixing the width there means branching in the CFG, which is S5b. Doing both
+    // in one step would make a crash on that boundary indistinguishable from a
+    // regression in this one.
+    if int_arith_32bit(op, left.ty, right.ty) {
+        let l32: TokResult = coerce_value(state, left.value, left.ty, "i32");
+        let r32: TokResult = coerce_value(l32.state, right.value, right.ty, "i32");
+        let op32 = "add";
+        if op == "-" {
+            op32 = "sub";
+        }
+        if op == "*" {
+            op32 = "mul";
+        }
+        let t32: NameResult = st_new_temp(r32.state);
+        let s32: GenState = st_emit(t32.state, t32.name + " = " + op32 + " i32 " + l32.value + ", " + r32.value);
+        return EmitResult { state: s32, value: t32.name, ty: "i32" };
+    }
+    // T55 S5b: `/ %` on two i32 operands, with INT_MIN / -1 handled by a branch.
+    //
+    // Division is the one integer operation whose result can be wrong at the type
+    // boundary rather than merely wide: -2147483648 / -1 is 2147483648, which does
+    // not fit in i32, and `sdiv i32 -2147483648, -1` is not "some wrap" - it is
+    // undefined behaviour in LLVM, so the code that runs is whatever the target
+    // decided, and on x86 the instruction traps. S5a could leave `/ %` at 64 bits
+    // precisely because this edge case is the only reason it needs its own step.
+    //
+    // A select is deliberately NOT used. `select i1 ovf, i32 -2147483648,
+    // (sdiv i32 l, r)` reads as if the untaken arm were free, but the division is
+    // evaluated before the select chooses, so the poison is already in the program
+    // and picking the other value does not remove it. The branch is what makes the
+    // trapping division not exist on the path that would trap.
+    //
+    // The result travels through a slot rather than a phi. A phi would need its
+    // incoming edges to line up with the block order, which this emitter has to get
+    // right by construction; a slot cannot be got wrong, and it makes both paths
+    // visible in the IR - which is the part a reader actually needs to check here.
+    // The condition is spread over three statements on purpose. Writing it as
+    // `if (op == "/" || op == "%") && left.ty == "i32" && right.ty == "i32"` makes
+    // the cpp front end fail with "expected '{' before block, got AndAnd" - a
+    // parenthesised condition followed by an operator is a parser defect on that
+    // side, and the self front end accepts it. This file has to compile on BOTH
+    // engines to bootstrap, so the portable spelling is used here. The parser
+    // disagreement itself is a separate ticket and is not fixed from this file.
+    let div32: bool = false;
+    if op == "/" && left.ty == "i32" && right.ty == "i32" {
+        div32 = true;
+    }
+    if op == "%" && left.ty == "i32" && right.ty == "i32" {
+        div32 = true;
+    }
+    if div32 {
+        let l32d: TokResult = coerce_value(state, left.value, left.ty, "i32");
+        let r32d: TokResult = coerce_value(l32d.state, right.value, right.ty, "i32");
+        // The zero guard comes first: -1 is never zero, so the two checks cannot
+        // disagree about which message is due, but a zero divisor must be reported
+        // as such even when the dividend is INT_MIN.
+        let zchk: NameResult = st_new_temp(r32d.state);
+        let zs: GenState = st_emit(zchk.state, zchk.name + " = icmp ne i32 " + r32d.value + ", 0");
+        let za: GenState = emit_runtime_check(zs, zchk.name, "division by zero");
+        let minq: NameResult = st_new_temp(za);
+        let ms: GenState = st_emit(minq.state, minq.name + " = icmp eq i32 " + l32d.value + ", -2147483648");
+        let neg1q: NameResult = st_new_temp(ms);
+        let ns: GenState = st_emit(neg1q.state, neg1q.name + " = icmp eq i32 " + r32d.value + ", -1");
+        let ovfq: NameResult = st_new_temp(ns);
+        let os: GenState = st_emit(ovfq.state, ovfq.name + " = and i1 " + minq.name + ", " + neg1q.name);
+        let slotq: NameResult = st_new_temp(os);
+        let ss: GenState = st_alloc(slotq.state, slotq.name + " = alloca i32");
+        let norm: NameResult = st_new_label(ss, "div.norm");
+        let minl: NameResult = st_new_label(norm.state, "div.min");
+        let join: NameResult = st_new_label(minl.state, "div.join");
+        let bs: GenState = st_terminate(join.state, "br i1 " + ovfq.name + ", label %" + minl.name + ", label %" + norm.name);
+        // INT_MIN / -1 wraps to INT_MIN; INT_MIN % -1 has an exact answer, 0.
+        let minval = "0";
+        if op == "/" {
+            minval = "-2147483648";
+        }
+        let ms1: GenState = st_label(bs, minl.name);
+        let ms2: GenState = st_emit(ms1, "store i32 " + minval + ", ptr " + slotq.name);
+        let ms3: GenState = st_terminate(ms2, "br label %" + join.name);
+        let ds1: GenState = st_label(ms3, norm.name);
+        let dop = "sdiv";
+        if op == "%" {
+            dop = "srem";
+        }
+        let dq: NameResult = st_new_temp(ds1);
+        let ds2: GenState = st_emit(dq.state, dq.name + " = " + dop + " i32 " + l32d.value + ", " + r32d.value);
+        let ds3: GenState = st_emit(ds2, "store i32 " + dq.name + ", ptr " + slotq.name);
+        let ds4: GenState = st_terminate(ds3, "br label %" + join.name);
+        let js: GenState = st_label(ds4, join.name);
+        let rq: NameResult = st_new_temp(js);
+        let js2: GenState = st_emit(rq.state, rq.name + " = load i32, ptr " + slotq.name);
+        return EmitResult { state: js2, value: rq.name, ty: "i32" };
     }
     let lc: TokResult = coerce_i64(state, left.value, left.ty);
     let rc: TokResult = coerce_i64(lc.state, right.value, right.ty);
@@ -3275,13 +3405,114 @@ fn store_array_elem(state: GenState, slot: string, arr_ty: string, elem_ty: stri
     return st_emit(s, "store " + ir_type_for(elem_ty) + " " + coerced.value + ", ptr " + t.name);
 }
 
+// The type written between `:` and `=` in a `let`/`const` statement text, or "" when
+// the statement has no annotation.
+//
+// Used by the text-lowering path, which sees a whole statement (`let n: [i32; 2] = [7,
+// 8]`) rather than the tree's separate `Type` node. The colon only counts when it
+// comes before the `=`, so a statement without an annotation is not mistaken for one
+// whose type is the initialiser.
+fn declared_type_in_stmt(text: string): string {
+    let n = len(text);
+    let colon = find_char(text, 0, ':');
+    let eq = find_char(text, 0, '=');
+    if colon < 0 || eq < 0 || colon > eq {
+        return "";
+    }
+    return trim_spaces(substring(text, colon + 1, eq - colon - 1));
+}
+
+// The element type of a declaration written `[T; N]`, in the SOURCE spelling, or ""
+// when `ty` is not a readable array declaration.
+//
+// Returns the language's name (`i32`, `char`), never the IR name, because the caller
+// stores it in the array's tag and `array_elem_type` reads it back at load time.
+//
+// Two separator forms have to be handled. A declaration carries `[ i32 ; 2 ]` - with
+// a semicolon and the spaces the AST writes - while an internal tag carries `[2 x
+// i32]`. Both arrive here.
+//
+// The cut at the closing bracket is not decoration: the AST appends a node
+// annotation after the type (`[ Cell ; 3 ] ; a [ 0 ]`), so the last semicolon in the
+// string may belong to the annotation rather than to the array. `array_ir_type`
+// documents the same trap; this function needs the same defence because it reads the
+// same text.
+fn declared_array_elem_source(ty: string): string {
+    let t = trim_spaces(ty);
+    if !is_array_type(t) {
+        return "";
+    }
+    let depth: i64 = 0;
+    let close_at: i64 = 0 - 1;
+    let j: i64 = 0;
+    while j < len(t) {
+        let c = char_at(t, j);
+        if c == '[' {
+            depth = depth + 1;
+        } else {
+            if c == ']' {
+                depth = depth - 1;
+                if depth == 0 {
+                    close_at = j;
+                    j = len(t);
+                }
+            }
+        }
+        j = j + 1;
+    }
+    let inner_end = len(t);
+    if close_at > 0 {
+        inner_end = close_at;
+    }
+    let inner = substring(t, 1, inner_end - 1);
+    let semi = find_char(inner, 0, ';');
+    if semi >= 0 {
+        return trim_spaces(substring(inner, 0, semi));
+    }
+    // `[2 x i32]` form: the element follows the `x`.
+    let x_at = find_char(inner, 0, 'x');
+    if x_at >= 0 {
+        return trim_spaces(substring(inner, x_at + 1, len(inner) - x_at - 1));
+    }
+    return "";
+}
+
 // Lower `let <name> = [a, b, c];` starting at the `[`.
-fn lower_let_array(state: GenState, toks: string, name: string, open_pos: i64): GenState {
+//
+// `declared` is the declaration's type as WRITTEN - `[ i32 ; 2 ]`, carrying the
+// element's SOURCE spelling. It is deliberately not the converted IR spelling: for
+// `[char; 2]` the conversion yields i32, and a tag of i32 loses the fact that the
+// element is a character. That tag is what `array_elem_type` reads back when an
+// element is loaded, so case 81 records exactly what happens next - `c[0]` prints 65
+// instead of A. Source spelling in the tag, one conversion at emission.
+//
+// T55 S4: the declaration now wins over the first element. Before this, the element
+// type came from `first.ty` alone, which for `let n: [i32; 2] = [7, 8];` is a
+// literal's type - i64 - so the slot was `alloca [2 x i64]` with 64-bit stores and
+// loads. An i32 array whose elements sit in 64-bit slots is the aggregate form of the
+// defect T55 fixes for scalars: the declared type was read and then not used.
+fn lower_let_array(state: GenState, toks: string, name: string, open_pos: i64, declared: string): GenState {
     let n = count_array_elems(toks, open_pos);
     let first: TokResult = parse_or(state, toks, tok_next(toks, open_pos));
-    let elem_ty = first.ty;
-    if n == 0 {
-        elem_ty = "i64";
+    let elem_ty = declared_array_elem_source(declared);
+    if elem_ty == "" {
+        // No declaration, or one this cannot read: fall back to the first element's
+        // type, which is what this function always did.
+        elem_ty = first.ty;
+        if n == 0 {
+            elem_ty = "i64";
+        }
+    } else {
+        // The declared name is the language's spelling, which is not always what the
+        // tag needs. `miko_type_for_table` is the converter that keeps both halves
+        // right: a struct has no Miko spelling at this layer, so it becomes
+        // `%struct.Wide` (without this, `[Wide; 3]` died with "unknown type 'Wide'"),
+        // while `char` stays `char` so the tag keeps the character-ness that case 81
+        // depends on.
+        elem_ty = miko_type_for_table(state.structs, elem_ty);
+        if elem_ty == "" {
+            elem_ty = first.ty;
+        }
     }
     // The array keeps the element's source name in its tag, and the conversion happens on emission.
     // Converting here instead looked right and was not: the tag is what `array_elem_type` reads back
@@ -3357,7 +3588,7 @@ fn lower_stmt_text(state: GenState, text: string): GenState {
         let vpos = let_value_pos(toks);
         if vpos >= 0 {
             if tok_peek(toks, vpos) == "[" {
-                return lower_let_array(state, toks, name, vpos);
+                return lower_let_array(state, toks, name, vpos, declared_type_in_stmt(text));
             }
         }
         let value: TokResult = parse_or(state, toks, tok_next(toks, tok_next(toks, tok_next(toks, 0))));
@@ -4154,10 +4385,18 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             }
             let name = substring(line, name_at, len(line) - name_at);
             let ty = "";
+            // The declaration as written, alongside the converted form. `ty` is what the
+            // rest of this path needs (IR spelling); a fixed-array initialiser needs the
+            // SOURCE spelling, because it stores the element type in the array's tag -
+            // see lower_let_array. Passing the converted form here would turn
+            // `[char; 2]` into an i32-tagged array and case 81 would print 65 instead
+            // of A.
+            let raw_ty = "";
             let cursor = next_line_index(tree, i);
             let type_line = line_at(tree, cursor);
             if starts_with_at(type_line, 0, "Type ") {
-                ty = miko_type_for_table(state.structs, substring(type_line, 5, len(type_line) - 5));
+                raw_ty = substring(type_line, 5, len(type_line) - 5);
+                ty = miko_type_for_table(state.structs, raw_ty);
                 cursor = next_line_index(tree, cursor);
             }
             let value_line = line_at(tree, cursor);
@@ -4174,7 +4413,7 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             }
             let arr_toks = tokenize_flat(value_text_raw);
             if has_value && tok_peek(arr_toks, 0) == "[" {
-                state = lower_let_array(state, arr_toks, name, 0);
+                state = lower_let_array(state, arr_toks, name, 0, raw_ty);
                 i = next_line_index(tree, cursor);
                 continue;
             }

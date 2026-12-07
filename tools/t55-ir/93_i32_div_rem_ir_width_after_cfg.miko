@@ -1,0 +1,32 @@
+// IR criterion for T55 S5b: i32 division and remainder are 32 bits wide and the
+// INT_MIN / -1 boundary goes through a branch with a DIFFERENT constant on each arm.
+//
+// stdout cannot see any of this. The values are already right on self (case 85
+// pins INT_MIN % -1 == 0), so a version that computed the remainder in 64 bits, or
+// one that wrote -2147483648 into both arms, would print the same thing on this
+// program as the correct version does. The only place the difference is legible is
+// the emitted module, which is why this criterion lives in tools/t55-ir and not in
+// tests/diff - a difftest case here would be permanently green and measure nothing.
+//
+// Both operations are in ONE file on purpose. The two arms carry two different
+// constants - -2147483648 for `/` and 0 for `%` - and asserting that they differ is
+// the whole point: a version that reused the division constant for the remainder
+// arm still contains `sdiv i32` and `srem i32`, so an assertion on opcode width
+// alone would pass it. Keeping both in one module lets the two constants be
+// compared against each other rather than against a remembered value.
+//
+// What each form would look like if it broke:
+//   sdiv i64 / srem i64        the width regressed to 64 bits (the pre-S5b shape)
+//   no br i1 into div.min      the boundary was "fixed" with a select, which cannot
+//                              work: the trapping division is evaluated before the
+//                              select chooses, so the poison is already present
+//   div.min stores -2147483648 the remainder arm reused the division constant, so
+//   twice                      INT_MIN % -1 would print -2147483648 instead of 0
+fn main() {
+    let a: i32 = -2147483648;
+    let b: i32 = -1;
+    let q: i32 = a / b;
+    let r: i32 = a % b;
+    print(q);
+    print(r);
+}

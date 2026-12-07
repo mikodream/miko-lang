@@ -41,6 +41,31 @@ private:
 };
 
 class Expr : public AstNode {
+public:
+    // The type Sema worked out for this expression's RESULT, as a name ("i32"), or
+    // empty when Sema has not run or had nothing to say.
+    //
+    // T55 S6. The interpreter needs to know that `a + b` is an i32, and that `-a` is
+    // too, so it can wrap the result at 32 bits. It must not work this out for
+    // itself: a second type inference in the runtime would be a second home for the
+    // rules, and T55 is the record of what happens when one rule lives in several
+    // places. Sema writes its answer here; the interpreter only reads it.
+    //
+    // On Expr rather than on BinaryExpr because unary minus needs the same thing -
+    // `-(-2147483648)` has to wrap to -2147483648, and that node is a UnaryExpr. One
+    // field on the base keeps the two from drifting into different spellings.
+    //
+    // A name rather than a Type on purpose: Type lives in miko/sema and Ast is below
+    // it, so including sema/Type.h here would invert the layering. A string is not a
+    // second type system - it is the label the one existing system produced.
+    //
+    // Not printed by dump(): AST dumps stay byte-identical to before this field
+    // existed, the same rule location()/span() already follow.
+    void setResultTypeName(std::string name);
+    const std::string& resultTypeName() const;
+
+private:
+    std::string resultTypeName_;
 };
 
 class Stmt : public AstNode {
