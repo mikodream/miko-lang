@@ -1,0 +1,11 @@
+// T56 ruling 2: the operation happens at the operands' width and the widening happens at
+// the store, not the other way round. `a + 1` must wrap to -2147483648 FIRST and only then
+// become an i64 - so the i64 slot holds -2147483648, not 2147483648.
+//
+// This is the case that separates the two candidate rules. "Compute everything in i64"
+// would print 2147483648 here, and neither interp nor cpp does that.
+fn main() {
+    let a: i32 = 2147483647;
+    let x: i64 = a + 1;
+    print(x);
+}

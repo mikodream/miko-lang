@@ -1,0 +1,15 @@
+// T56 control - and the reason it exists is narrower than "char arithmetic is correct".
+//
+// WHAT THIS GUARDS: that T56 did not step over its boundary and decide T65. Whether `c + 1`
+// should be a char or an i32 is an OPEN QUESTION owned by T65; case 90 pins the current
+// answer (98) without deciding it. If T56 had changed how a literal widens char arithmetic,
+// it would have answered that question by accident, silently, with no record that a
+// decision was made.
+//
+// WHAT THIS DOES NOT GUARD: it says nothing about whether 98 is the RIGHT answer. When T65
+// rules, this expectation changes to whatever is ruled - deliberately, by someone reading
+// the ruling. Whoever flips it must know they are flipping a boundary marker, not a bug fix.
+fn main() {
+    let c: char = 'a';
+    print(c + 1);
+}

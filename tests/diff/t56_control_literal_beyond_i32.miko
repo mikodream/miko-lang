@@ -1,0 +1,7 @@
+// T56 control: a literal whose VALUE does not fit in i32 stays an i64, so the addition
+// happens at 64 bits and does not wrap. Guards against the wrong reading of the rule -
+// "every literal is an i32" - which would produce 2850327043 here instead.
+fn main() {
+    let a: i32 = 2147483647;
+    print(a + 5000000000);
+}

@@ -1,0 +1,5 @@
+// T56: both operands are literals, no variable in sight. Same rule, same width.
+// Before T56 self printed 2147483648.
+fn main() {
+    print(2147483647 + 1);
+}

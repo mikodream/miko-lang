@@ -1,0 +1,10 @@
+// T56: an i32 plus a literal must wrap at 32 bits, because i32 means exactly 32-bit
+// two's complement (T55) and a literal is an i32 when its value fits.
+//
+// Expected value is not a preference: interp and cpp already produce it, measured.
+// Before T56 self printed 2147483648 here - a number that does not fit in i32 - because
+// the literal was tagged i64 and the addition happened at 64 bits.
+fn main() {
+    let a: i32 = 2147483647;
+    print(a + 1);
+}

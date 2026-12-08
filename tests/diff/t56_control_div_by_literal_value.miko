@@ -1,0 +1,10 @@
+// T56 control: division and remainder by a literal. The WIDTH of these changes under T56
+// (they start entering the 32-bit path, which is what the IR gate in tools/t56-ir exists
+// to witness), but their VALUE does not change for non-boundary operands: a correct i32
+// sdiv and a correct i64 sdiv agree on these. Kept as a value control so that a broken
+// width change shows up as a wrong number rather than only as a wrong instruction.
+fn main() {
+    let a: i32 = 7;
+    print(a / 5);
+    print(a % 5);
+}

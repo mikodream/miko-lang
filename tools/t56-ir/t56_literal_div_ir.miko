@@ -1,0 +1,17 @@
+// T56 IR gate: division and remainder by a literal.
+//
+// These have NO value difference to offer. `7 / 5` is 1 in both widths, and the only
+// point where i32 and i64 division disagree is INT_MIN / -1 - which needs a unary
+// minus, which T56 excludes on purpose. So the width of this operation can only be
+// seen in the instruction, and a difftest case for it would be decoration.
+//
+// The assertion is not "an sdiv exists" but "the 32-bit sdiv exists AND the INT_MIN
+// guards are present": entering div32 means entering the CFG that T55 built, and a
+// literal divisor must not be able to reach a path that skips it.
+fn main() {
+    let a: i32 = 7;
+    let q: i32 = a / 5;
+    let r: i32 = a % 5;
+    print(q);
+    print(r);
+}

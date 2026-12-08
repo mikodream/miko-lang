@@ -1,0 +1,8 @@
+// T56 IR gate: multiplication, same question as the addition fixture.
+// Kept as its own fixture because `*` and `+` are separate arms of int_arith_32bit;
+// a single fixture that only exercised `+` would leave the `mul i32` arm unwitnessed.
+fn main() {
+    let a: i32 = 65536;
+    let p: i32 = a * 65536;
+    print(p);
+}

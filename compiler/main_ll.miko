@@ -1706,6 +1706,10 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
     if ch == '-' || tc_is_digit(ch) {
         let j: i64 = i + 1;
         let is_float = false;
+        // `number_end` tracks where the digits actually stop. The loop below sets `j = n`
+        // to leave, which is a convenient way out but destroys the end position - and the
+        // end position is what a literal's value has to be read from.
+        let number_end: i64 = i + 1;
         while j < n {
             let c = char_at(text, j);
             if c == '.' {
@@ -1713,6 +1717,7 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
                 j = j + 1;
             } else if tc_is_digit(c) || c == '_' {
                 j = j + 1;
+                number_end = j;
             } else {
                 j = n;
             }
@@ -1720,7 +1725,17 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
         if is_float {
             return "f64";
         }
-        return "i64";
+        // A literal is typed by its VALUE, through the same function the back end calls.
+        // The front end used to answer a flat "i64" here while the lowering parser carried
+        // its own flat "i64", so the two views could only ever agree by accident - and once
+        // the lowering one started typing by value, this one would have called `5` an i64
+        // while the emitter called it an i32. Both readers now ask the same function, so
+        // there is no second answer left to drift.
+        let lit_ty = types.literal_type(substring(text, i, number_end - i));
+        if lit_ty == "" {
+            return "i64";
+        }
+        return lit_ty;
     }
     let word = tc_read_word(text, i);
     if word == "" {

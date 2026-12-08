@@ -1,4 +1,11 @@
 import "ast.miko" as ast;
+// `type` is imported for one function: `literal_type`, which decides by value whether
+// an integer literal is an i32 or an i64. That rule used to be written here as a
+// constant - every digit-leading token became an i64 - while the front end carried
+// its own copy of the same constant. Two copies of one rule can disagree with each
+// other, so this import makes the back end's answer and the front end's answer come
+// from the same call.
+import "type.miko" as types;
 // LLVM IR text backend: turns the parser's indented text tree into .ll source
 // for clang. The program arrives as text, so this module re-reads that text line
 // by line rather than walking an AST.
@@ -2485,6 +2492,36 @@ fn param_ty_at(param_tys: string, k: i64): string {
 }
 
 // Lowers a builtin call; the continuation position is supplied by the caller.
+//
+// RULE FOR ANY BUILTIN THAT TAKES MORE THAN ONE ARGUMENT:
+// start every conversion from the state after the LAST argument, not from the state
+// belonging to the argument being converted and not from an earlier one.
+//
+// The reason is in how the call arrives here: all the argument groups are parsed first
+// and only then converted, and parsing an argument EMITS - it loads a variable, computes
+// a subexpression, builds a `getelementptr` for a string literal. So by the time the
+// conversions run, `second.state` is already behind `third.state` by however many
+// instructions the last argument emitted. Converting from that stale state inserts this
+// instruction BEFORE the last argument's instructions and allocates a temp number that
+// the last argument has already used.
+//
+// The symptom is not a wrong value. It is clang refusing the module:
+//   IR_INVALID: error: multiple definition of local value named 'tNN'
+// That is why it is worth a comment rather than a comment-free convention: a fourth
+// multi-argument builtin added by copying a neighbouring block will copy the stale start
+// as easily as the correct one, and the failure will look like a codegen crash rather
+// than a state-threading mistake.
+//
+// This stayed invisible for a long time because a literal used to arrive already tagged
+// i64, so `coerce_i64` was a no-op that allocated no temp, and a stale starting state had
+// nothing to collide with. T56 made literals i32, the conversions became real `sext`s,
+// and two blocks that had been quietly wrong started producing duplicate names:
+// `substring` (converting from `second.state` when the last argument is `third`) and
+// `file_write` (from `first.state` when the last argument is `second`). Both are fixed.
+// `out/t56/audit-builtin-state.ps1` checks this mechanically - it splits this function
+// into builtin blocks, takes the last argument referenced in each, and reports any
+// conversion that starts from a different argument's state. Run against the pre-T56
+// sources it reports exactly those two sites.
 fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokResult {
     let first_toks = tokenize_flat(group_at(arg_groups, 0));
     let first: TokResult = parse_or(state, first_toks, 0);
@@ -2603,8 +2640,27 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return TokResult { state: s2, pos: 0, value: t.name, ty: "char" };
     }
     if callee == "substring" {
-        let st2: TokResult = coerce_i64(second.state, second.value, second.ty);
-        let ln: TokResult = coerce_i64(third.state, third.value, third.ty);
+        // Both conversions start from `third.state`: the state after the LAST argument,
+        // not after the argument being converted.
+        //
+        // All three arguments are parsed before any of them is converted, and parsing an
+        // argument EMITS - `substring(text, 0, prefix_len)` loads `prefix_len` while
+        // parsing the third one. So when the conversions run, `second.state` may already
+        // be behind `third.state` by however many instructions the third argument emitted.
+        // Converting from it handed out a temp name that the third argument had already
+        // used, and clang rejected the module with "multiple definition of local value
+        // named 't13'".
+        //
+        // This stayed hidden until T56 changed what a literal is tagged. A literal used
+        // to arrive already tagged i64, the conversion was a no-op, it allocated no temp,
+        // and an out-of-date starting state therefore produced nothing observable. Now a
+        // literal like `0` needs a real `sext` and the stale state has a temp to collide
+        // with. `08_strings` (`substring(s, 4, 4)`) and this stdlib `starts_with`
+        // (`substring(text, 0, prefix_len)`) are the two shapes that expose it - they fail
+        // for different reasons, which is why fixing only the first pairing left the
+        // second one colliding.
+        let st2: TokResult = coerce_i64(third.state, second.value, second.ty);
+        let ln: TokResult = coerce_i64(st2.state, third.value, third.ty);
         let t: NameResult = st_new_temp(ln.state);
         let s2: GenState = st_emit(t.state, t.name + " = call ptr @miko_substring(ptr " + first.value + ", i64 " + st2.value + ", i64 " + ln.value + ")");
         return TokResult { state: s2, pos: 0, value: t.name, ty: "ptr" };
@@ -2646,8 +2702,18 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return TokResult { state: s2, pos: 0, value: t.name, ty: "ptr" };
     }
     if callee == "file_write" {
-        let handle: TokResult = coerce_i64(first.state, first.value, first.ty);
-        let t: NameResult = st_new_temp(second.state);
+        // Every emission here starts from `second.state` - the state after the LAST
+        // argument - never from `first.state`. Both arguments are parsed before either is
+        // converted, and parsing the second one emits (a string literal becomes a
+        // `getelementptr`), so `first.state` is behind by however many instructions the
+        // second argument produced. Converting from it handed out a temp name already in
+        // use and clang rejected the module with "multiple definition of local value".
+        //
+        // Latent until T56 for the usual reason: a literal used to carry an i64 tag, so
+        // `file_write(1, "x")` needed no conversion, allocated no temp, and a stale
+        // starting state had nothing to collide with.
+        let handle: TokResult = coerce_i64(second.state, first.value, first.ty);
+        let t: NameResult = st_new_temp(handle.state);
         let s2: GenState = st_emit(t.state, t.name + " = call i32 @miko_file_write_handle(i64 " + handle.value + ", ptr " + second.value + ")");
         let c: NameResult = st_new_temp(s2);
         let s3: GenState = st_emit(c.state, c.name + " = icmp ne i32 " + t.name + ", 0");
@@ -2981,7 +3047,24 @@ fn parse_primary(state: GenState, toks: string, pos: i64): TokResult {
         }
         // The literal text must be decoded, not pasted into the IR: LLVM has no
         // notion of 0xFF, 0b1010 or 1_000_000 as an i64 operand.
-        return TokResult { state: state, pos: tok_next(toks, pos), value: number_to_text(text_to_number(tok)), ty: "i64" };
+        //
+        // Its TYPE comes from the value, not from its spelling: a literal that fits in
+        // i32 is an i32, one that does not is an i64. Tagging every literal i64 kept
+        // `a + 1` out of all three 32-bit gates below - `int_arith_32bit`, the `div32`
+        // branch, and the `left.ty == right.ty` comparison - so arithmetic that T55 had
+        // just made exactly 32 bits wide silently widened back to 64 bits the moment a
+        // literal appeared. Measured before this line changed: `a + 1` emitted
+        // `add i64` and printed 2147483648, while the same program printed -2147483648
+        // on both other engines.
+        //
+        // "" means the token is not plain decimal (a hex or binary literal), and those
+        // keep the old i64 tag. That keeps this change to what it claims: decimal
+        // literals are typed by value, and nothing else moves.
+        let lit_ty = types.literal_type(tok);
+        if lit_ty == "" {
+            lit_ty = "i64";
+        }
+        return TokResult { state: state, pos: tok_next(toks, pos), value: number_to_text(text_to_number(tok)), ty: lit_ty };
     }
     if is_identifier(tok) {
         let next_tok = tok_peek(toks, tok_next(toks, pos));

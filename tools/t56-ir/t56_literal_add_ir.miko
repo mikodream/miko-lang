@@ -1,0 +1,16 @@
+// T56 IR gate: does `i32 + literal` stay 32 bits wide?
+//
+// This is an IR fixture, not a difftest case, and deliberately so. The WIDTH of an
+// addition is not observable on stdout once the value happens to fit: `a + 1` where
+// a = 7 prints 8 whether it was computed in 32 bits or 64. A stdout case for that
+// shape would be green forever and would pin nothing. What IS observable is the
+// instruction, so the instruction is what gets asserted - and the paired difftest
+// case t56_literal_add_wraps covers the value at a point where the widths disagree.
+//
+// Before T56 this emitted `add i64` after promoting both operands through coerce_i64;
+// after, the literal arrives tagged i32 and the existing int_arith_32bit gate fires.
+fn main() {
+    let a: i32 = 2147483647;
+    let s: i32 = a + 1;
+    print(s);
+}

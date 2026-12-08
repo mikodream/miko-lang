@@ -1,0 +1,15 @@
+// T56 IR gate: comparison against a literal.
+//
+// The value cannot distinguish the two widths: widening an i32 operand to i64 does not
+// change the ordering, so `a < 5` prints the same thing either way and all three
+// engines agree today. The width is only in the instruction. The VALUE witness lives
+// in t56_literal_sum_overflows_before_compare, where an overflow happens inside the
+// comparison and the two widths finally disagree (0 vs 1).
+fn main() {
+    let a: i32 = 7;
+    if a < 5 {
+        print(1);
+    } else {
+        print(0);
+    }
+}

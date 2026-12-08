@@ -1,0 +1,14 @@
+// T56: the comparison family, witnessed by a VALUE instead of by an instruction.
+//
+// `a < 5` alone cannot witness this defect: widening an i32 to i64 does not change the
+// ordering, so all three engines print the same thing and a case written that way would be
+// green forever. What is observable is an overflow nested inside the comparison - the sum
+// wraps to a negative number, so `> 0` is false. Before T56 self printed 1.
+fn main() {
+    let a: i32 = 2000000000;
+    if a + 2000000000 > 0 {
+        print(1);
+    } else {
+        print(0);
+    }
+}

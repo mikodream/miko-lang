@@ -161,6 +161,47 @@ pub fn literal_range_error(value_text: string, want: string): string {
     return "integer literal " + t + " does not fit in '" + want + "' (legal range " + legal_range_text(want) + ")";
 }
 
+// The type an integer literal has on its own, with no destination to tell it
+// otherwise: i32 when the value fits in i32, i64 when it does not.
+//
+// This is one rule with two callers, and that arrangement is the point. Before it
+// existed the rule was written twice - once in the front end's atom typer and once
+// in the lowering parser, as two independent copies of `if it is a digit, it is an
+// i64`. A rule kept in two places is a rule that can disagree with itself; the two
+// copies agreeing today proves only that they agreed once, not that the next edit
+// will reach both.
+//
+// Value, not spelling, decides. `2147483647` is an i32 and `2147483648` is an i64,
+// which is exactly what the C++ front end already does - Sema::inferExpr's integer
+// branch (src/sema/Sema.cpp:445-459) returns I32 when the value fits and I64 when it
+// does not - and what `literal_range_error` above already tests for once a
+// destination exists. The magnitude comparison is shared with that function rather
+// than reimplemented: a second decimal comparison is a second chance to disagree
+// about the boundary, and the boundary is asymmetric (-2147483648 fits,
+// 2147483648 does not).
+//
+// "" means "not a plain decimal integer literal" and is not an error - the caller
+// keeps whatever it did before. `0xFF`, `1.5`, `'a'` and `f(2)` all land here, and
+// deciding any of them by guessing would be a change nobody asked for.
+pub fn literal_type(text: string): string {
+    let t = trim_spaces(text);
+    if t == "" {
+        return "";
+    }
+    let digits = int_literal_digits(t);
+    if digits == "" {
+        return "";
+    }
+    let negative = false;
+    if char_at(t, 0) == '-' {
+        negative = true;
+    }
+    if magnitude_exceeds(digits, magnitude_limit(type_i32(), negative)) {
+        return type_i64();
+    }
+    return type_i32();
+}
+
 fn is_alpha(ch: char): bool {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
 }

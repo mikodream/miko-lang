@@ -1,0 +1,8 @@
+// T56 control: two i32 operands and no literal. This is the shape T55 already pinned, and
+// T56 must not disturb it - the change is about which WIDTH a literal carries, not about
+// how two i32 values combine.
+fn main() {
+    let a: i32 = 2147483647;
+    let b: i32 = 1;
+    print(a + b);
+}

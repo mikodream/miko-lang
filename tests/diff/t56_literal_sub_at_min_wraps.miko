@@ -1,0 +1,7 @@
+// T56: subtraction at the i32 minimum. The clearest evidence that the old path was not a
+// different-but-legal semantics: before T56 self printed -2147483649, a value that cannot
+// be represented in the type the variable is declared as.
+fn main() {
+    let a: i32 = -2147483648;
+    print(a - 1);
+}

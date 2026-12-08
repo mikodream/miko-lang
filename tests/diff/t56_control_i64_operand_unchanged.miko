@@ -1,0 +1,8 @@
+// T56 control: one operand is an i64 VARIABLE, so the operation stays at 64 bits and does
+// not wrap. This is the other half of the rule: literals are typed by value, but a genuine
+// i64 operand still forces i64 arithmetic. Before and after T56: 2147483648.
+fn main() {
+    let a: i32 = 2147483647;
+    let b: i64 = 1;
+    print(a + b);
+}

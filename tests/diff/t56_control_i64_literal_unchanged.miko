@@ -1,0 +1,6 @@
+// T56 control: an out-of-i32 literal in an i64 context stays legal and keeps its value.
+// Same shape as case 91 on purpose - T56 must not tighten the range check it does not own.
+fn main() {
+    let x: i64 = 5000000000;
+    print(x);
+}

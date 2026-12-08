@@ -1,0 +1,24 @@
+// BOUNDARY MARKER - not a correctness criterion.
+//
+// WHAT THIS GUARDS: that T56 did not step over its own boundary and decide T65.
+// Whether `c + 1` should produce a char or an i32 is an OPEN QUESTION owned by T65.
+// Case 90 pins today's answer (98) without deciding it. This fixture pins the WIDTH
+// side of the same open question: self emits `add i64` here while cpp emits `add i32`,
+// so the three engines have been split into two groups on char arithmetic width since
+// before T56 existed.
+//
+// WHAT THIS DOES NOT SAY: nothing here claims 98 is right, that i64 is right, or that
+// char arithmetic is correct. It says only: this is what the code did before T56, and
+// T56 left it alone.
+//
+// WHEN T65 RULES, THIS FLIPS. Whoever flips it is changing a boundary marker, not
+// fixing a bug - and after the flip, this file stops being able to tell anyone that
+// T56 respected the boundary.
+//
+// The expectation is the inverse of t56_literal_add_ir on purpose: that one demands
+// `add i32` and this one demands `add i64`. A change that makes "all arithmetic with a
+// literal 32-bit" fails here; a change that leaves literals 64-bit fails there.
+fn main() {
+    let c: char = 'a';
+    print(c + 1);
+}
