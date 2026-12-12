@@ -18,6 +18,25 @@
 
 namespace miko {
 
+namespace {
+
+// Trims the spaces a declared type name can carry, so `[ i64 ; 3 ]` and `[i64; 3]`
+// read the same. Kept local: it exists for type spellings only, and the interpreter
+// has no business owning a general-purpose string trim.
+std::string trimTypeName(const std::string& text) {
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end && (text[begin] == ' ' || text[begin] == '\t')) {
+        ++begin;
+    }
+    while (end > begin && (text[end - 1] == ' ' || text[end - 1] == '\t')) {
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+} // namespace
+
 Interpreter::Interpreter(std::ostream& out, std::vector<std::string> programArgs)
     : out_(out), programArgs_(std::move(programArgs)), rngSeed_(0x9E3779B97F4A7C15LL) {
 }
@@ -27,6 +46,7 @@ bool Interpreter::run(const Program& program) {
     functions_.clear();
     scopes_.clear();
     enums_.clear();
+    structs_.clear();
     fileSlots_.clear();
     fileSlots_.resize(kFileMaxOpen);
 
@@ -36,6 +56,17 @@ bool Interpreter::run(const Program& program) {
             members.emplace(enumeration->members()[i], static_cast<long long>(i));
         }
         enums_.emplace(enumeration->name(), std::move(members));
+    }
+
+    // Struct field lists, for zeros of declared struct types. See zeroValueForType.
+    structs_.clear();
+    for (const auto& structure : program.structs()) {
+        std::vector<std::pair<std::string, std::string>> fields;
+        fields.reserve(structure->fields().size());
+        for (const auto& field : structure->fields()) {
+            fields.emplace_back(field.name(), field.type());
+        }
+        structs_.emplace(structure->name(), std::move(fields));
     }
 
     registerFunctions(program);
@@ -637,10 +668,24 @@ void Interpreter::executeStmt(const Stmt& statement) {
         if (let->initializer()) {
             Value value = evalExpr(*let->initializer());
             declareVariable(let->name(), value, let->isConst());
-        } else if (let->explicitType().rfind("vec<", 0) == 0) {
-            declareVariable(let->name(), Value::vec(), let->isConst());
         } else {
-            declareVariable(let->name(), Value::voidValue(), let->isConst());
+            // A declaration with no initialiser is zeroed, in the type it declared.
+            //
+            // This used to declare a valueless `void` for every type except `vec<...>`,
+            // so `let w: [i64; 3];` bound a value that was not an array: the first
+            // `w[0] = 11` threw "value is not an array" and the program could not run
+            // at all. The two compiler backends disagreed with that - and with each
+            // other - so the same source produced three behaviours:
+            //
+            //   interp : runtime error "value is not an array"
+            //   cpp    : 11 / 22 / 33      (correct)
+            //   self   : 33 / 33 / 33      (all three stores went through one slot)
+            //
+            // The zero is a decision, not a leftover: see undefined_default_for in
+            // compiler/codegen_ll.miko for why "undefined" is not an option that any
+            // test could distinguish from zero. `vec` keeps its own empty value
+            // because it is a handle with a length, not a buffer of N elements.
+            declareVariable(let->name(), zeroValueForType(let->explicitType()), let->isConst());
         }
         return;
     }
@@ -917,6 +962,89 @@ bool Interpreter::assignArrayElement(const std::string& name, long long index, V
         }
     }
     return false;
+}
+
+// The zero of a declared type, for a `let` that supplies no initialiser.//
+// This is the interpreter's half of a three-engine agreement. Before it existed the
+// three engines answered `let w: [i64; 3];` three different ways - a runtime error
+// here, the right numbers on cpp, and the last element three times on self - because
+// each engine invented its own answer for a shape the specification never named.
+//
+// Every type in the language has exactly one zero:
+//   i32 / i64 / byte / char  -> 0
+//   f32 / f64                -> 0.0
+//   bool                     -> false
+//   string                   -> ""
+//   [T; N]                   -> N zeros of T
+//   struct                   -> every field zeroed
+//   vec<T>                   -> empty (length 0), as it already was
+//
+// Returning `void` for a spelling this function does not recognise keeps the old
+// behaviour rather than guessing: a wrong guess here would be a silent value, and an
+// unrecognised type name is a front-end problem, not an initialisation policy.
+Value Interpreter::zeroValueForType(const std::string& typeName) const {
+    if (typeName == "i32" || typeName == "i64" || typeName == "byte") {
+        return Value::integer(0);
+    }
+    if (typeName == "char") {
+        return Value::character('\0');
+    }
+    if (typeName == "f32" || typeName == "f64") {
+        return Value::floating(0.0);
+    }
+    if (typeName == "bool") {
+        return Value::boolean(false);
+    }
+    if (typeName == "string") {
+        return Value::string("");
+    }
+    if (typeName.rfind("vec<", 0) == 0) {
+        return Value::vec();
+    }
+
+    // `[T; N]`: N zeros of the element type. The count is parsed here rather than
+    // taken from a Value because a declared array has no value yet - that is the
+    // whole point of the declaration.
+    if (!typeName.empty() && typeName.front() == '[' && typeName.back() == ']') {
+        const auto semicolon = typeName.rfind(';');
+        if (semicolon == std::string::npos) {
+            return Value::voidValue();
+        }
+        const std::string elementName = trimTypeName(typeName.substr(1, semicolon - 1));
+        const std::string countText = trimTypeName(typeName.substr(semicolon + 1,
+                                                                   typeName.size() - semicolon - 2));
+        long long count = 0;
+        try {
+            std::size_t consumed = 0;
+            count = std::stoll(countText, &consumed);
+            if (consumed != countText.size()) {
+                return Value::voidValue();
+            }
+        } catch (const std::exception&) {
+            return Value::voidValue();
+        }
+        if (count < 0) {
+            return Value::voidValue();
+        }
+        Value element = zeroValueForType(elementName);
+        if (element.isVoid()) {
+            return Value::voidValue();
+        }
+        return Value::array(std::vector<Value>(static_cast<std::size_t>(count), element));
+    }
+
+    // A declared struct: zero every field it declares, in its field's type, so a
+    // struct with no initialiser has the same shape a literal would have produced.
+    const auto structure = structs_.find(typeName);
+    if (structure != structs_.end()) {
+        std::unordered_map<std::string, Value> fields;
+        for (const auto& field : structure->second) {
+            fields.emplace(field.first, zeroValueForType(field.second));
+        }
+        return Value::structure(typeName, std::move(fields));
+    }
+
+    return Value::voidValue();
 }
 
 Value Interpreter::lookupVariable(const std::string& name) const {

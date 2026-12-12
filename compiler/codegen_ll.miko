@@ -63,6 +63,14 @@ struct Place {
     ty: string,
 }
 
+// A zero of some declared type, ready to be stored: the IR text of the value plus
+// the state it was built in. `intern_string` can allocate a global, so building a
+// zero is not always a constant - the state has to travel with the text.
+struct ZeroResult {
+    state: GenState,
+    value: string,
+}
+
 struct SplitArgs {
     groups: string,
     rparen: i64,
@@ -3488,6 +3496,63 @@ fn store_array_elem(state: GenState, slot: string, arr_ty: string, elem_ty: stri
     return st_emit(s, "store " + ir_type_for(elem_ty) + " " + coerced.value + ", ptr " + t.name);
 }
 
+// A zero of `ty`, as IR text, for a declaration that supplies no initialiser.
+//
+// ## Why this exists instead of a literal "0"
+//
+// `let w: [i64; 3];` used to lower to `alloca i64` plus `store i64 0`, because the
+// no-initialiser branch forced the declared type to i64. The declared type is the
+// only thing that says how wide the slot has to be, so discarding it does not
+// produce an uninitialised variable - it produces a variable of the wrong shape.
+// Measured on the previous backend, `w[0]=11; w[1]=22; w[2]=33` printed 33 33 33:
+// every store went through the same one-element slot, so the last write won.
+//
+// ## The semantic this pins
+//
+// A declaration without an initialiser leaves the variable **zeroed**, not
+// undefined. That is a decision, and it is stated because the alternative -
+// "undefined" - cannot be checked by any test: an undefined read that happens to
+// see zero looks identical to a defined zero. The C++ backend already zeroes
+// (NativeCompiler's defaultValue), the runtime can only allocate zeroed managed
+// memory, and a language whose uninitialised arrays read back garbage from the
+// previous stack frame is not reproducible across optimisation levels - C's own
+// history is the argument. So: zero, always, and in the declared type.
+//
+// An aggregate zero is written as `zeroinitializer`, which LLVM accepts for any
+// sized type and which the linker emits into .bss. A managed string gets the
+// empty managed string, because a null `ptr` is not a miko string: `len(null)`
+// would dereference the eight bytes before the pointer. Returning an error for
+// the types this cannot zero, instead of falling back to i64, is what keeps the
+// next such type from silently becoming an integer.
+fn undefined_default_for(state: GenState, ty: string): ZeroResult {
+    if ty == "" {
+        return ZeroResult { state: state, value: "0" };
+    }
+    if is_array_type(ty) || starts_with_at(ty, 0, "%struct.") {
+        return ZeroResult { state: state, value: "zeroinitializer" };
+    }
+    if ty == "ptr" || ty == "string" {
+        // The empty managed string, built by the same path a literal takes, so the
+        // length and capacity words in front of it are the ones every string
+        // operation reads.
+        let empty: NameResult = intern_string(state, "\"\"");
+        return ZeroResult { state: empty.state, value: empty.name };
+    }
+    if ty == "i1" {
+        return ZeroResult { state: state, value: "false" };
+    }
+    if ty == "double" || ty == "float" {
+        return ZeroResult { state: state, value: "0.000000e+00" };
+    }
+    if ty == "i8" || ty == "i16" || ty == "i32" || ty == "i64" {
+        return ZeroResult { state: state, value: "0" };
+    }
+    eprint("codegen_ll: a declaration without an initialiser needs a zero of type '" + ty
+        + "', which this backend cannot build");
+    exit(1);
+    return ZeroResult { state: state, value: "0" };
+}
+
 // The type written between `:` and `=` in a `let`/`const` statement text, or "" when
 // the statement has no annotation.
 //
@@ -4501,9 +4566,6 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
                 continue;
             }
             let final_ty = ty;
-            if ty == "" && !has_value {
-                final_ty = "i64";
-            }
             let value: LineResult = lower_line_expr(state, tree, cursor);
             let slot: NameResult = st_new_temp(value.state);
             let value_text = value.value;
@@ -4516,8 +4578,25 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
                 state = slot.state;
             }
             if !has_value {
-                final_ty = "i64";
-                value_text = "0";
+                // A declaration with no initialiser must keep the type it declared.
+                //
+                // This used to overwrite final_ty with "i64" and store 0, whatever the
+                // declaration said. Two defects came out of that one line, and both were
+                // silent:
+                //
+                //   let w: [i64; 3];   allocated `alloca i64` - a single 64-bit scalar.
+                //                      Each `w[i] = v` then stored through that one slot,
+                //                      so the program printed the LAST element three times.
+                //                      Measured before this change, `w[0]=11; w[1]=22;
+                //                      w[2]=33` printed 33 33 33.
+                //   let pitch: f64;    got an alloca i64 and an integer 0, so a float
+                //                      variable held an integer-typed slot.
+                //
+                // `undefined_default_for` is the fix: it returns a zero of the declared
+                // type and refuses a type it cannot zero, rather than substituting i64.
+                let zero: ZeroResult = undefined_default_for(state, final_ty);
+                state = zero.state;
+                value_text = zero.value;
             }
             let s1: GenState = st_alloc(state, slot.name + " = alloca " + ir_type_for(final_ty));
             let s2: GenState = st_emit(s1, "store " + ir_type_for(final_ty) + " " + value_text + ", ptr " + slot.name);

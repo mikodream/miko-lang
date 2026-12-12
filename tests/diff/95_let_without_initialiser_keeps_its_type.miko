@@ -1,0 +1,126 @@
+// A declaration with no initialiser must produce a zero of the type it DECLARED.
+//
+// What this case is about, in one sentence: the declared type of `let x: T;` was
+// discarded by both the self-hosted backend and the interpreter, and each of them
+// substituted its own wrong answer for the missing initialiser.
+//
+// Measured before the fix, on the same three sources:
+//
+//   let w: [i64; 3];           interp : runtime error "value is not an array"
+//                              cpp    : 11 / 22 / 33        (correct)
+//                              self   : 33 / 33 / 33        (last store won)
+//
+//   let n: i64;                interp : runtime error "value is not integer-compatible"
+//                              cpp    : 0
+//                              self   : 0
+//
+//   let s: string;             interp : printed "void"
+//                              cpp    : printed "" (empty line)
+//                              self   : "0", because the slot was alloca i64
+//
+// Three engines, three behaviours, and no gate could see it: nothing in tests/diff
+// and nothing in examples/ wrote a typed declaration without an initialiser. A sweep
+// of all 119 .miko files in tests/, examples/ and stdlib/ found zero uses of the
+// shape, so this case has no ancestor to have caught it.
+//
+// ## The mechanism, which was one line in each engine
+//
+//   compiler/codegen_ll.miko:  `if !has_value { final_ty = "i64"; value_text = "0"; }`
+//                              The declared type was overwritten AFTER it had been read
+//                              from the `Type` node, so `[i64; 3]` allocated one i64.
+//                              Every `w[i] = v` then stored through that single slot.
+//
+//   src/runtime/Interpreter.cpp:
+//                              `} else { declareVariable(name, Value::voidValue(), ...); }`
+//                              Only `vec<...>` got anything other than void. So an array
+//                              variable held a non-array, and the first index store threw.
+//
+// ## The semantic this pins, and why it is "zero" rather than "undefined"
+//
+// The specification never said. Three engines each answered, which is the definition
+// of an unspecified corner rather than three bugs. It is now specified as zero, for
+// three reasons that are independent of one another:
+//
+//   1. "Undefined" cannot be tested. A read of an undefined variable that happens to
+//      see zero is indistinguishable, from outside the program, from a defined zero.
+//      A rule no test can distinguish is not a rule, it is a hope.
+//   2. The C++ backend already zeroed (NativeCompiler::defaultValue). Reading back
+//      zeros was the behaviour two of three engines5 happened to agree on when they
+//      agreed at all - and the tests in this file were written from that side.
+//   3. The C backend printed 0 by reading residual stack, which is exactly the class
+//      of answer that changes when the optimisation level changes. Discipline 203.
+//
+// So: every type has one zero, `[T; N]` is N zeros of T, a struct is every field
+// zeroed in its own type, and an empty managed string is "" rather than a null
+// pointer - because `len(null)` would read the eight bytes before the pointer.
+//
+// ## What this case cannot see, stated so a green is not read as more than it is
+//
+// It compares stdout. A backend that allocated one scalar and then wrote and read
+// through the same wrong offsets would print the right numbers for `[i64; 3]` if the
+// offsets were consistently wrong, so the numbers alone do not prove the allocation
+// shape. That half is asserted on the -emit-ir side (T64 criterion 3, the IR must
+// contain `alloca [3 x i64]`), and it is not repeated here.
+
+fn main() {
+    // --- scalar: the declared width is the slot's width ---
+    let n: i64;
+    print(to_string_i64(n));
+    let small: i32;
+    print(to_string_i64(small));
+    let flag: bool;
+    print(to_string_bool(flag));
+    let ratio: f64;
+    print(to_string_f64(ratio));
+
+    // --- string: zero is the empty managed string, not a null pointer ---
+    let text: string;
+    print(len(text));
+    print(text == "");
+    text = "later";
+    print(text);
+
+    // --- array: three elements, each addressable ---
+    let w: [i64; 3];
+    print(to_string_i64(w[0]));
+    print(to_string_i64(w[1]));
+    print(to_string_i64(w[2]));
+    w[0] = 11;
+    w[1] = 22;
+    w[2] = 33;
+    // Reading back in order is the discriminating assertion: with one shared slot
+    // every line below printed 33, so a backend that got the width wrong cannot
+    // pass by being off by a constant.
+    print(to_string_i64(w[0]));
+    print(to_string_i64(w[1]));
+    print(to_string_i64(w[2]));
+
+    // --- array of strings: zero elements are empty managed strings ---
+    let names: [string; 2];
+    print(len(names[0]));
+    print(len(names[1]));
+    names[0] = "a";
+    names[1] = "bb";
+    print(len(names[0]));
+    print(len(names[1]));
+
+    // --- struct: every field zeroed in its own type ---
+    let p: Point;
+    print(to_string_i64(p.x));
+    print(to_string_i64(p.y));
+    p = Point { x: 3, y: 4 };
+    print(to_string_i64(p.x));
+    print(to_string_i64(p.y));
+
+    // --- control: a zeroed declaration is still a normal variable ---
+    let counter: i64;
+    while counter < 3 {
+        counter = counter + 1;
+    }
+    print(to_string_i64(counter));
+}
+
+struct Point {
+    x: i64;
+    y: i64;
+}

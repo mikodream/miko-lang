@@ -39,6 +39,13 @@ private:
     void executeStmt(const Stmt& statement);
     Value evalExpr(const Expr& expression);
 
+    /* The zero of a declared type, for `let x: T;`.
+     *
+     * Returns void for a type it cannot build, which keeps the old behaviour for a
+     * spelling this interpreter does not know. Structs are zeroed field by field
+     * from structs_, so a declared struct has the same shape a literal would. */
+    Value zeroValueForType(const std::string& typeName) const;
+
     void pushScope();
     void popScope();
     void declareVariable(const std::string& name, Value value, bool isConst = false);
@@ -59,6 +66,14 @@ private:
     std::vector<std::string> programArgs_;
     std::unordered_map<std::string, const FunctionDecl*> functions_;
     std::unordered_map<std::string, std::unordered_map<std::string, long long>> enums_;
+    /* Field name -> declared type, per struct, in declaration order.
+     *
+     * Only `let x: T;` needs this: a struct declaration with no initialiser has to
+     * be built field by field from the declared types, and the interpreter has no
+     * other record of them. Insertion order is kept because it costs nothing and
+     * makes a dump legible; nothing here depends on it, since struct fields are
+     * compared through asStructFields, which is unordered. */
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> structs_;
     std::vector<std::unordered_map<std::string, VariableInfo>> scopes_;
     std::vector<std::string> errors_;
     long long rngSeed_;

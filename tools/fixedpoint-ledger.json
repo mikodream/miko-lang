@@ -72,7 +72,7 @@
       "sourceFingerprint": "4d9e23bb6b938d1f850c7ec7f118a9c2d6410a833b600358de9db6c96367d49f",
       "platform": "windows-x64",
       "stage0Identity": {
-        "builtAt": "2026-12-07T22:29:40.9971530+08:00",
+        "builtAt": "2026-12-07T22:29:40.997153+08:00",
         "builtFrom": "build-vs-llvm/Release/miko.exe",
         "builtFromFingerprint": "4d9e23bb6b938d1f850c7ec7f118a9c2d6410a833b600358de9db6c96367d49f",
         "bytes": 1027584,
@@ -253,6 +253,33 @@
         "irBytes": 3083064,
         "path": "dist/miko.exe",
         "sha256": "4dea602bffb21607b26bd3d1e257dfc16fb3fbe56d71817bb046e672591505a2"
+      }
+    },
+    "bf4d976b19034344dfc6824d0604dadc88a1a5bc63ceb08b4c6a73663c40b767/windows-x64": {
+      "sourceFingerprint": "bf4d976b19034344dfc6824d0604dadc88a1a5bc63ceb08b4c6a73663c40b767",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-12T13:12:00.6182741+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "bf4d976b19034344dfc6824d0604dadc88a1a5bc63ceb08b4c6a73663c40b767",
+        "bytes": 1030656,
+        "irBytes": 3174875,
+        "path": "dist/miko.exe",
+        "sha256": "2e8753da99d3d5b638f5fce13b3cefb31d9b4cb190fc8ffbdf43cb4961fbcbe1"
+      },
+      "convergence": {
+        "clang": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+        "converged": true,
+        "convergedHash": "4022334146993df58aca5e660f0ac1f8cc81277f0a88320e2cacdd09355756b6",
+        "convergedPair": "gen1==gen2",
+        "generationHashes": "gen1:4022334146993df58aca5e660f0ac1f8cc81277f0a88320e2cacdd09355756b6 gen2:4022334146993df58aca5e660f0ac1f8cc81277f0a88320e2cacdd09355756b6 gen3:4022334146993df58aca5e660f0ac1f8cc81277f0a88320e2cacdd09355756b6",
+        "generations": 3,
+        "observedStage0": "dist/miko.exe",
+        "observedStage0Reasons": "",
+        "observedStage0Sha256": "2e8753da99d3d5b638f5fce13b3cefb31d9b4cb190fc8ffbdf43cb4961fbcbe1",
+        "observedStage0Stale": false,
+        "recordedAt": "2026-12-12T13:31:24.2817941+08:00",
+        "sourceFileCount": 12
       }
     },
     "d4be3b247c902b06b848ae3cd8d691fe83c43e0e18cbe680df24978ed1f6d1fc/windows-x64": {
