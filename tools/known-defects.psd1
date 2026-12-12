@@ -103,13 +103,35 @@
     # looks fixed, not a claim from the seat doing the work. T47a, T47b and T50 are done when the
     # cases pass on all engines they name, and not before.
 
-    '58_struct_array_no_pointer' = @{
-        Backend = 'cpp'
-        Kind    = 'DIFF'
-        Owner   = 'miko-runtime'
-        Task    = 'T47a'
-        Note    = 'An array of pointer-free structs is supposed to work: docs/T16_PLAN.md puts [T; N] with a pointer-free T on the original malloc path with no overhead, so this is the case that shape is entitled to. cpp compiles it and reads back garbage: writing {11,22}{33,44}{55,66} into [Wide{i64,i64}; 3] and reading back by index gave 4297063168 / 0 / 4297063184 / 140718370100033 / 4297063200 / 0 - the first field of each element looks like an address and the second is zero, with no diagnostic. Two element widths are covered on purpose: {i64,i64} is aligned and a stride bug can survive it by accident, while {i64,i32} is 16 bytes with 4 bytes of tail padding and an element size summed from declared field widths (12) walks through it wrongly from the second element on. Values are distinct and non-zero in every field because all zeros cannot distinguish "never written" from "written correctly", and that ambiguity is exactly what cpp returns today. This case asserts results only and says so in its own header: miko-runtime measured `let a: [Cell; 3];` producing `alloca i64`, one scalar rather than three elements, and a backend writing and reading through the same wrong offsets would print the right numbers. The allocation shape is verified on the -emit-ir side (T47a criterion 6: alloca [3 x %struct.Wide]), not here. self also fails this case, as REJECT, for a different reason - see 60, which exists so that each mechanism has its own name.'
-    }
+    # REMOVED 2026-12-12: '58_struct_array_no_pointer' and '63_struct_array_pointer_literal_init'.
+    #
+    # Both were ledgered on cpp because an array of structs read back the ADDRESS of the element
+    # instead of its contents. The mechanism was one missing branch, not two: a struct value in
+    # this backend is an address (ValueInfo::isAddress), convertValue passes a same-typed value
+    # straight through, and the two assignment forms did `CreateStore(address, elementPtr)` -
+    #
+    #     IndexAssignStmt   w[0] = Wide { ... }            store ptr %struct.literal, ptr %array.index
+    #     ArrayExpr         let w = [Wide { ... }, ...]    same, once per element
+    #
+    # The statement-level path (`p = Point { ... }`) already had the aggregate branch, which is
+    # why the defect looked like "some initialisation forms work and some do not" - it was never
+    # about the form, it was about which of the three code paths had been given the branch.
+    #
+    # The reading that authorises removal is on the current artifact and it is the pair that
+    # matters: pre-fix cpp printed 724785167296 / 0 / 724785167312 / 0 for case 96 (addresses,
+    # 16 bytes apart) and post-fix prints 11 / 22 / 33 / 44, with the IR changing from
+    # `store ptr` to `call void @llvm.memcpy.p0.p0.i64(..., i64 16, ...)`. difftest itself raised
+    # STALE-LEDGER for both entries, which is the instrument saying the same thing.
+    #
+    # 60 also gained cpp-llvm in its backends= declaration in the same change, and for the same
+    # reason: it had omitted cpp because this defect made cpp fail, and once cpp passes the
+    # omission is a stale claim. difftest raised UNEXPECTED-PASS on it, which is the same
+    # announcement from the other direction. Three declarations moved because one branch was
+    # added - discipline 95: a capability boundary moves on readings, not on a diff.
+    #
+    # What is NOT covered here and remains open: `[T; N]` where T holds managed pointers, and
+    # arrays of arrays. Those are asserted in 61 and in their own cases; this entry is gone
+    # because the pointer-free shape it named now works, not because the general question closed.
 
     # REMOVED 2026-11-30: '60_struct_array_literal_field_count'.
     #
@@ -140,14 +162,6 @@
     # distinguishes them. That dependency is written into 61 as its third paragraph (T56), because a
     # safety that holds only while [T; N] cannot be heap-allocated expires the moment it can, and the
     # expiry will arrive looking like a feature rather than a defect.
-
-    '63_struct_array_pointer_literal_init' = @{
-        Backend = 'cpp'
-        Kind    = '*'
-        Owner   = 'miko-runtime'
-        Task    = 'T47a'
-        Note    = 'Deleting 59 would have deleted a real defect with it, so this case keeps it. An array of pointer-bearing structs initialised with a LITERAL reads back wrong on cpp, while the same declaration initialised by function calls is correct - so the initialisation form decides the answer, on one element type, in one backend. The mechanism is the one 58 records: element values are read out of storage that was never written. It belongs to T47a rather than to a task of its own, and the display kind is RUN rather than REJECT because nothing is refused at compile time - the program compiles, runs, and answers wrong. Measured 2026-11-30, and the symptom is not even stable, which is itself part of the finding. Direct runs of a locally built binary, five times identically: "lit=/" with "lit_flag=false,true" where true,false was written - empty strings AND the two elements fields crossed over. Under difftest, which builds the same source its own way: "out of memory allocating string of 140696503931004 bytes", exit 1. Two symptoms, one cause: what appears depends on what garbage happened to be there and on how the build laid the stack out. The number 140696503931004 has the shape of an address, the same family as the 140718370033 that 58 reports, which is consistent with a pointer being read where a length belongs. Empty strings are worse than garbage for diagnosis: garbage announces itself, while an empty string looks like a normal value and sends the reader to inspect their input. The case carries the function-call form in the same program as a control, so a failure of the literal line cannot be blamed on the element type or on pointer handling in arrays generally. self is not named here: it rejects the program with the field-count bug from 60, which fires before any of this applies.'
-    }
 
     # T55 entries, added 2026-11-30. The ruling: i32 means exactly 32-bit two's complement.
     # Five cases were written FIRST and are red today, on purpose - they are the witnesses for a

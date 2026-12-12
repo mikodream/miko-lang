@@ -1,0 +1,127 @@
+// Assigning a struct into an array element must COPY it, not store its address.
+//
+// Measured before the fix, same three sources, same machine:
+//
+//   struct Wide { a: i64, b: i64 }
+//   let w: [Wide; 2];
+//   w[0] = Wide { a: 11, b: 22 };
+//   w[1] = Wide { a: 33, b: 44 };
+//   print(w[0].a); print(w[0].b); print(w[1].a); print(w[1].b);
+//
+//     interp  11 / 22 / 33 / 44
+//     self    11 / 22 / 33 / 44
+//     cpp     388401987208 / 0 / 388401987224 / 0
+//
+// The two cpp numbers differ by 16 - sizeof(%miko.Wide) - which is the giveaway:
+// they are stack ADDRESSES, and the gap between two alloca slots was printed as
+// data. The IR said it outright:
+//
+//     store ptr %struct.literal, ptr %array.index, align 8
+//
+// a pointer stored where a two-field aggregate belongs.
+//
+// ## Why the address got into the slot
+//
+// A struct value in this backend is an ADDRESS (ValueInfo::isAddress), and
+// emitStructLiteral returns {alloca, type, true}. convertValue() passes a value
+// straight through when `value.type == target`, which is correct for scalars and
+// wrong for aggregates - it hands the caller the address it should have copied
+// from. The assignment path then did `CreateStore(value.value, elementPtr)`.
+//
+// `p = Point { ... }` already worked, because AssignStmt had the aggregate branch
+// (copyAggregateValue -> llvm.memcpy). IndexAssignStmt did not, and neither did
+// ArrayExpr, so there were two holes rather than one.
+//
+// ## What this case covers, and what it deliberately does not
+//
+// Both insertion forms are here, because they were two separate code paths and a
+// fix to one would leave the other looking like "the fix did not work":
+//
+//   shape 1  w[i] = Wide { ... }          element assignment
+//   shape 2  let w: [Wide; 3] = [ ... ]   array literal
+//
+// These are copies, so the discriminating assertion is not just "the right numbers
+// come back": it is that MUTATING THE SOURCE AFTERWARDS does not change the array.
+// With an address stored instead of a copy, `w[0]` would alias the literal's slot
+// and the second read would follow it. That is what makes this a statement about
+// copying rather than a statement about reading.
+//
+// Not covered here, on purpose:
+//   - `[T; N]` where T holds managed pointers. Those are refused by this backend
+//     for a different reason (per-type scan callbacks, T16) and are asserted
+//     elsewhere; mixing the two would make a red name the wrong defect.
+//   - struct-in-struct and array-in-array aggregates. Same helper, different
+//     layout questions; they belong to their own case.
+
+struct Wide {
+    a: i64,
+    b: i64,
+}
+
+struct Narrow {
+    a: i64,
+    b: i32,
+}
+
+fn make_wide(x: i64, y: i64): Wide {
+    return Wide { a: x, b: y };
+}
+
+fn main() {
+    // --- shape 1: element assignment, stride 16 ---
+    let w: [Wide; 2];
+    w[0] = Wide { a: 11, b: 22 };
+    w[1] = Wide { a: 33, b: 44 };
+    print(to_string_i64(w[0].a));
+    print(to_string_i64(w[0].b));
+    print(to_string_i64(w[1].a));
+    print(to_string_i64(w[1].b));
+
+    // --- shape 2: array literal of struct literals ---
+    let lit: [Wide; 3] = [
+        Wide { a: 11, b: 22 },
+        Wide { a: 33, b: 44 },
+        Wide { a: 55, b: 66 }
+    ];
+    print(to_string_i64(lit[0].a));
+    print(to_string_i64(lit[1].a));
+    print(to_string_i64(lit[2].a));
+    print(to_string_i64(lit[0].b));
+    print(to_string_i64(lit[1].b));
+    print(to_string_i64(lit[2].b));
+
+    // --- copy semantics: writing the source afterwards must not move the array ---
+    // If the element held an address instead of a copy, `src` and `w[0]` would be
+    // the same storage and this print would show 99.
+    let src: Wide = Wide { a: 7, b: 8 };
+    let copied: [Wide; 1];
+    copied[0] = src;
+    src = Wide { a: 99, b: 98 };
+    print(to_string_i64(copied[0].a));
+    print(to_string_i64(copied[0].b));
+    print(to_string_i64(src.a));
+
+    // --- a struct returned from a function is an aggregate rvalue ---
+    let from_call: [Wide; 2];
+    from_call[0] = make_wide(5, 6);
+    from_call[1] = make_wide(7, 8);
+    print(to_string_i64(from_call[0].a));
+    print(to_string_i64(from_call[0].b));
+    print(to_string_i64(from_call[1].a));
+    print(to_string_i64(from_call[1].b));
+
+    // --- stride 16 with 4 bytes of tail padding: {i64, i32} ---
+    // A copy that used the sum of the field widths (12) instead of the allocated
+    // size (16) would leave `b` right and the pad wrong; it shows up here as a
+    // later element reading a stale value, so all elements are printed.
+    let n: [Narrow; 3];
+    n[0] = Narrow { a: 101, b: 102 };
+    n[1] = Narrow { a: 103, b: 104 };
+    n[2] = Narrow { a: 105, b: 106 };
+    print(to_string_i64(n[0].a));
+    print(to_string_i64(n[0].b));
+    print(to_string_i64(n[1].a));
+    print(to_string_i64(n[1].b));
+    print(to_string_i64(n[2].a));
+    print(to_string_i64(n[2].b));
+}

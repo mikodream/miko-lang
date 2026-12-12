@@ -854,7 +854,38 @@ private:
             ValueInfo index = convertValue(emitExpr(assign->index()), Type(TypeKind::I64));
             emitArrayBoundsCheck(index.value, variable.type);
             llvm::Value* elementPtr = arrayElementPointer(variable.alloca, variable.type, index.value);
-            ValueInfo value = convertValue(emitExpr(assign->value()), variable.type.elementType());
+            /* An aggregate element has to be copied, not stored.
+             *
+             * `w[0] = Wide { a: 11, b: 22 }` used to fall through to
+             * `convertValue(value, elementType)` followed by `CreateStore`. For a
+             * struct, convertValue returns its argument unchanged when the types
+             * match, and emitStructLiteral's result is an ADDRESS (`isAddress`),
+             * not a value. So the store wrote the POINTER into the element slot of
+             * a `[2 x %miko.Wide]` array, and reading `w[0].a` afterwards loaded the
+             * low half of that pointer. Measured before this branch existed:
+             *
+             *   struct Wide { a: i64, b: i64 }
+             *   let w: [Wide; 2]; w[0] = Wide{a:11,b:22}; w[1] = Wide{a:33,b:44};
+             *   print(w[0].a); print(w[1].a);
+             *
+             *   interp 11 / 33        self 11 / 33        cpp 388401987208 / 388401987224
+             *
+             * The two cpp numbers differ by 16, which is sizeof(%miko.Wide) - the
+             * gap between two stack slots, left exposed as data. The IR said it
+             * plainly: `store ptr %struct.literal, ptr %array.index, align 8`,
+             * a pointer stored where a two-field aggregate belongs.
+             *
+             * The statement-level AssignStmt path below already had this branch;
+             * IndexAssignStmt did not, which is why `p = Point {...}` worked and
+             * `w[0] = Wide {...}` did not. Same fix, same helper.
+             */
+            const Type& elementType = variable.type.elementType();
+            if (elementType.isArray() || elementType.kind() == TypeKind::Struct) {
+                ValueInfo elementValue = emitExpr(assign->value());
+                copyAggregateValue(elementValue, elementPtr, elementType);
+                return;
+            }
+            ValueInfo value = convertValue(emitExpr(assign->value()), elementType);
             builder_.CreateStore(value.value, elementPtr);
             return;
         }
@@ -1105,7 +1136,24 @@ private:
         for (std::size_t i = 0; i < expression.elements().size(); ++i) {
             llvm::Value* elementIndex = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), static_cast<long long>(i), true);
             llvm::Value* elementPtr = builder_.CreateInBoundsGEP(llvmType(type), alloca, {zero, elementIndex}, "array.elem");
-            ValueInfo value = convertValue(emitExpr(*expression.elements()[i]), type.elementType());
+            /* Same defect as IndexAssignStmt, one element at a time.
+             *
+             * `[Wide{a:11,b:22}, Wide{a:33,b:44}]` stored the ADDRESS of each
+             * element's literal into the array slot, because convertValue passes a
+             * same-typed struct straight through and a struct value here is an
+             * address. Measured: `let w: [Wide; 3] = [Wide{11,22}, ...]` then
+             * `w[0].a` printed 756020738056 on cpp and 11 on the other two engines.
+             *
+             * This is the same bug as the one in the assignment path and it has to
+             * be fixed in the same change: a program can build an array by literal
+             * or by element assignment, and leaving one of the two would make the
+             * next reader wonder why the fix "did not work". */
+            const Type& elementType = type.elementType();
+            if (elementType.isArray() || elementType.kind() == TypeKind::Struct) {
+                copyAggregateValue(emitExpr(*expression.elements()[i]), elementPtr, elementType);
+                continue;
+            }
+            ValueInfo value = convertValue(emitExpr(*expression.elements()[i]), elementType);
             builder_.CreateStore(value.value, elementPtr);
         }
 
