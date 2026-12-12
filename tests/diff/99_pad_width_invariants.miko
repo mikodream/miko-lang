@@ -1,0 +1,98 @@
+// Regression guards for pad_start/pad_end: every row here passed before the width
+// ruling and must pass after it, unchanged.
+//
+// WHY THIS IS A SEPARATE FILE FROM 97. 97 is a defect witness: every one of its rows
+// is red before the change and green after, and its green is evidence that the defect
+// is fixed. This file is the opposite kind of claim: each row is green both times, and
+// its only job is to show that fixing the width did not break a behaviour nobody
+// asked to change. Two different claims must not share a case name, because a report
+// that only ran the guards would then look like a report that proved the fix.
+//
+// ADMISSION RULE. A row may enter this file only with a measured "identical before
+// and after" reading. Reasoning about which shapes "cannot move" is not enough: while
+// drafting this file I predicted that multi-character pads would be invariants, and
+// measurement showed the opposite - `pad_start("a", 3, "abcdefgh")` goes from 17 bytes
+// to 3 under the ruling. Those rows are in 97 where they belong. The rows below were
+// each run against the pre-fix and post-fix stdlib and came out byte-for-byte equal.
+//
+// WHAT "INVALID INPUT" MEANS HERE. The boundary is `is_valid_utf8(s) == false`, not a
+// judgement about how the bytes look. "\xE0\x80\x80" (overlong), "\xED\xA0\x80"
+// (surrogate) and "\xF4\x90\x80\x80" (above U+10FFFF) are ACCEPTED by this stdlib - a
+// stated boundary in stdlib/core/string.miko and asserted as current behaviour by
+// 55_utf8_validate_v0_structural_only. They are valid input here, so they follow the
+// code point rule and would move; they are deliberately absent from both this file
+// and 97. Only strings where is_valid_utf8 is false appear below.
+//
+// And for those, the assertion is LENGTH, not content. The ruling says invalid input
+// has a defined length and an undefined body: pad falls back to counting bytes so it
+// does not crash or overrun, but it does not promise that the bytes it returns are the
+// bytes you would want. Pinning the content would freeze an accident into a
+// specification and would have to be rewritten the day is_valid_utf8 gets stricter.
+import core.string as string;
+
+fn shows(text: string): string {
+    return "[" + text + "]";
+}
+
+fn len_and_cp(text: string): string {
+    return to_string_i64(len(text)) + "|" + to_string_i64(string.utf8_char_count(text));
+}
+
+fn main() {
+    // width <= 0: nothing is ever added.
+    print(shows(string.pad_start("a", 0, "0")));
+    print(shows(string.pad_end("a", 0, "0")));
+    print(shows(string.pad_start("", 0, "0")));
+    print(shows(string.pad_start("a", -1, "0")));
+    print(shows(string.pad_end("a", -5, "0")));
+
+    // Empty pad: falls back to a single space, in both directions.
+    print(shows(string.pad_start("a", 3, "")));
+    print(shows(string.pad_end("a", 3, "")));
+    print(shows(string.pad_start("", 2, "")));
+
+    // Empty text is filled across the whole width, including a multibyte pad.
+    // Empty text has 0 code points and 0 bytes, so both rules compute the same
+    // needed count and this row cannot move.
+    print(shows(string.pad_start("", 3, "0")));
+    print(shows(string.pad_end("", 3, "0")));
+    print(shows(string.pad_start("", 4, "中")));
+    print(shows(string.pad_end("", 4, "中")));
+
+    // Already at or past the width: returned untouched, never truncated.
+    // pad_start("中", 1, "0") is here because 中 is 3 bytes but 1 code point, and the
+    // width 1 is satisfied under both rules - it returns the text unchanged either
+    // way. (Width 2 is the discriminating neighbour and lives in 97 as A18.)
+    print(shows(string.pad_start("abc", 3, "0")));
+    print(shows(string.pad_end("abc", 3, "0")));
+    print(shows(string.pad_start("abcd", 3, "0")));
+    print(shows(string.pad_start("中", 1, "0")));
+
+    // Invalid UTF-8: defined length, undefined content. Asserted by length only.
+    // is_valid_utf8 is false for all three of these, so utf8_char_count is -1 and the
+    // implementation must fall back to bytes rather than computing width - (-1), which
+    // would produce a string one unit WIDER than requested - a new wrong answer, worse
+    // than the one being fixed. These rows are the guard for that.
+    print(len_and_cp(string.pad_start("\xC2", 3, "0")));
+    print(len_and_cp(string.pad_end("\xC2", 3, "0")));
+    print(len_and_cp(string.pad_start("\x80", 3, "0")));
+    print(len_and_cp(string.pad_end("a", 3, "\x80")));
+    print(len_and_cp(string.pad_start("a\xE4\xB8", 3, "0")));
+
+    // A single-code-point pad is one unit repeated n times, so it cannot move: the
+    // product factor is 1 under both rules. These two cover the 4-byte code point on
+    // the pad side.
+    print(shows(string.pad_end("a", 3, "🙂")));
+    print(shows(string.pad_start("a", 3, "🙂")));
+
+    // The audit's headline cell, kept as a guard rather than a witness.
+    // `pad_start("a", 6, "中")` is byte-for-byte unchanged by the ruling: 'a' is 1 byte
+    // and 1 code point, 中 is 1 code point and 3 bytes, so `need` is 5 either way and
+    // the fill is five 中 both times. It is the loudest evidence of the defect (76%
+    // over the requested width: 16 bytes for a width of 6) and simultaneously the
+    // worst possible test for it, because it gives the same answer before and after.
+    // It lives here so that it is still pinned, and is named so that nobody mistakes
+    // its green for proof.
+    print(shows(string.pad_start("a", 6, "中")));
+    print(shows(string.pad_end("a", 6, "中")));
+}

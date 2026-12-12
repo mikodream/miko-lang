@@ -1,0 +1,111 @@
+// pad_start/pad_end width semantics: a code point, not a byte, not a display column.
+//
+// THE DEFECT THIS CASE PINS. Today `pad` computes `repeat(pad, width - len(text))`,
+// which multiplies by len(pad): the count of units is treated as the count of pad
+// strings. Measured before the fix, all three engines agree:
+//
+//     pad_start("a", 6, "ab")        = 11 bytes   (asked for 6)
+//     pad_start("a", 6, "abcdefgh")  = 41 bytes   (asked for 6)
+//     len(pad_start("中", 6, " ")) == 6 -> TRUE, yet it padded 2 characters short
+//
+// That third line is why this case does not test `len == width`. In the byte unit it
+// is satisfied by accident: 中 is 3 bytes and the request was 6, so 3 spaces were
+// added, giving a string whose byte count happens to equal the width while its
+// character count is 4. A case built on `len == width` would call that correct.
+//
+// WHAT IS ASSERTED, PER ROW. `actual == "<literal>" | len(actual) | utf8_char_count(actual)`.
+// The literal is the expected value taken from the ruling, never from the
+// implementation - a case that computes its expectation with the function under test
+// is green by construction (T20 §3). The two trailing numbers are the two units, so
+// every row shows that `width` is the code point count and that the byte count is a
+// different, larger number. Asserting both is what makes "the units differ" an
+// executable fact instead of a sentence in a doc.
+//
+// WHY SOME ROWS ARE PURE ASCII. A1-A7 need multibyte text to separate bytes from code
+// points. A8-A15 do not: they separate the two ways of counting PAD UNITS,
+// with no Unicode anywhere. `pad_start("a", 4, "->")` must be "->-a" (4 code points);
+// a "repeat whole pad units only" implementation gives "->a" (3), which under-delivers
+// by one and is the display-column rule's failure reappearing inside the code point
+// rule. Those rows are the ones that catch a fix which stopped halfway.
+//
+// WHAT IS NOT HERE. The rows that pass before the fix and after it (width <= 0, empty
+// pad, empty text, `is_valid_utf8 == false` fallback) live in 99_pad_width_invariants,
+// because a regression guard and a defect witness are different claims and must not
+// share a name. The audit's headline cell `pad_start("a", 6, "中")` is in 99 too: it is
+// byte-for-byte unchanged by this ruling ('a' is 1 byte and 1 code point, 中 is 1 code
+// point and 3 bytes, so `need` is 5 under both rules) and can never witness this fix.
+//
+// vec-free: pad_start/pad_end build their result with to_string_char and
+// concatenation, so this runs on all three engines. That is what makes the failures
+// below one defect in stdlib/core/string.miko rather than three backend defects.
+import core.string as string;
+
+fn row(ok: bool, text: string): string {
+    return to_string_bool(ok) + "|" + to_string_i64(len(text)) + "|" + to_string_i64(string.utf8_char_count(text));
+}
+
+fn main() {
+    // Each row is labelled A1..A18 in execution order. The label is the only handle
+    // shared with T_PAD_WIDTH_PLAN.md and the acceptance report, so it must stay
+    // sequential and unique: a duplicate label would make two different rows
+    // indistinguishable in a report.
+    // A1-A7: multibyte text and/or multibyte pad. Bytes and code points disagree.
+    // A1
+    print(row(string.pad_start("中", 3, " ") == "  中", string.pad_start("中", 3, " ")));
+    // A2
+    print(row(string.pad_start("中", 6, " ") == "     中", string.pad_start("中", 6, " ")));
+    // A3
+    print(row(string.pad_end("中", 6, " ") == "中     ", string.pad_end("中", 6, " ")));
+    // A4
+    print(row(string.pad_start("中", 3, "中") == "中中中", string.pad_start("中", 3, "中")));
+    // A5
+    print(row(string.pad_start("中", 6, "中") == "中中中中中中", string.pad_start("中", 6, "中")));
+    // A6
+    print(row(string.pad_end("中", 4, "文") == "中文文文", string.pad_end("中", 4, "文")));
+    // A7
+    print(row(string.pad_start("中文", 6, "·") == "····中文", string.pad_start("中文", 6, "·")));
+
+    // A8-A15: pure ASCII, multi-character pad. No Unicode involved; these isolate the
+    // "units vs pad strings" error (A8-A9) and the truncation rule (A10-A15).
+    // A8/A9 use a 2-character pad; A10-A15 use pads longer than the text, which is the
+    // shape that multiplies hardest under the old rule (A14 was 41 bytes for width 6).
+    // A8
+    print(row(string.pad_start("a", 6, "ab") == "ababaa", string.pad_start("a", 6, "ab")));
+    // A9
+    print(row(string.pad_end("a", 6, "ab") == "aababa", string.pad_end("a", 6, "ab")));
+    // A10
+    print(row(string.pad_start("a", 4, "->") == "->-a", string.pad_start("a", 4, "->")));
+    // A11
+    print(row(string.pad_end("a", 4, "->") == "a->-", string.pad_end("a", 4, "->")));
+    // A12
+    print(row(string.pad_start("a", 6, "abcdefgh") == "abcdea", string.pad_start("a", 6, "abcdefgh")));
+    // A13
+    print(row(string.pad_start("a", 3, "abcdefgh") == "aba", string.pad_start("a", 3, "abcdefgh")));
+    // A14
+    print(row(string.pad_end("a", 3, "abcdefgh") == "aab", string.pad_end("a", 3, "abcdefgh")));
+    // A15
+    print(row(string.pad_start("abc", 5, "abcdefgh") == "ababc", string.pad_start("abc", 5, "abcdefgh")));
+
+    // A16: a 4-byte code point, so the rule is exercised past the 1..3 byte forms.
+    // A16
+    print(row(string.pad_start("🙂", 4, " ") == "   🙂", string.pad_start("🙂", 4, " ")));
+
+    // A17: 'e' + U+0301 is TWO code points and one grapheme. The unit is the code
+    // point, so it pads by one space, not two. Pinned deliberately: if grapheme
+    // clusters ever land, this row goes red and its name says why.
+    // A17
+    print(row(string.pad_start("e\xCC\x81", 3, " ") == " e\xCC\x81", string.pad_start("e\xCC\x81", 3, " ")));
+
+    // A18: width 2 sits between the byte count (3) and the code point count (1).
+    // The byte rule returns the text untouched; the code point rule pads once.
+    // A18
+    print(row(string.pad_start("中", 2, "0") == "0中", string.pad_start("中", 2, "0")));
+
+    // The contract itself, in both units. These two lines are the whole ruling:
+    // `len` is NOT the width, `utf8_char_count` IS. Neither number alone proves it -
+    // a single assertion cannot distinguish "the right unit" from "units mixed up".
+    let s = string.pad_start("中", 6, " ");
+    print("len_is_width=" + to_string_bool(len(s) == 6));
+    print("cp_is_width=" + to_string_bool(string.utf8_char_count(s) == 6));
+    print("len=" + to_string_i64(len(s)) + " cp=" + to_string_i64(string.utf8_char_count(s)));
+}

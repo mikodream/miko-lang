@@ -23,6 +23,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 |---|---|---|---|---|
 | `core.math` 全部函数 | ✓ | ✓ | ✓ | interp 有值断言（`examples-gate` 跑 `std_math`）；**cpp/self 只有"能编译"**，见下节 |
 | `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译" |
+| `core.string.pad_start` / `pad_end` | ✓ | ✓ | ✓ | **`width` 的单位是码点，不是字节**。三引擎**值断言**在 `tests/diff/97`（判别）+ `98`（ASCII 对照）+ `99`（不变量），**逐字节比对**，不是只断言能编译。单位语义见下方「单位表」 |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
 | `core.collections` 全部函数（18） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
 | `core.collections.map_keys` / `int_map_keys` | ✓ | ✓ | ✗ | 返回 `vec<string>`，与上一行同一边界；另两引擎无此限制 |
@@ -40,7 +41,38 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `vec<[string; N]>` | ✓ | **✗** | ✗ | 同上；另含 `Type::arrayOf` 的 kind 陷阱，见 `T16_PLAN.md` §2.2 |
 | `vec<vec<T>>`（嵌套） | ✓ | **✗** | ✗ | 内层头部布局问题，随 T16b；**（暂无执行支撑）** |
 
-### 哪些 ✓ 有执行支撑，以及在**哪个引擎**上有
+### 单位表：一个字符串有**两个**长度，函数各自用哪一个必须写清
+
+`core.string` 里有两种长度单位，**它们不是同一个数**，也没有哪个是"正确"的：
+
+| 函数 / 参数 | 单位 | `"中文"` | `"abc"` | 一句话 |
+|---|---|---|---|---|
+| `len(s)` / `string_len(s)` | **字节** | `6` | `3` | 内存里的字节数；`runtime/miko_runtime.c` 的既定边界 |
+| `char_at(s, i)` / `substring(s, i, n)` | **字节** | 下标 0..5 | 下标 0..2 | 位置量按字节；切在字符中间时产出非法 UTF-8，可用 `is_valid_utf8` 查 |
+| `utf8_char_count(s)` | **码点** | `2` | `3` | 字符数；非法输入返回 `-1` |
+| `reverse(s)` | **码点** | `文中` | `cba` | 反转换的是字符 |
+| **`pad_start(s, width, pad)` / `pad_end(s, width, pad)`** | **码点** | `width=6` 时补到 6 个码点（8 字节） | 同左 | **`width` 是码点数，不是字节数** |
+| `split` / `join` / `replace` / `index_of` 等 | 字节（只做整串匹配，不切割字符） | — | — | 多字节序列要么整体匹配要么整体不匹配，对 UTF-8 透明 |
+
+**`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
+
+```
+len(pad_start("中", 6, " "))             == 8     # 字节
+utf8_char_count(pad_start("中", 6, " ")) == 6     # 码点 = 请求的宽度
+```
+
+只断言其中一个是不够的：单独看 `== 8` 说明不了单位选对了，单独看 `== 6` 说明不了 `len` 与它不是一回事。**两个数一起出现，才证明"两个单位不同且都正确"。**
+
+**为什么要码点而不是字节或显示列**（详细论证见 `docs/T_PAD_WIDTH_PLAN.md` §1）：
+
+* 字节：旧实现算 `repeat(pad, width - len(text))`，把"需要几个单位"当成"需要几个填充串"，于是**连纯 ASCII 都不成立** —— `pad_start("a", 6, "ab")` 给 11 字节，`pad_start("a", 6, "abcdefgh")` 给 41 字节。请求 6 得 41 不是单位选错，是 `width` 没有意义。
+* 显示列：需要 East Asian Width 表，且其 `Ambiguous` 类的列数**取决于运行终端**；更硬的障碍是它对奇数剩余**无解** —— 2 列宽的填充单元在剩下 1 列时，任意整单元都到不了目标，规则只能悄悄少给（实测请求 6 交付 5）。
+
+**非法 UTF-8 输入**：`pad_*` 的契约是**已定义长度、未定义内容**。它退化为按字节计数（`is_valid_utf8(s) == false` ⇒ `utf8_char_count` 返回 `-1` ⇒ 回退到 `len`），因此**不崩、不越界、长度可预测**，但**不承诺码点语义**。`tests/diff/99_pad_width_invariants` 只断言长度，不断言内容。
+
+*边界说明*：`is_valid_utf8` 只做**结构**检查，overlong（`E0 80 80`）、代理区（`ED A0 80`）、超 U+10FFFF（`F4 90 80 80`）**都被它接受**（`stdlib/core/string.miko` 的注释与 `tests/diff/55` 均如此声明）。这些是**合法输入**，走码点规则。
+
+
 
 矩阵里一个 ✓ 表示"我们主张它在那个引擎上可用"。**主张与证据是两件事**，下面说的是证据。
 

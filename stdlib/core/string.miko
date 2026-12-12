@@ -304,26 +304,110 @@ pub fn reverse_bytes(text: string): string {
     return out;
 }
 
-pub fn pad_start(text: string, width: i64, pad: string): string {
-    let text_len = len(text);
-    if text_len >= width {
-        return text;
+// --- padding ------------------------------------------------------------------
+//
+// THE UNIT OF `width` IS A CODE POINT. len() is bytes, and the two are NOT the same
+// unit; that difference is deliberate and it is asserted, not just documented:
+// tests/diff/97_pad_width_codepoints pins `len(pad_start("中",6," ")) == 8` and
+// `utf8_char_count(...) == 6` in the same run, so a reader can see both numbers are
+// right in their own unit instead of taking it on trust.
+//
+// Why code points and not bytes or display columns:
+//
+//   bytes    The old rule computed repeat(pad, width - len(text)), which multiplies by
+//            len(pad) - the number of units was treated as the number of pad strings.
+//            So a multi-character pad broke the width even in pure ASCII:
+//            pad_start("a", 6, "ab") was 11 and pad_start("a", 6, "abcdefgh") was 41.
+//            A width parameter that misses by 6x is not a unit choice, it is not a
+//            width at all.
+//   columns  East Asian Width cannot always satisfy a width: with a 2-column pad and
+//            an odd amount of room, no whole number of units hits the target, so the
+//            rule silently under-delivers (measured: width 6 delivered 5). It also
+//            needs a table whose Ambiguous class resolves per terminal, so the answer
+//            would depend on where the program runs.
+//
+// The old byte rule survives only as the fallback for invalid UTF-8 - see
+// code_point_count.
+
+// Code points in text, or its byte count when text is not valid UTF-8.
+//
+// The fallback is not "handling" invalid input, it is declining to crash on it: such a
+// string has no defined code point count, and width - (-1) would return a string one
+// unit WIDER than requested, which is a new wrong answer rather than the old one.
+// Bytes are defined, ordered, and are what the old rule used. The content of the
+// result is therefore undefined while its length is predictable, and
+// tests/diff/99_pad_width_invariants asserts the length only.
+//
+// The boundary is is_valid_utf8, not a judgement about how the bytes look: overlong
+// forms, surrogates and code points above U+10FFFF are accepted by this module on
+// purpose (see the note above is_valid_utf8), so they count as valid input here too.
+fn code_point_count(text: string): i64 {
+    let count = utf8_char_count(text);
+    if count < 0 {
+        return len(text);
     }
-    if pad == "" {
-        pad = " ";
-    }
-    return repeat(pad, width - text_len) + text;
+    return count;
 }
 
-pub fn pad_end(text: string, width: i64, pad: string): string {
+// The first `units` code points of text, cutting only on code point boundaries.
+//
+// Cutting on a boundary is what keeps the result valid UTF-8: a fill that split a
+// sequence would emit continuation bytes with no lead byte. It is also why the pad is
+// truncated rather than repeated whole units - see pad_start.
+fn take_code_points(text: string, units: i64): string {
+    if units <= 0 {
+        return "";
+    }
+    if code_point_count(text) <= units {
+        return text;
+    }
     let text_len = len(text);
-    if text_len >= width {
+    let i: i64 = 0;
+    let seen: i64 = 0;
+    while i < text_len && seen < units {
+        let want = sequence_length(byte_at(text, i));
+        if want == 0 {
+            want = 1;
+        }
+        i = i + want;
+        seen = seen + 1;
+    }
+    if i > text_len {
+        i = text_len;
+    }
+    return substring(text, 0, i);
+}
+
+// pad_start pads text on the left until it is `width` code points long.
+//
+// Note the fill: repeat(pad, need) is truncated to exactly `need` code points. Repeating
+// only whole pad units would under-deliver whenever len(pad) does not divide the room -
+// pad_start("a", 4, "->") would give "->a", three code points for a width of four. That
+// is the display-column rule's failure reappearing inside this one, and it is the
+// easiest half-fix to leave in, so tests/diff/97 asserts the content of those rows.
+pub fn pad_start(text: string, width: i64, pad: string): string {
+    let have = code_point_count(text);
+    if have >= width {
         return text;
     }
     if pad == "" {
         pad = " ";
     }
-    return text + repeat(pad, width - text_len);
+    let need = width - have;
+    return take_code_points(repeat(pad, need), need) + text;
+}
+
+// pad_end is pad_start on the right. Same unit, same truncation rule.
+pub fn pad_end(text: string, width: i64, pad: string): string {
+    let have = code_point_count(text);
+    if have >= width {
+        return text;
+    }
+    if pad == "" {
+        pad = " ";
+    }
+    let need = width - have;
+    return text + take_code_points(repeat(pad, need), need);
 }
 
 pub fn string_len(value: string): i64 {

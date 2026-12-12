@@ -1,0 +1,71 @@
+// The control group for 97: pure ASCII, single-byte pad, nothing that any width
+// ruling can move.
+//
+// WHY THIS CASE EXISTS. 97 asserts that pad_start/pad_end change. A case whose every
+// cell flips cannot distinguish "the right cells changed" from "everything changed":
+// an implementation returning "" for every input, or padding to len(pad) units
+// instead of width units, would satisfy a discriminating case while destroying the
+// function. This file is what makes 97 informative instead of merely different.
+//
+// WHY THESE INPUTS. Every string here is ASCII and every pad is a single byte, so the
+// byte count and the code point count coincide and the `repeat(pad, n)` product factor
+// is 1. Both the current byte rule and the ruled code point rule must return the same
+// bytes, which is exactly the property being pinned: THIS FILE MUST BE IDENTICAL
+// BEFORE AND AFTER THE CHANGE, character for character.
+//
+// It also covers the shapes that are not about width at all but are easy to break
+// while rewriting the function: no padding needed, text longer than the width (never
+// truncated), width 0, a negative width, empty text, and the empty-pad fallback to a
+// single space.
+//
+// If this case ever goes red, the change was too broad - and this is the only file in
+// the suite that can say so.
+import core.string as string;
+
+fn cell(text: string): string {
+    return "[" + text + "]";
+}
+
+fn main() {
+    // Short text, single-byte pad: the ordinary use.
+    print(cell(string.pad_start("7", 3, "0")));
+    print(cell(string.pad_end("7", 3, ".")));
+    print(cell(string.pad_start("a", 6, "0")));
+    print(cell(string.pad_end("a", 6, " ")));
+    print(cell(string.pad_start("ab", 4, "0")));
+    print(cell(string.pad_end("ab", 4, "-")));
+
+    // Exactly at width: nothing is added.
+    print(cell(string.pad_start("abc", 3, "0")));
+    print(cell(string.pad_end("abc", 3, "0")));
+
+    // Longer than width: returned unchanged, never truncated to fit.
+    print(cell(string.pad_start("abcd", 3, "0")));
+    print(cell(string.pad_end("abcd", 3, "0")));
+    print(cell(string.pad_start("abcdef", 3, "0")));
+
+    // Zero and negative width: the text is already wider, so it comes back as-is.
+    print(cell(string.pad_start("a", 0, "0")));
+    print(cell(string.pad_end("a", 0, "0")));
+    print(cell(string.pad_start("a", -1, "0")));
+    print(cell(string.pad_end("", 0, "0")));
+
+    // Empty text: fills the whole width from nothing.
+    print(cell(string.pad_start("", 3, "0")));
+    print(cell(string.pad_end("", 3, "0")));
+    print(cell(string.pad_start("", 1, "x")));
+
+    // Empty pad: the documented fallback to a single space, in both directions.
+    print(cell(string.pad_start("a", 3, "")));
+    print(cell(string.pad_end("a", 3, "")));
+
+    // Single-byte pads written as escapes, so "single byte" is not assumed from looks.
+    print(cell(string.pad_start("a", 3, "\x41")));
+    print(cell(string.pad_end("a", 3, "\t")));
+
+    // On ASCII the two units must agree, so this is true both before and after.
+    // The moment it is false on an ASCII string, something is counting wrongly.
+    let seven = string.pad_start("7", 3, "0");
+    print(to_string_bool(len(seven) == string.utf8_char_count(seven)));
+    print(to_string_i64(len(seven)));
+}
