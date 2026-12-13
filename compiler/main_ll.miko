@@ -3067,8 +3067,21 @@ fn check_types(tree: string): string {
             let j: i64 = imp_next_line(tree, i);
             if j < n && tc_indent_at(tree, j) > indent {
                 let child = imp_line_at(tree, j);
-                if imp_starts(child, "Expr ") || imp_starts(child, "Call ") || imp_starts(child, "Binary ") {
-                    let have = tc_type_of(tc_payload(child), locals, structs, fns);
+                // `return;` carries no value, and the tree represents that as a child
+                // `Expr ` with nothing after the marker - so testing the prefix alone said
+                // "this return has a value" about a statement that has none, and every bare
+                // return in a void function was refused with "'return' with a value in a
+                // function that returns nothing". Measured on `fn f() { return; }`:
+                //
+                //     [dbg] Return ... child=[Expr ] cur_ret=[void]
+                //
+                // That made `return;` unusable anywhere, which is why
+                // stdlib/core/collections.miko:168 never got past the checker. The payload
+                // being empty is the whole distinction, so test for it.
+                let payload_text = tc_payload(child);
+                let has_value = imp_starts(child, "Expr ") || imp_starts(child, "Call ") || imp_starts(child, "Binary ");
+                if has_value && payload_text != "" {
+                    let have = tc_type_of(payload_text, locals, structs, fns);
                     if cur_ret == "void" {
                         return at_node("'return' with a value in a function that returns nothing", tree, i);
                     }
