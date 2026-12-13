@@ -1881,8 +1881,27 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
         } else if ch == '[' {
             // One subscript: the value is the element type, and any field access
             // after it applies to that.
+            //
+            // Two containers answer here and they answer through two different functions,
+            // which is not an accident of history but a consequence of what each one means.
+            // An array `[ i32 ; 2 ]` is conflated with its element by tc_declared_type, so
+            // the answer comes from there. A vec is not: `vec<i64>` and `i64` are different
+            // types, and tc_declared_type deliberately reports the container (see its
+            // comment), so the element comes from tc_vec_elem_type.
+            //
+            // Until this branch existed, only the array arm was here, so a subscript on a
+            // vec left `current` unchanged - `v[0]` on a `vec<string>` still typed as
+            // `vec < string >`, and a function returning string from it failed with
+            // "returns 'string' but 'return' supplies 'vec < string >'". Nothing was
+            // missing: the type was in `current` the whole time and nothing asked for its
+            // element.
             if len(current) > 0 && char_at(current, 0) == '[' {
                 current = tc_declared_type(current);
+            } else {
+                let elem = tc_vec_elem_type(current);
+                if elem != "" {
+                    current = elem;
+                }
             }
             cursor = tc_skip_subscript(text, at);
         } else {
@@ -2816,7 +2835,18 @@ fn check_types(tree: string): string {
                 let raw_type = trim_line(substring(spec, colon + 1, len(spec) - colon - 1));
                 let ptype = tc_declared_type(raw_type);
                 if pname != "" && ptype != "" {
-                    locals = locals + pname + ":" + ptype + "\n";
+                    // `locals` carries the type as written, not tc_declared_type's reduction
+                    // of it. Two different questions get asked of a local: "is this name
+                    // declared" (where any non-empty answer will do) and "what is its type"
+                    // (where the container matters). Storing the reduction answered the first
+                    // and quietly broke the second: a parameter declared `vec<i64>` was
+                    // recorded as `vec`, so a subscript on it had no element type to fall
+                    // back to and `v[0]` kept typing as the whole vec.
+                    //
+                    // The reduction is still computed above and still used for the emptiness
+                    // test, so a type that tc_declared_type cannot make sense of is still
+                    // rejected here rather than stored.
+                    locals = locals + pname + ":" + raw_type + "\n";
                     operator_locals = operator_locals + pname + ":" + raw_type + "\n";
                 }
             }
