@@ -82,9 +82,76 @@ try {
                 param($prefix)
                 $bin = Join-Path $prefix 'bin'
                 New-Item -ItemType Directory -Force -Path $bin | Out-Null
-                $exe = Get-ChildItem $prefix -File | Where-Object { $_.BaseName -eq 'miko' } | Select-Object -First 1
-                if ($exe) { Move-Item $exe.FullName (Join-Path $bin $exe.Name) -Force }
+                # Match the EXECUTABLE, not "any file whose BaseName is miko".
+                #
+                # The loose version was `$_.BaseName -eq 'miko'`, and it worked until a package
+                # gained a miko.buildinfo: then BaseName 'miko' matched miko.buildinfo,
+                # miko.toolchain and miko.exe, and Select-Object -First 1 took whichever the
+                # directory enumerator returned first - measured 2026-12-14 to be
+                # miko.buildinfo. The breakage moved the provenance file under bin/ and left the
+                # binary at the root, so package-check correctly reported a complete package and
+                # this test reported a checker that had failed to catch something.
+                #
+                # The negative control was broken, not the checker. Same shape as NC-8 in T91:
+                # a test that does not exercise what it claims to. Selecting by extension is what
+                # the assertion intends - the thing that must not be under bin/ is the binary.
+                $exe = Get-ChildItem $prefix -File |
+                    Where-Object { $_.Name -match '^miko(\.exe)?$' } |
+                    Select-Object -First 1
+                if (-not $exe) { throw "the good prefix has no miko executable at its root, so this case cannot be set up" }
+                Move-Item $exe.FullName (Join-Path $bin $exe.Name) -Force
             }
+        },
+        # ---- T102: the provenance assertions -------------------------------------------
+        #
+        # Before T102 the version assertion could not fail for the reason it was named for:
+        # package-check ran the binary with ITS OWN working directory, so the self-hosted
+        # compiler read the REPOSITORY's dist/miko.buildinfo and the check compared the
+        # repository's version against the package's file. These two cases are what makes the
+        # assertion the thing it says it is.
+        @{
+            label = 'T102: the two provenance files disagree with each other'
+            break = {
+                param($prefix)
+                # They are written from one CMakeLists variable, so a disagreement means one is
+                # stale or was produced by a different build - and then at least one reader of
+                # the package is being told something untrue.
+                $a = Join-Path $prefix 'miko.buildinfo'
+                if (Test-Path $a) {
+                    $text = (Get-Content -LiteralPath $a -Raw) -replace '(?m)^version:.*$', 'version: 9.9.9'
+                    [System.IO.File]::WriteAllText($a, $text, (New-Object System.Text.UTF8Encoding($false)))
+                }
+            }
+            # The message must name both versions: a refusal that says only "the versions
+            # disagree" makes the reader go and diff two files by hand.
+            NamePattern = '9\.9\.9'
+        },
+        @{
+            label = 'T102: the release-shape package (BUILDINFO only, no miko.buildinfo) is self-consistent'
+            # NOT a breakage case, and that is the finding.
+            #
+            # This case started life as "remove miko.buildinfo -> must be refused", and it was
+            # WRONG: the prefix package-check-red-test builds comes from `cmake --install`, whose
+            # binary is the C++ driver. That one reports its commit from a compile-time
+            # -DMIKO_BUILD_COMMIT and opens no file at all, so it answers --version correctly
+            # with either provenance file missing or both gone. Measured 2026-12-14:
+            #     miko 0.5.1 (LLVM disabled) ... commit: 070dfaf4e36a-dirty
+            # with only BUILDINFO present.
+            #
+            # The consequence is worth stating where the test lives: this suite CANNOT exercise
+            # the release package's provenance defect, because its subject is the wrong binary.
+            # The self-hosted compiler is the one that reads files, and `cmake --install` never
+            # installs it - release.yml builds it separately as stage1/miko.
+            #
+            # So T102's real subject is a release archive, and the case that covers it is
+            # Assert-T102ReleaseShape below rather than a prefix mutation. Recorded here as an
+            # expectation of "passes", so the difference between "the C++ binary is fine with
+            # this layout" and "the self binary would not be" is visible rather than implied.
+            break = {
+                param($prefix)
+                Remove-Item (Join-Path $prefix 'miko.buildinfo') -Force -ErrorAction SilentlyContinue
+            }
+            Expect    = 0
         }
     )
 
@@ -96,8 +163,26 @@ try {
         $output = & pwsh -NoProfile -File $check -Prefix $broken 2>&1 | Out-String
         $status = $LASTEXITCODE
         Remove-Item -Recurse -Force $broken -ErrorAction SilentlyContinue
-        if ($status -ne 1) {
-            $failures.Add("$($case.label): package-check exited $status instead of 1")
+        # Most cases are breakages and must be refused. A case may instead declare Expect = 0,
+        # which asserts that package-check still ACCEPTS the mutated prefix - the shape used by
+        # the T102 release-layout case, where the point is that the C++ binary is legitimately
+        # fine with a layout the self-hosted one would not be. Without this, "expects a pass"
+        # and "expects a refusal" could only be expressed by leaving the case out, and a case
+        # that is left out is a fact that is not recorded.
+        $expected = if ($case.ContainsKey('Expect')) { [int]$case.Expect } else { 1 }
+        $caught = ($status -eq $expected)
+        if (-not $caught) {
+            $failures.Add("$($case.label): package-check exited $status, expected $expected")
+            continue
+        }
+        if ($expected -ne 0 -and $case.ContainsKey('NamePattern')) {
+            if ($output -notmatch $case.NamePattern) {
+                $failures.Add("$($case.label): refused, but the message does not match '$($case.NamePattern)' (discipline 259)")
+                continue
+            }
+        }
+        if ($expected -eq 0) {
+            Write-Host "  ok: accepted as expected - $($case.label)"
         } else {
             Write-Host "  ok: caught - $($case.label)"
         }

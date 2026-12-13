@@ -1587,6 +1587,36 @@ set_tests_properties(miko_package_assembly_contains PROPERTIES
     LABELS harness-selftest
 )
 
+# T102: the shipped compiler must be able to report what it is, and package-check must notice
+# when it cannot.
+#
+# Separate from miko_package_check_goes_red above because that test's subject is a
+# `cmake --install` prefix, whose binary is the C++ driver - and the C++ driver answers
+# --version from a compile-time constant without opening any file. So it cannot exercise the
+# release package's provenance behaviour at all; a suite built on it would report the release
+# path as covered while testing the other binary.
+#
+# This one assembles a package around the SELF-HOSTED compiler, in the layout release.yml
+# produces, and asserts three directions: the release shape reports its version and is accepted;
+# a root-BUILDINFO-only package (what every archive shipped before T102) is refused with a
+# message naming the binary's "unknown"; and two provenance files that disagree are refused with
+# the disagreeing version named.
+#
+# On `packaging` because it needs no compiler but dist/miko, and because that label already
+# carries "is the packaged tree complete and self-consistent" - which is exactly this question.
+# No SKIP_RETURN_CODE, following the rule stated above this block.
+add_test(NAME miko_release_provenance
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/release-provenance-test.ps1
+        -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_release_provenance PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 180
+    LABELS packaging
+)
+
 # The registration itself is asserted, because "registered" is the property that keeps the
 # other three from silently disappearing. Reading it back through ctest -N is the point:
 # the question is what ctest sees, not what this file intends. A test removed from a list
@@ -2068,7 +2098,31 @@ install(DIRECTORY tests DESTINATION "." OPTIONAL)
 
 # BUILDINFO describes the build that produced the binary, so it belongs with the binary
 # rather than in a doc directory nobody reads.
+#
+# TWO names for the same content, because two different readers look for different names and
+# neither can be taught the other's from here:
+#
+#   BUILDINFO       what tools/buildinfo.ps1 and tools/difftest.ps1 read, and what the build
+#                   tree carries. Correct name for the *development* binary.
+#   miko.buildinfo  what the self-hosted compiler itself reads. compiler/main_ll.miko's
+#                   build_info_field searches "miko.buildinfo", "dist/miko.buildinfo",
+#                   "build/miko.buildinfo", "dist/BUILDINFO", "build/BUILDINFO" - and NOT a
+#                   bare root "BUILDINFO". Measured 2026-12-14: a package containing only
+#                   BUILDINFO reports `miko unknown / commit: unknown`, while the identical
+#                   bytes under miko.buildinfo report the version and commit correctly.
+#
+# Before this, install() shipped only the name the compiler does not read, so an installed
+# tree carried version information it could not report. That is worse than carrying none: a
+# package with no provenance says "nothing is recorded", which is a true statement about it,
+# while this one said nothing was recorded while holding the record.
+#
+# Both files are written from the same MIKO_BUILDINFO string, so they cannot disagree. That is
+# the same one-source-of-truth property this file already relies on for the compile definition,
+# the file on disk and CPACK_PACKAGE_VERSION. A second literal here would be a second thing to
+# forget to bump.
 install(FILES "${CMAKE_BINARY_DIR}/BUILDINFO" DESTINATION ".")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/miko.buildinfo" "${MIKO_BUILDINFO}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/miko.buildinfo" DESTINATION ".")
 
 # The install manifest is what a user has instead of an uninstaller. CPack has no
 # uninstall target and inventing one from a generated script is the kind of half-finished

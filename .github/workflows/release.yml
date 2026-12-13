@@ -470,6 +470,40 @@ jobs:
           fi
           if [ -z "$MIKO_VERSION" ]; then echo 'MIKO_VERSION missing from CMakeLists.txt' >&2; exit 1; fi
           export MIKO_VERSION
+          # ---- provenance, under the name the compiler actually reads (T102) ----
+          #
+          # The shipped binary is the SELF-HOSTED compiler. Its --version does not use a
+          # compile-time constant the way the C++ driver does: compiler/main_ll.miko's
+          # build_info_field opens a file found relative to the working directory, searching
+          # "miko.buildinfo", "dist/miko.buildinfo", "build/miko.buildinfo", "dist/BUILDINFO",
+          # "build/BUILDINFO" - and NOT a bare root "BUILDINFO".
+          #
+          # Measured 2026-12-14: a package with only a root BUILDINFO reports
+          # `miko unknown / commit: unknown`; the identical bytes under miko.buildinfo report
+          # the version and commit. So the file a release ships has to be named miko.buildinfo
+          # or the package carries provenance it cannot report - which is worse than carrying
+          # none, because "unknown" claims nothing is recorded while the record is right there.
+          #
+          # The commit is the one this artifact was BUILT from, not whatever HEAD happens to be
+          # later. Here those are the same thing (this job built stage1/miko from this commit in
+          # this run), which is exactly the property tools/lib/miko-stage0.ps1:535-540 insists
+          # on: stamping a later HEAD onto an older binary makes the staleness number report
+          # zero while the binary is stale.
+          #
+          # -dirty is not available here and is not needed: a CI checkout is clean by
+          # construction, and a local rebuild through tools/rebuild-stage0.ps1 records it.
+          #
+          # printf rather than a heredoc: this block is indented inside a YAML `run: |`, and a
+          # heredoc terminator must sit at column 0, which YAML will not allow here. printf also
+          # keeps the exact bytes (no trailing surprises) and matches how miko.toolchain is
+          # written two lines up.
+          printf 'version: %s\ntarget: %s\ncommit: %s\n' \
+            "$MIKO_VERSION" "${{ matrix.target }}" "${{ github.sha }}" > "$root/miko.buildinfo"
+          # BUILDINFO as well, same bytes, because tools/buildinfo.ps1 and tools/difftest.ps1
+          # read that name and a package that only answers one of its two readers is a package
+          # whose provenance depends on who is asking.
+          cp "$root/miko.buildinfo" "$root/BUILDINFO"
+          echo '--- miko.buildinfo ---'; cat "$root/miko.buildinfo"
           archive="miko-${MIKO_VERSION}-${{ matrix.target }}.tar.gz"
           tar -czf "$archive" -C stage miko
           ls -l "$archive"
@@ -593,6 +627,14 @@ jobs:
             cp compiler/*.miko "$root/compiler/"
             cp README.md BUILD.md TUTORIAL.md BOOTSTRAP.md ROADMAP.md "$root/"
             cp -r tests "$root/"
+            # Provenance under the name the self-hosted compiler reads. See the longer note in
+            # "Assemble the package" above: the shipped binary is self-hosted, so --version
+            # opens a file relative to the working directory and looks for miko.buildinfo -
+            # never a bare root BUILDINFO. Both names are written, from the same values, because
+            # tools/buildinfo.ps1 and tools/difftest.ps1 read BUILDINFO.
+            printf 'version: %s\ntarget: %s\ncommit: %s\n' \
+              "$VERSION" "$target" "${{ github.sha }}" > "$root/miko.buildinfo"
+            cp "$root/miko.buildinfo" "$root/BUILDINFO"
             ( cd "stage-$target" && zip -qr "../miko-$VERSION-$target.zip" miko )
             ls -l "miko-$VERSION-$target.zip"
           done

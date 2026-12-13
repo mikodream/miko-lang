@@ -64,7 +64,10 @@ if (-not $BuildDir -or -not (Test-Path $BuildDir)) {
 # exists to catch. Raising them costs a line each time a test is added, and that line is the
 # point: registration is a fact worth re-stating whenever it changes.
 $labels = [ordered]@{
-    'packaging'             = 4
+    # T102 added miko_release_provenance to this label: 4 -> 5. That label's semantic is
+    # "needs no compiler, only a packaged tree" - and the new test needs dist/miko, which
+    # packaging tests already read, so the semantic holds.
+    'packaging'             = 5
     'harness-selftest'      = 21
     'perf'                  = 5
     'bootstrap-c'           = 18

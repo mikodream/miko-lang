@@ -54,10 +54,30 @@ if ($Archive) {
         Write-Host '  build one first: cd <build> && cpack -C Release'
         exit 1
     }
+    # Not GetTempPath(): tools/lib/miko-env.ps1 redirects TMP into the checkout, so a prefix
+    # there is inside the repository. That does not break this check (it needs no isolation
+    # between a package and a checkout - package-check never compiles the package's sources),
+    # but the same trap has been recorded three times in this repository, and a fresh use of it
+    # is how it gets recorded a fourth. The unpack directory only has to be writable and
+    # disposable; GetTempPath() is acceptable *here* precisely because nothing depends on it
+    # being outside anything. Stated so the next reader knows it was considered, not missed.
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("miko-pkg-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $temp | Out-Null
     try {
-        Expand-Archive -LiteralPath $Archive -DestinationPath $temp -Force
+        # Two archive types, because the release ships both: four Unix platforms publish
+        # .tar.gz and two Windows platforms publish .zip. Expand-Archive handles only .zip, so
+        # a check that knew only .zip could never be pointed at 4/6 of what is actually
+        # published - and "the check passes on the two platforms CI happens to run it on" is
+        # how a release-path gap survives.
+        if ($Archive -match '\.(tar\.gz|tgz)$') {
+            & tar -xzf $Archive -C $temp
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "package-check: FAILED: cannot extract $Archive (tar exited $LASTEXITCODE)"
+                exit 1
+            }
+        } else {
+            Expand-Archive -LiteralPath $Archive -DestinationPath $temp -Force
+        }
     } catch {
         Write-Host "package-check: FAILED: cannot expand $Archive : $($_.Exception.Message)"
         exit 1
@@ -88,13 +108,19 @@ if (-not (Test-Path -LiteralPath $Prefix)) {
 # Not a full manifest: these are the paths the compiler resolves relative to itself at
 # run time. Miss one and the package installs without complaint and then fails on the
 # first program the user tries, which is the worst time to discover it.
+#
+# Provenance is NOT in this table, because it can arrive under either of two names and a
+# table keyed by exact path can only express one. It is checked below, where the binary's
+# own answer decides whether the name the package used was one the binary can read. Putting
+# 'BUILDINFO' here is what produced T102: a package satisfied this table with a file the
+# self-hosted compiler never opens, and reported `miko unknown` while the check said the
+# versions agreed.
 $required = [ordered]@{
     'miko.toolchain'         = 'tells the compiler which link script to drive'
     'runtime/miko_runtime.c' = 'linked into every program'
     'runtime/miko_runtime.h' = 'the runtime header the link script includes'
     'stdlib/core'            = 'the standard library the compiler imports from'
     'compiler'               = 'the sources --self reads'
-    'BUILDINFO'              = 'what produced this binary'
 }
 
 foreach ($rel in $required.Keys) {
@@ -165,9 +191,40 @@ if ($misplaced.Count -gt 0) {
 # of one source is that it stays true when someone bumps the version in a hurry.
 if ($binaries.Count -eq 1) {
     $binary = $binaries[0].FullName
+
+    # Run the binary with its working directory set to the PREFIX, not inherited.
+    #
+    # This is not tidiness. The self-hosted compiler reads its provenance from a file found
+    # relative to the *working directory* - compiler/main_ll.miko's build_info_field searches
+    # "miko.buildinfo", "dist/miko.buildinfo", "build/miko.buildinfo", "dist/BUILDINFO",
+    # "build/BUILDINFO". Without a working directory the child inherited this script's cwd,
+    # which is the repository, so the binary read the REPOSITORY's dist/miko.buildinfo and
+    # this check compared the repository's version against the package's BUILDINFO while
+    # calling it "the binary agrees with its own".
+    #
+    # Measured 2026-12-14, and it is why this line exists: a package whose BUILDINFO said
+    # 7.7.7 was reported as "binary says version 0.5.1, BUILDINFO says 7.7.7" - and 0.5.1 is
+    # the repository's version, read from the repository file, by a binary living in the
+    # package. The same binary run from the package reports `unknown`, because a release
+    # package carries no file it can read.
+    #
+    # So this assertion had been passing for months against a subject it never ran on: the
+    # C++ binary it was really pointed at (cmake --install) does not read any file - its
+    # commit is a compile-time -D - so a cwd leak was invisible. The same shape as T81
+    # (a self-hosted compiler standing in for the C++ front end) and as the four "a number
+    # that measures something else" incidents in GLOBAL_QUEUE.
     try {
-        $versionOut = & $binary --version 2>&1 | Out-String
-        $versionExit = $LASTEXITCODE
+        # Push-Location rather than a ProcessStartInfo, because this script is otherwise a
+        # plain synchronous script and introducing a second process-launch mechanism here
+        # would mean two ways to run the binary. `&` inherits the current location, so the
+        # location has to be changed around it.
+        Push-Location -LiteralPath $Prefix
+        try {
+            $versionOut = & $binary --version 2>&1 | Out-String
+            $versionExit = $LASTEXITCODE
+        } finally {
+            Pop-Location
+        }
     } catch {
         $failures.Add("$($binaries[0].Name) could not be run: $($_.Exception.Message)")
         $versionOut = ''
@@ -180,22 +237,81 @@ if ($binaries.Count -eq 1) {
     $declared = $null
     if ($versionOut -match 'miko\s+(\d+(?:\.\d+)*)') { $declared = $Matches[1] }
 
-    $fromBuildInfo = $null
-    $buildInfoPath = Join-Path $Prefix 'BUILDINFO'
-    if (Test-Path -LiteralPath $buildInfoPath) {
-        foreach ($line in (Get-Content -LiteralPath $buildInfoPath)) {
-            if ($line -match '^\s*version\s*:\s*(\S+)') { $fromBuildInfo = $Matches[1] }
+    # Two names, because two readers exist and neither can be taught the other's from here:
+    #   BUILDINFO       what tools/buildinfo.ps1 and tools/difftest.ps1 read
+    #   miko.buildinfo  what the self-hosted compiler itself reads
+    #
+    # BOTH are read when both are present, and they must agree with each other as well as with
+    # the binary. Preferring one and ignoring the other was measured to be wrong on 2026-12-14:
+    # miko.buildinfo=7.7.7 with BUILDINFO=8.8.8 passed, because only the first was read. Two
+    # files that are supposed to carry the same content and disagree is exactly the drift this
+    # whole check exists to catch - it just moved one layer down, from "binary vs file" to
+    # "file vs file".
+    $provenance = [ordered]@{}
+    foreach ($candidateName in @('miko.buildinfo', 'BUILDINFO')) {
+        $candidatePath = Join-Path $Prefix $candidateName
+        if (-not (Test-Path -LiteralPath $candidatePath)) { continue }
+        $version = $null
+        $commit = $null
+        foreach ($line in (Get-Content -LiteralPath $candidatePath)) {
+            if ($line -match '^\s*version\s*:\s*(\S+)') { $version = $Matches[1] }
+            if ($line -match '^\s*commit\s*:\s*(\S+)') { $commit = $Matches[1] }
         }
+        $provenance[$candidateName] = [pscustomobject]@{ Path = $candidatePath; Version = $version; Commit = $commit }
+    }
+
+    # The version the package claims: whichever file reported one. If the two files disagree,
+    # that is a failure in its own right and is reported below.
+    $fromBuildInfo = $null
+    $fromBuildInfoName = ''
+    foreach ($name in $provenance.Keys) {
+        if ($provenance[$name].Version) { $fromBuildInfo = $provenance[$name].Version; $fromBuildInfoName = $name; break }
     }
 
     if (-not $declared) {
-        $failures.Add('the binary does not report a version')
+        # `unknown` is the specific string the compiler returns when it found no provenance
+        # file. It is worth naming, because the fix is different from "the binary is broken":
+        # the package is missing a file (or has it under a name the compiler does not read).
+        if ($versionOut -match 'miko\s+unknown') {
+            $failures.Add(("the binary reports 'miko unknown': it found no provenance file in the " +
+                           'package. It reads miko.buildinfo from the working directory; a package ' +
+                           'carrying only a root BUILDINFO is unreadable to it.'))
+        } else {
+            $failures.Add('the binary does not report a version')
+        }
     }
     if (-not $fromBuildInfo) {
-        $failures.Add('BUILDINFO does not report a version')
+        $failures.Add('the package carries no provenance record: neither miko.buildinfo nor BUILDINFO reports a version (what produced this binary)')
     }
     if ($declared -and $fromBuildInfo -and $declared -ne $fromBuildInfo) {
-        $failures.Add("binary says version $declared, BUILDINFO says $fromBuildInfo")
+        $failures.Add("binary says version $declared, $fromBuildInfoName says $fromBuildInfo")
+    }
+
+    # The two provenance files must agree with each other. They are written from one variable in
+    # CMakeLists, so a disagreement means one was edited, stale, or produced by a different
+    # build - all of which make "this package can say what it is" untrue in at least one reader.
+    if ($provenance.Contains('miko.buildinfo') -and $provenance.Contains('BUILDINFO')) {
+        $a = $provenance['miko.buildinfo']
+        $b = $provenance['BUILDINFO']
+        if ($a.Version -and $b.Version -and $a.Version -ne $b.Version) {
+            $failures.Add("miko.buildinfo says version $($a.Version) but BUILDINFO says $($b.Version); they are written from one variable and must agree")
+        }
+        if ($a.Commit -and $b.Commit -and $a.Commit -ne $b.Commit) {
+            $failures.Add("miko.buildinfo says commit $($a.Commit) but BUILDINFO says $($b.Commit); they are written from one variable and must agree")
+        }
+    }
+
+    # The commit the package claims must appear in what the binary prints. Version is checked
+    # above by value; commit is checked by presence, because --version prints it as
+    # "commit: <hash>" on its own line and a binary that cannot find its file prints "unknown".
+    if ($declared) {
+        foreach ($name in $provenance.Keys) {
+            $commit = $provenance[$name].Commit
+            if (-not $commit) { continue }
+            if ($versionOut -notmatch [regex]::Escape($commit)) {
+                $failures.Add("$name says commit $commit, and --version does not mention it")
+            }
+        }
     }
 
     # The archive name carries the version too, and it comes from CPack. When checking an
