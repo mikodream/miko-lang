@@ -379,16 +379,36 @@ function Get-ExternalConsumers {
     param([string]$Root)
     $trees = @('tests/diff', 'tests/stdlib', 'examples', 'packages')
     $map = @{}   # "<mod>.<fn>" -> list of paths
+
+    # Relative-path computation must not assume the root's string length matches the
+    # prefix on disk. Windows returns 8.3 short names (ADMINI~1) for paths under
+    # AppData\Local\Temp, so a -RepoRoot given in long form is LONGER than the paths
+    # Get-ChildItem reports: measured, root 60 chars vs path prefix 55, so
+    # Substring(60) ate 5 characters of the relative part and every consumer path came
+    # out as "-test/examples/...". That produced a map that was correct in this tree and
+    # wrong in any clone under a short-named parent - found by the fresh-clone rule.
+    #
+    # Comparing resolved full paths sidesteps short/long entirely: both sides are
+    # normalised by the same call, so the prefix always matches what it should.
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+
     foreach ($t in $trees) {
         $dir = Join-Path $Root $t
         if (-not (Test-Path $dir)) { continue }
         foreach ($f in Get-ChildItem -Recurse -File -Include *.miko -Path $dir) {
             $raw = [regex]::Replace((Get-Content $f.FullName -Raw), '(?m)//.*$', '')
+            $fileFull = [System.IO.Path]::GetFullPath($f.FullName)
+            if (-not $fileFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                # Cannot express it relative to the root: refuse rather than emit a path with
+                # a silently chopped prefix, which is the defect above wearing a new shape.
+                Write-Host "stdlib-depmap: FAIL cannot express $fileFull relative to $rootFull"
+                return @{}
+            }
+            $rel = $fileFull.Substring($rootFull.Length).TrimStart('\', '/') -replace '\\', '/'
             # qualified: module.fn(   |   unqualified inside an importing file: fn(
             foreach ($m in [regex]::Matches($raw, '\b(string|math|io|collections)\.([A-Za-z_][A-Za-z0-9_]*)\s*\(')) {
                 $key = "$($m.Groups[1].Value).$($m.Groups[2].Value)"
                 if (-not $map.ContainsKey($key)) { $map[$key] = New-Object System.Collections.ArrayList }
-                $rel = $f.FullName.Substring($Root.Length).TrimStart('\', '/') -replace '\\', '/'
                 if (-not $map[$key].Contains($rel)) { [void]$map[$key].Add($rel) }
             }
         }
@@ -781,7 +801,11 @@ if ($Check) {
         Write-Host '  The map is generated; a difference means either the stdlib/compiler changed'
         Write-Host '  (regenerate and commit) or someone hand-edited the JSON (revert the edit).'
         $tmp = Join-Path $WorkDir 'regenerated.json'
-        Set-Content -Path $tmp -Value $json -Encoding utf8
+        # Write the diagnostic copy as LF too. Otherwise a reader diffing it against the
+        # committed file sees 3579 "differences" that are all CRLF - measured in a fresh
+        # clone, where the blob is LF on disk and Set-Content wrote CRLF here. The copy
+        # exists to show the REAL difference; making it differ by line ending defeats it.
+        [System.IO.File]::WriteAllText($tmp, ($json -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
         Write-Host "  regenerated copy: $tmp"
         exit 1
     }
