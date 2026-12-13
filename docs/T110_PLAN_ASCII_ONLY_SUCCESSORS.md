@@ -1,7 +1,7 @@
 # T110 — Successors for `is_alpha_char` / `is_digit_char`
 
-**Status**: proposal only. No implementation.
-**Owner**: stdlib. **Baseline**: `miko-team-stdlib`, HEAD `949376f`.
+**Status**: proposal + the documentation half implemented. **Ruled** by the Lead; rulings recorded in §8.
+**Owner**: stdlib. **Baseline**: `miko-team-stdlib`, HEAD `873a23d`.
 **Artifacts**: `build-vs-llvm/Release/miko.exe` (cpp), `dist/miko.exe` (self).
 **Probes**: `out/t110/` (git-ignored).
 
@@ -212,3 +212,47 @@ For `is_alpha_char`: changing the unit from byte to code point would (a) break e
 1. **Whether the doc-only step is worth a task at all.** It changes no behaviour. My argument is §1.1 — two disagreeing "is alpha" in one project, and `false` meaning two different things — but the Lead may reasonably call this documentation and fold it into the H4 task rather than tracking it separately.
 2. **Whether `digit_value` is the right successor shape, or whether the whole digit question should wait for a Unicode parser that may never be wanted.** Adding `digit_value` now would be a function with no consumer — the T92 map's `consumers_external` column would show it as uncalled, which is exactly the "leaf nothing uses" case. I lean toward not adding it until a caller exists.
 3. **Whether the astral plane should be in scope for the letter table at all.** 92 055 of the 140 000 letters are astral, 297 of the 677 ranges. Excluding them would cut the table by 44% and be wrong for emoji-adjacent scripts and rare CJK extensions. I do not know which way Miko should go, and it is a question for whoever owns the table task, not this one.
+
+---
+
+## 8. The rulings, and what was implemented
+
+All three settled. Recorded so the next reader does not re-open them.
+
+### Ruling 1 — the doc step is a task, and it is **not** doc-only. **Implemented.**
+
+> "A public name that answers a narrower question than its name suggests should be documented; a private name that answers a different question should be renamed."
+
+- **`is_alpha_char` keeps its name and behaviour.** `docs/STDLIB_API.md` now carries the one-sentence contract (§1), the underscore divergence with both numbers, and an executable `is_ident_start` recipe for the identifier question. The recipe is also **executed** by `tests/diff/354` row A5, so the documented answer cannot rot.
+- **The private rename is `compiler/`-scoped, so it is not mine to make.** What I measured for whoever does it: there are **three** `is_alpha` definitions in this tree, not two —
+
+| Location | Body | `is_alpha('_')` |
+|---|---|---|
+| `compiler/lexer.miko:58` | `(a-z) \|\| (A-Z) \|\| '_'` | `true` |
+| `compiler/type.miko:235` | **byte-identical copy of the above** | `true` |
+| `stdlib/core/string.miko:75` (`is_alpha_char`) | `(65-90) \|\| (97-122)` | `false` |
+
+  The two compiler copies are identical, both private, both used for the same job (identifier scanning: `lexer.miko:144/147`, `type.miko:286/289`). Renaming therefore means **two files and four call sites**, and they must move together or the pair silently diverges. Suggested name, per the ruling: `is_identifier_start` — it says "identifier", which is the question both actually answer.
+
+### Ruling 2 — `digit_value` is **not added**. Recorded as blocked-on-a-caller.
+
+The ruling and my reason agree: it would have no consumer, and the T92 map's `consumers_external` column would show it as the "leaf nothing uses" case that the same schema exists to surface. It appears when a Unicode number parser does.
+
+The coupling that justifies `is_digit_char`'s narrowness is now pinned by **two files that must be read as a pair**, because difftest refuses a case declaring both a positive and an error expectation (measured: *"declares both .reject and .error; exactly one expectation is allowed"*):
+
+- `tests/diff/354` A1 — `is_digit_char(code_point("١",0)) == false`
+- `tests/diff/355` — `str_to_i64("١")` must **fail at run time** (`.error` marker)
+
+Either alone proves nothing; together they pin the relationship, which is the thing that would break if someone widened the classifier without widening the parser. **355 was verified to actually catch that**: appending a `parsed=...` line to its `.expected` produced `DIFF` on all engines, confirming that a successful parse would be announced rather than silently accepted.
+
+### Ruling 3 — astral **is** in the table's definition, with the number stated.
+
+> "If the scope decision is made now by omission, the table's own claim ('all letters') becomes false and nobody will revisit it."
+
+`docs/STDLIB_API.md` now states **677 ranges including astral (92 055 of 140 000 letters in 297 of 677 ranges)** as the definition, and says that if a size budget later ships 380, that is visible in review rather than a silent narrowing. That closes the loop with T106's 13%-presented-as-Unicode lesson: the failure is not picking a smaller scope, it is picking one without saying so.
+
+### Numbers after implementation
+
+Unchanged, as expected for a documentation task: **66 exports, cpp 66 available / 18 pure, self 46 available / 14 pure.** The dependency map's consumer lists for `is_alpha_char`/`is_digit_char` now include `tests/diff/354`, which is the map recording a real new consumer rather than a count moving.
+
+`difftest`: 133 pass / 2 known / 2 fail over 137 cases (the 2 are the documented T84_2 GC-layout flakes, verified stable across three runs). `stdlib-diff` 9/9. depmap `-Check` pass.

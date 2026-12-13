@@ -1,0 +1,38 @@
+// T110, the second half of the justifying pair: str_to_i64 REJECTS the digits that
+// is_digit_char already refuses.
+//
+// This file exists because 354 asserts only one half of a two-part claim, and one half
+// alone proves nothing:
+//
+//   is_digit_char(cp_of "١") == false      (354 A1)  <- alone: could just be a bug
+//   str_to_i64("١") fails                  (this file) <- alone: could be a parser bug
+//   both together                                    <- the coupling that justifies it
+//
+// A classifier whose `true` leads to a throw would be a trap. is_digit_char returning
+// false for U+0665 is the CORRECT answer to "would the parser accept this", and the only
+// way to pin that is to assert the parser's side too.
+//
+// WHY A SEPARATE FILE rather than a row in 354: a `.error` marker means "this program
+// must compile and then fail at run time", and difftest refuses a case that declares both
+// a normal expectation and an error expectation (measured: "declares both .reject and
+// .error; exactly one expectation is allowed"). So a positive case and a runtime-failure
+// case cannot share a file. The pair is two files that must be read together, and each
+// names the other.
+//
+// WHAT THIS DOES NOT ASSERT: the exact message wording. difftest's `.error` contract is
+// that stdout matches and the backend exits non-zero; asserting the diagnostic text would
+// couple this case to a builtin's wording, which is a different ownership boundary.
+//
+// vec-free and no stdlib import needed beyond what the builtin does, so this runs on all
+// three engines - the parser is a builtin, not a stdlib function.
+fn main() {
+    // The program must compile: this is a valid call. Then it must fail, because the
+    // input is not a complete integer.
+    let arabic: string = "\xD9\xA5";
+    print("about_to_parse_arabic_5");
+    let n: i64 = str_to_i64(arabic);
+    // Unreachable if the refusal holds. If this ever prints, the parser started accepting
+    // Arabic-Indic digits and the classifier's `false` became a WRONG answer that must be
+    // revisited - which is precisely the change this case is here to announce.
+    print("parsed=" + to_string_i64(n));
+}

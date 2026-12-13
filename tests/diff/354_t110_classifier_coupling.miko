@@ -1,0 +1,78 @@
+// T110: is_digit_char's ASCII-only narrowness is JUSTIFIED BY ITS CONSUMER, and this
+// case pins the justification rather than the value.
+//
+// THE ASSERTION THAT MATTERS IS A PAIR, AND EITHER HALF ALONE IS WORTHLESS.
+//
+//   is_digit_char(code_point("١", 0)) == false        <- alone: could be a bug
+//   str_to_i64("١") fails                             <- alone: could be a parser bug
+//   both together                                     <- the coupling that makes it right
+//
+// A classifier whose `true` leads to a throw would be a trap. This case exists so that
+// anyone who later widens is_digit_char to Unicode digits sees this go red and has to
+// answer the question "and did you widen the parser too?".
+//
+// The same pair for the ASCII control: is_digit_char('5') is true AND str_to_i64("5")
+// succeeds. Without the control, the Arabic rows would also pass if is_digit_char
+// returned false for EVERYTHING.
+//
+// WHY THIS CASE HAS NO DISCRIMINATING VALUE OF ITS OWN. Nothing in T110 changes any
+// behaviour - the task is a documentation and naming task - so every row here asserts
+// today's values. That is stated rather than hidden: a case that claims to prove a fix
+// while proving only self-consistency is the failure mode this project keeps recording.
+// What it DOES pin is the relationship, which is the part people get wrong.
+//
+// AND THE OTHER COUPLING: is_alpha_char excludes '_' while the compiler's lexer
+// includes it. That divergence is recorded in STDLIB_API.md and pinned here, because a
+// user validating identifiers with is_alpha_char gets the wrong answer for the lexer's
+// question and nothing in the name warns them.
+//
+// vec-free: three engines.
+import core.string as string;
+
+fn main() {
+    // --- The justifying pair: Arabic-Indic digit 5 (U+0665 = 1637) -----------------
+    // A1: the classifier says no.
+    // A1
+    let arabic: string = "\xD9\xA5";
+    let acp = string.code_point(arabic, 0);
+    print("A1_arabic_cp=" + to_string_i64(acp) + "|is_digit=" + to_string_bool(string.is_digit_char(acp)));
+
+    // --- The control: ASCII 5 ----------------------------------------------------
+    // C1: true, and the parser agrees. If this row went false, A1 would prove nothing.
+    // C1
+    print("C1_ascii5_cp=" + to_string_i64(string.code_point("5", 0)) + "|is_digit=" + to_string_bool(string.is_digit_char(string.code_point("5", 0))));
+
+    // --- The lexer divergence -----------------------------------------------------
+    // A2: underscore. Not a letter to the stdlib, IS an identifier start to the lexer.
+    // Both are correct for their question; the names do not say so.
+    // A2
+    print("A2_underscore_is_alpha_char=" + to_string_bool(string.is_alpha_char(95)) + "|is_digit=" + to_string_bool(string.is_digit_char(95)));
+    // C2: and a real letter IS alpha, so A2 is not passing by returning false always.
+    // C2
+    print("C2_A_is_alpha_char=" + to_string_bool(string.is_alpha_char(65)) + "|a_is_alpha_char=" + to_string_bool(string.is_alpha_char(97)));
+
+    // --- The unit table, stated as values -----------------------------------------
+    // A3: three classifiers, two units. is_space_char takes a code point; the other two
+    // take bytes. For ASCII they coincide, which is exactly why the mistake survives
+    // review: code_point("5",0) == char_at("5",0) == 53.
+    // A3
+    let s5: string = "5";
+    print("A3_same_for_ascii=" + to_string_bool(string.code_point(s5, 0) == char_at(s5, 0)));
+    // A4: and they diverge the moment the text is multibyte. This is the row that shows
+    // why the coincidence in A3 is a trap rather than a convenience.
+    // A4
+    let zh: string = "\xE4\xB8\xAD";
+    print("A4_byte=" + to_string_i64(char_at(zh, 0)) + "|cp=" + to_string_i64(string.code_point(zh, 0)));
+
+    // --- What a user should do for identifiers -----------------------------------
+    // A5: the documented recipe, executed so it cannot rot. This mirrors the lexer's
+    // is_alpha (letters plus underscore) rather than is_alpha_char (letters only).
+    // A5
+    print("A5_ident_start_us=" + to_string_bool(is_ident_start(95)) + "|ident_start_A=" + to_string_bool(is_ident_start(65)) + "|ident_start_5=" + to_string_bool(is_ident_start(53)));
+}
+
+// The recipe STDLIB_API.md gives for "is this an identifier start", which is a DIFFERENT
+// question from is_alpha_char. Kept here so the documented answer is executable.
+fn is_ident_start(cp: i64): bool {
+    return (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95;
+}

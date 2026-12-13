@@ -1,0 +1,8 @@
+[backends=interp,cpp-llvm,self-llvm]
+A1_arabic_cp=1637|is_digit=false
+C1_ascii5_cp=53|is_digit=true
+A2_underscore_is_alpha_char=false|is_digit=false
+C2_A_is_alpha_char=true|a_is_alpha_char=true
+A3_same_for_ascii=true
+A4_byte=228|cp=20013
+A5_ident_start_us=true|ident_start_A=true|ident_start_5=false
