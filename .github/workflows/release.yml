@@ -523,6 +523,39 @@ jobs:
           ./miko smoke.miko smoke
           ./smoke
 
+      # ---- the archive passes the repository's own packaging check -------------
+      #
+      # Before the upload and therefore before anything can be published. A failure here stops
+      # the archive rather than shipping it with a red check beside it - and a release whose
+      # archive the repository's own check refuses should not be published.
+      #
+      # Why this belongs on the ARCHIVE and not on a cmake --install prefix (which is where
+      # package-check already ran): the prefix contains the C++ driver, whose commit is a
+      # compile-time -D define and which opens no provenance file at all. The archive contains
+      # the SELF-HOSTED compiler, which reads provenance relative to the working directory. So
+      # every provenance assertion the check owns was being evaluated against the wrong binary -
+      # it was right about a different compiler (T102).
+      #
+      # Measured cost: ~800 ms for a 385-file 0.78 MB .tar.gz on this host, i.e. under a
+      # thousandth of the 12-18 minute job. Stated because "add a check" is cheap only if the
+      # number is known; if it were 30 s the placement decision would be different.
+      - name: The archive passes the repository's own packaging check
+        shell: pwsh
+        run: |
+          $archive = "miko-$($env:MIKO_VERSION)-${{ matrix.target }}.tar.gz"
+          if (-not (Test-Path $archive)) { throw "no archive at $archive - the assemble step did not produce it" }
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File tools/package-check.ps1 -Archive $archive
+          $status = $LASTEXITCODE
+          $watch.Stop()
+          Write-Host ("[package-check] {0:N1}s" -f $watch.Elapsed.TotalSeconds)
+          if ($status -ne 0) {
+            # Not a warning. The archive exists, is named correctly, and cannot tell a user
+            # which build they installed - or is missing a file that makes the binary inert.
+            # Either way it must not be published.
+            throw "the release archive does not pass package-check (exit $status)"
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -638,6 +671,39 @@ jobs:
             ( cd "stage-$target" && zip -qr "../miko-$VERSION-$target.zip" miko )
             ls -l "miko-$VERSION-$target.zip"
           done
+
+      # The same assertion as the Unix lanes, on the cross-built archives.
+      #
+      # A separate step rather than inside the bash loop above, because package-check is
+      # PowerShell and the loop is bash: invoking pwsh from bash inside a loop works but makes
+      # the exit-code plumbing a second thing to get right in a lane that already has two
+      # targets and four artifact uploads.
+      #
+      # Both archives are checked, and a failure on either stops the job before the upload - so
+      # a Windows archive that cannot report its version never reaches a runner's artifact
+      # store, let alone a release. The binary here is cross-linked from IR produced by the
+      # Linux stage-1 compiler, so this is the only place the SHIPPED Windows binary's
+      # provenance is examined at all: the verify-windows job runs --self, not --version.
+      #
+      # Cost: ~0.8 s per archive on this host, so under 2 s for the pair, against a job that
+      # installs llvm-mingw and cross-links the differential suite. Not a budget question.
+      - name: The archives pass the repository's own packaging check
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($target in @('windows-x64', 'windows-arm64')) {
+            $archive = "miko-$($env:MIKO_VERSION)-$target.zip"
+            if (-not (Test-Path $archive)) { throw "no archive at $archive - the packaging step did not produce it" }
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            pwsh -NoProfile -File tools/package-check.ps1 -Archive $archive
+            $status = $LASTEXITCODE
+            $watch.Stop()
+            Write-Host ("[package-check {0}] {1:N1}s exit {2}" -f $target, $watch.Elapsed.TotalSeconds, $status)
+            if ($status -ne 0) { $failed += $target }
+          }
+          if ($failed.Count -gt 0) {
+            throw ("the release archive(s) do not pass package-check: {0}" -f ($failed -join ', '))
+          }
 
       # ---- programs to run on Windows --------------------------------------
       # These are the differential suite, cross-linked. They cannot be run here, so

@@ -481,3 +481,99 @@ run 3: exit=0  129 pass, 2 known, 0 fail, 0 stale-ledger, 0 env-unready  (131 ca
 
 **三次完全一致。** 本轮改动不触及 `compiler/`、`runtime/`、`stdlib/`，所以这是预期结果，
 但预期不是证据 —— 所以跑了三次。
+
+---
+
+## 13. D4 已落地：发布归档必须通过仓库自己的打包检查
+
+Lead 裁定：**"一个仓库自己的检查都不接受的发布归档，不应该被发布。"** 两条条件都满足。
+
+### 13.1 位置：两个 lane 各一个步骤，都在 upload 之前
+
+| lane | 步骤 | 行 | 之后是什么 |
+|---|---|---|---|
+| `build`（Unix ×4） | `The archive passes the repository's own packaging check` | 542 | `upload-artifact`（561） |
+| `cross-windows`（×2） | `The archives pass the repository's own packaging check` | 690 | 四个 `upload-artifact`（765+） |
+
+**实测位置正确**：`check line < upload line` 对两个 lane 都成立。
+
+`publish` 作业的 `needs` 是 `[version, build, cross-windows, verify-windows, security, changelog]`
+（1220 行），所以任一 lane 的检查变红 → 该 lane 失败 → `publish` 不启动 → **不会有 tag，
+不会有归档**。这正是 Lead 要的"失败发生在发布之前而不是之后"。
+
+### 13.2 成本（Lead 要求写进预算）
+
+在**本机**对一个 release 形状的归档（385 文件 / 0.78 MB `.tar.gz`）连续测三次：
+
+```
+run 1: exit=0   850 ms
+run 2: exit=0   789 ms
+run 3: exit=0   798 ms
+```
+
+Windows `.zip`（同内容）：
+
+```
+[package-check windows-x64]   1.2 s  exit 0
+[package-check windows-arm64] 1.0 s  exit 0
+```
+
+**所以：Unix lane 每个平台 +0.8 s，Windows lane 两个归档合计 +2.2 s。**
+对照 `build` job 的 90 分钟上限与实测 12–18 分钟/平台，这是 **~0.07%–0.1%** ——
+不是预算问题。**写下来是因为"加个检查"只有在知道数字时才是便宜的**；
+如果它是 30 s，位置选择就完全不同了。
+
+### 13.3 它抓什么 —— 用今天的缺陷证明
+
+把同一个归档退回 **T102 之前的形状**（只有根 `BUILDINFO`，没有 `miko.buildinfo`）：
+
+```
+$ package-check -Archive miko-0.5.1-windows-arm64.zip
+exit=1   875 ms
+  FAILED: the binary reports 'miko unknown': it found no provenance file in the package.
+          It reads miko.buildinfo from the working directory; a package carrying only a
+          root BUILDINFO is unreadable to it.
+```
+
+**这就是本任务之前每一个真实发布归档的形状。** 也就是说：加了这一步之后，T102 那次发布
+**会被自己的 CI 挡住**，而不是悄悄发出去一个答不出自己版本的包。
+
+### 13.4 一个 lane 内的区分度实测
+
+Windows lane 一次检查两个归档。把其中一个弄坏，另一个保持好：
+
+```
+windows-x64   exit=0
+windows-arm64 exit=1
+would throw: True   naming: [windows-arm64]
+```
+
+**好的那个不会因为坏的那个被误判，坏的那个被具名。** 这是那个循环的核心性质：
+一个 `throw` 在循环外、失败目标被收集，而不是第一个失败就 `set -e` 退出 ——
+否则"哪个 target 坏了"要靠人从日志里翻。
+
+### 13.5 为什么这一条比它看起来更重要
+
+`verify-windows` 作业（真 Windows runner）跑的是 `--self`，**不是 `--version`**：
+
+```yaml
+& .\miko.exe --self out\self    # 编译自身，检查 IR 大小
+```
+
+所以**在此之前，Windows 发布二进制的 provenance 从来没有被任何人检查过** ——
+它在 Linux 上交叉链接，在 Windows 上只被要求能编译。加了这一步之后，
+它是被检查的。
+
+### 13.6 未覆盖的一档
+
+`package-check -Archive` 的对象是**归档**，不是"解包后真的能跑"。运行验证仍然由
+`Smoke test the package`（Unix）与 `verify-windows`（Windows）负责，两者各管一件事：
+
+| 步骤 | 证明什么 |
+|---|---|
+| `package-check -Archive` | 归档**完整、自洽、能报出版本** |
+| `Smoke test the package` | 解包后**能编译并运行一个程序** |
+| `verify-windows` | 交叉产出的 Windows 二进制**在 Windows 上能跑** |
+
+**三者不重叠，缺一不可。** 这也回答了"这道检查是不是重复了现有步骤"：
+它查的是另外两件都不查的那件事。
