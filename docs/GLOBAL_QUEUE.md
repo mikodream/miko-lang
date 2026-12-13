@@ -141,7 +141,7 @@ stdlib 团队的依赖图给出的量化面：运行时 **160 定义 / 69 static
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
 | **T91** | **release 包内自举的正式门禁** | toolchain | 本轮实测：包内三代收敛 `b21bb24d9ef2fb12`，但**没有任何门禁在守** | **本轮：开发中** |
-| **T102** | **`package-check.ps1` 要求 `BUILDINFO`，而 `release.yml` 从不产出它** | toolchain | 实测：真实 release 包过不了仓库自己的打包检查；该检查只跑 `cmake --install` 输出 | **待** |
+| **T102** | **发布编译器读不到自己的版本** —— `install()` 装 `BUILDINFO`，而 `build_info_field` 的候选表里没有这个名字；且 `--version` 依赖 cwd，`package-check` 用仓库 cwd 跑包内二进制 | toolchain | **✅ 完成 `2dea907`**。撞出 **T102b**（`--version` 不该依赖 cwd）与 **T102c**（`buildinfo.ps1` 同依赖，今天只是碰巧对） | **已发布** |
 | **T91b** | `miko-link.bat` 在**不完整 SDK 布局**上把"选错版本"报成"没有 C 编译器" | toolchain | 实测：`Include\10.0.28000.0` 缺 `ucrt/`，clang 按目录名取最新 | **待** |
 | **T101** | **链接脚本应优先选它能满足的 target** | toolchain | 实测：同一 `.ll` 用 GNU target 在裸 shell 成功且收敛到同一哈希 | **待（T91b 之后）** |
 | **T91c** | 发布说明没说需要 Windows SDK | toolchain | 成本一行，但不解决任何人的实际问题 | **待（T91b 之后）** |
