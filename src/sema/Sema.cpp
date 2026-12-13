@@ -684,7 +684,16 @@ Type Sema::inferExpr(const Expr& expression) {
                 report(*call, "print expects exactly one argument");
             }
             for (const auto& argument : call->arguments()) {
-                inferExpr(*argument);
+                Type argumentType = inferExpr(*argument);
+                // An address has no defined textual form: printing the number would
+                // give a value that changes between runs under ASLR, which reads like
+                // data and is not. A new type that can be printed by accident will
+                // eventually be printed by accident, so this is a decision, not an
+                // omission. The wording matches the self-hosted frontend's so the two
+                // engines do not describe one rule two ways.
+                if (argumentType.kind() == TypeKind::Ptr) {
+                    report(*argument, "cannot print a value of type 'ptr': an address has no defined textual form");
+                }
             }
             return Type::voidType();
         }

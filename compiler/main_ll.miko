@@ -26,6 +26,7 @@ import "parser.miko" as parser;
 import "sema.miko" as sema;
 import "type.miko" as types;
 import "codegen_ll.miko" as codegen_ll;
+import "token.miko" as token;
 
 // The modules that make up the compiler itself, in dependency order.
 // A comma-separated module list from the command line lets a subset of the
@@ -102,6 +103,15 @@ fn combine_modules(): string {
         if name != "" {
             let source = read_file("compiler/" + name + ".miko");
             let stream = lexer.lex(source);
+            // Same refusal as compile_file, applied to the compiler's own sources.
+            // A module with an invalid byte in it would otherwise be spliced into
+            // the self build with its expression text reinterpreted, and the
+            // resulting compiler would be wrong in a way nothing reports.
+            let bad_token = token.first_invalid(stream);
+            if bad_token != "" {
+                report_error(source, "compiler/" + name + ".miko", bad_token);
+                exit(1);
+            }
             let tree = parser.parse_program(stream);
             out = out + "Module " + name + "\n" + tree;
         }
@@ -1086,7 +1096,18 @@ fn nr_param_counts(tree: string): string {
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
-        if imp_starts(line, "Function ") {
+        // Arity is a separate table from tc_fn_table, and it needs the extern form
+        // too - otherwise `str_len(p, p)` against `extern fn str_len(s: ptr): i64;`
+        // passed the arity pass with no word said, because the name was not in this
+        // table at all. Name resolution and argument typing each had their own table
+        // and each had to be taught; that is three tables for one declaration.
+        if imp_starts(line, "ExternFunction ") {
+            if current != "" {
+                table = table + current + "|" + digits_of(count) + "\n";
+            }
+            current = const_line_name(line, 15);
+            count = 0;
+        } else if imp_starts(line, "Function ") {
             if current != "" {
                 table = table + current + "|" + digits_of(count) + "\n";
             }
@@ -1138,6 +1159,17 @@ fn check_name_resolution(tree: string): string {
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
+        // An extern declaration is a callable name in this pass, exactly like a
+        // definition. Without this line `str_len(p)` was reported as "unknown
+        // function 'str_len'" - the declaration parsed, the type table could have
+        // carried it, and name resolution refused it before either mattered.
+        //
+        // Both prefixes are listed rather than one combined test because they are 15
+        // and 9 characters long; a shared branch would have to re-measure which one
+        // matched to find where the name starts.
+        if imp_starts(line, "ExternFunction ") {
+            globals = globals + const_line_name(line, 15) + "\n";
+        }
         if imp_starts(line, "Function ") {
             globals = globals + const_line_name(line, 9) + "\n";
         }
@@ -1425,6 +1457,15 @@ fn tc_is_primitive(name: string): bool {
     if name == "bool" || name == "string" || name == "char" || name == "void" {
         return true;
     }
+    // `ptr` is a primitive but is deliberately NOT in tc_is_numeric below. It names
+    // an address, and an address is not a number: if it joined the numeric group,
+    // tc_compatible's `tc_is_numeric(have) && tc_is_numeric(want)` branch would make
+    // every pointer silently interchangeable with every integer, and every address
+    // bug in a program would then look like arithmetic. See docs/T88_PLAN_FFI_PTR.md
+    // §1.2 and the S1-B criterion in §5.
+    if name == "ptr" {
+        return true;
+    }
     return false;
 }
 
@@ -1482,6 +1523,24 @@ fn tc_compatible(have: string, want: string): bool {
     }
     if have == want {
         return true;
+    }
+    // `ptr` converts to and from nothing but itself, and the refusal has to come
+    // BEFORE the numeric branch below.
+    //
+    // `ptr` is in tc_is_primitive but not tc_is_numeric, so the numeric branch would
+    // not accept it anyway - but relying on that is exactly the kind of "it happens
+    // to work" that the i64 -> i32 narrowing relied on before T78. This branch says
+    // it outright, so a later edit that adds `ptr` to tc_is_numeric cannot quietly
+    // turn it into an integer.
+    //
+    // Refused in both directions on purpose. `ptr -> i64` loses the fact that the
+    // value is an address; `i64 -> ptr` invents one. And `ptr <-> string` is the
+    // worst of the four: both lower to LLVM `ptr`, so it would look correct in the IR
+    // while a bare pointer reached miko_str_len, which reads the eight bytes before
+    // the pointer as a length. Compiling, running, and answering from unrelated
+    // memory is the failure shape this project has spent the session removing.
+    if have == "ptr" || want == "ptr" {
+        return false;
     }
     // Narrowing is refused before the permissive branch below can accept it.
     if have == "i64" && want == "i32" {
@@ -1619,7 +1678,22 @@ fn tc_fn_table(tree: string): string {
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
-        if imp_starts(line, "Function ") {
+        // `ExternFunction` is matched by its own prefix, before `Function `, and it
+        // enters the same table under the same shape. That is what makes a call to an
+        // extern name type-check exactly like a call to a local one - arity and
+        // argument types are checked against the declared signature rather than the
+        // call being reported as "unknown function".
+        //
+        // The two prefixes cannot be confused: `imp_starts` compares the leading bytes,
+        // and "ExternFunction " does not begin with "Function ".
+        if imp_starts(line, "ExternFunction ") {
+            if current != "" {
+                out = out + current + "|" + ret + "|" + params + "\n";
+            }
+            current = const_line_name(line, 15);
+            ret = "void";
+            params = "";
+        } else if imp_starts(line, "Function ") {
             if current != "" {
                 out = out + current + "|" + ret + "|" + params + "\n";
             }
@@ -3289,11 +3363,88 @@ fn check_types(tree: string): string {
             if subscript != "" {
                 return at_node(subscript, tree, i);
             }
+            let printed = tc_check_print_payload(payload, locals);
+            if printed != "" {
+                return at_node(printed, tree, i);
+            }
         }
 
         i = imp_next_line(tree, i);
     }
     return "";
+}
+
+// `print` of a `ptr` is refused, and the message names the type.
+//
+// A new type that can be printed by accident will eventually be printed by accident.
+// Before this rule, `let p: ptr; print(p);` was ACCEPTED by self and lowered to
+// `call void @miko_print_i64(i64 %t1)` where %t1 is an IR `ptr` - a call whose
+// argument type does not match its declaration. Nothing rejected it at the type
+// level; it fell through print's dispatch to the coerce_i64 fallback, which is
+// documented as the branch for "everything else".
+//
+// The design question - should printing an address be legal - is answered NO, and
+// the reason is that there is nothing to print. A managed `string` prints its bytes,
+// an integer prints its value, but an address has no representation this language
+// defines: printing the number would hand the reader a value that changes between
+// runs (ASLR), which reads like data and is not. A program that wants an address as
+// a number will have to ask for it explicitly once a conversion exists.
+//
+// A `string` is unaffected: it reaches print's own branch long before any coercion,
+// and this rule only fires on the declared type `ptr`.
+fn tc_check_print_payload(payload: string, locals: string): string {
+    let n = len(payload);
+    let word = "print";
+    let m = len(word);
+    if n < m + 2 {
+        return "";
+    }
+    if substring(payload, 0, m) != word {
+        return "";
+    }
+    let open = tc_skip_space(payload, m);
+    if open >= n || char_at(payload, open) != '(' {
+        return "";
+    }
+    let close = tc_match_paren(payload, open);
+    if close <= open {
+        return "";
+    }
+    let inner = trim_line(substring(payload, open + 1, close - open - 1));
+    // Only a bare name is claimed. `print(a + b)` and `print(f(x))` are typed by the
+    // rules that already own expressions, and claiming them here would report the
+    // wrong reason for an error they describe better.
+    if !tc_is_bare_name(inner) {
+        return "";
+    }
+    let ty = tc_lookup_local(locals, inner);
+    if ty == "ptr" {
+        return "cannot print a value of type 'ptr': an address has no defined textual form";
+    }
+    return "";
+}
+
+// Whether `text` is exactly one identifier: letters, digits and underscores, not
+// starting with a digit.
+fn tc_is_bare_name(text: string): bool {
+    let n = len(text);
+    if n == 0 {
+        return false;
+    }
+    if !tc_is_word_char(char_at(text, 0)) {
+        return false;
+    }
+    if char_at(text, 0) >= '0' && char_at(text, 0) <= '9' {
+        return false;
+    }
+    let i: i64 = 1;
+    while i < n {
+        if !tc_is_word_char(char_at(text, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
 }
 
 // Binds a message to the node that caused it, so report_error can point at the
@@ -3306,8 +3457,62 @@ fn at_node(message: string, tree: string, index: i64): string {
     return message + " @" + digits_of(line);
 }
 
+// The first structural error the parser recorded in the tree, as "message @line",
+// or "" when the parse was clean.
+//
+// The parser has no failure channel (T24): every diagnostic it prints is followed by
+// more parsing, and parse_program returns a tree regardless. A syntax error that must
+// STOP the build is therefore recorded as a node and read back here, where the driver
+// can return non-zero. Same contract as token.first_invalid, and for the same reason:
+// detection that does not stop anything is not detection.
+//
+// Today the node kinds are the extern ones. The extern body case is why this exists:
+// before it, `extern fn f(x: i64): i64 { return x; }` printed "an extern declaration
+// has no body" AND five "unexpected top-level token" lines (the body, re-read as
+// top-level garbage), yet still produced an ExternFunction node - so the declaration
+// was emitted and the body discarded. Nothing stopped the build except codegen
+// refusing extern declarations, which stage 3 removes.
+fn first_parser_error(tree: string): string {
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let line = imp_line_at(tree, i);
+        let rest = "";
+        let message = "";
+        let p = "ExternBodyError ";
+        if imp_starts(line, p) {
+            rest = substring(line, len(p), len(line) - len(p));
+            message = "an extern declaration has no body: '" + rest + "'";
+        } else {
+            p = "ExternNoReturnType ";
+            if imp_starts(line, p) {
+                rest = substring(line, len(p), len(line) - len(p));
+                message = "an extern declaration needs a return type: '" + rest + "'";
+            } else {
+                p = "ExternMissingSemicolon ";
+                if imp_starts(line, p) {
+                    rest = substring(line, len(p), len(line) - len(p));
+                    message = "an extern declaration must end with ';': '" + rest + "'";
+                }
+            }
+        }
+        if message != "" {
+            return at_node(message, tree, i);
+        }
+        i = imp_next_line(tree, i);
+    }
+    return "";
+}
+
 // Runs every static rule and returns the first violation, or "".
 fn check_static_rules(tree: string): string {
+    // Structural errors first: a tree that recorded one is not a tree any later rule
+    // should be asked about, and reporting a type error from a half-parsed program
+    // would name the wrong thing.
+    let structural = first_parser_error(tree);
+    if structural != "" {
+        return structural;
+    }
     let error = check_name_resolution(tree);
     if error != "" {
         return error;
@@ -4151,6 +4356,18 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
 fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32 {
     let source = read_file(source_path);
     let stream = lexer.lex(source);
+    // Refuse a stream the lexer already rejected before any stage can reinterpret
+    // it. Without this, an invalid byte does not stop compilation - parse.miko's
+    // token_label copies the payload into the expression text and the backend
+    // compiles whatever that text happens to mean. The payload used to be the
+    // fixed string "<char>", whose '<' and '>' are comparison operators, so
+    // `print(a & b)` became a comparison and printed `false` (T100).
+    let bad_token = token.first_invalid(stream);
+    if bad_token != "" {
+        report_error(source, source_path, bad_token);
+        print("failed");
+        return 1;
+    }
     let tree = parser.parse_program(stream);
     // Emit the parse tree next to the IR, the way --self does. Without it a
     // failure to resolve an import is invisible: the tree is the only place the

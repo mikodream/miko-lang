@@ -1,0 +1,25 @@
+// "Rejected" and "rejected for the right reason" are two questions, and this case
+// asks the second one.
+//
+// 201_ampersand_is_not_an_operator proves the program is refused. That is not
+// enough, because self already refused `let q: i64 = 1 $ 2;` before T100 - with
+//
+//     error: cannot initialize variable 'q' of type 'i64' with 'bool'
+//
+// It rejected by accident, through a type mismatch caused by the placeholder being
+// re-lexed as a comparison, and the reader was told to look at a conversion between
+// i64 and bool that has nothing to do with the `$` they typed. A fix that turned 201
+// green while leaving that message would be half a fix.
+//
+// The diagnostic must name the byte. token.miko's append_char_token used to write a
+// fixed "<char>" payload, so no layer could tell `&` from `@` - there was nothing to
+// name. The payload now carries the byte: printable ASCII as itself, everything else
+// as \xNN, which is what makes `error: invalid token '$'` possible.
+//
+// This case uses `$` rather than `&` on purpose. `&` is the byte T88 is heading
+// toward and 201 already covers it; `$` is the one that produced the misnamed
+// diagnostic, so it is the witness for this question specifically.
+fn main() {
+    let q: i64 = 1 $ 2;
+    print(to_string_i64(q));
+}

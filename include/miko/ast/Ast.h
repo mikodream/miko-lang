@@ -423,6 +423,14 @@ public:
     BlockStmt& body();
     bool isPublic() const;
     void setPublic(bool isPublic);
+    // True for `extern fn name(params): ret;` - a declaration of a function defined
+    // elsewhere. It carries a signature and no body, so the type checker treats it
+    // like any other function while the code generator must refuse it rather than
+    // emit a definition. Kept as a flag on FunctionDecl rather than a separate node
+    // because every signature-shaped consumer (arity, argument types, return type)
+    // applies unchanged; only the lowering differs.
+    bool isExtern() const;
+    void setExtern(bool isExtern);
 
 private:
     std::string name_;
@@ -430,6 +438,7 @@ private:
     std::string returnType_;
     std::unique_ptr<BlockStmt> body_;
     bool isPublic_ = false;
+    bool isExtern_ = false;
 };
 
 class Program final : public AstNode {

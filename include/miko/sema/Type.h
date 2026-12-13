@@ -16,6 +16,12 @@ enum class TypeKind {
     F64,
     Bool,
     String,
+    // A raw address. Deliberately not reachable from any numeric type: a pointer is
+    // not an integer, and canImplicitlyConvert's per-direction list refuses every
+    // ptr <-> number and ptr <-> string pairing by falling through to `return false`.
+    // Equal to no other type but itself, so `let p: ptr = 0;` and `let n: i64 = p;`
+    // are both compile errors rather than silently-true arithmetic.
+    Ptr,
     Struct,
     Enum,
     Vec

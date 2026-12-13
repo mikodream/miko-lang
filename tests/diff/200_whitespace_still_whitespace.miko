@@ -1,0 +1,27 @@
+// TAB, CR, LF and space are whitespace and must stay whitespace. This is the
+// reverse constraint for 202_control_byte_is_not_whitespace.
+//
+// T100 narrowed lexer.miko's is_space from `ch <= ' '` to four characters. That is a
+// change in the direction of rejecting more, and rejecting more is exactly the kind
+// of fix that can satisfy its own criterion by over-tightening: an is_space that
+// dropped TAB would reject this program and 202 would still pass. So the four
+// characters get their own case, and it asserts acceptance rather than rejection.
+//
+// All four appear below, in the positions where they matter:
+//   - TAB between tokens, between statements, and inside a function body;
+//   - CR and LF together as Windows line endings;
+//   - runs of spaces before a statement and around operators.
+//
+// The program also prints a value, so this is not merely "the parser tolerated it":
+// if whitespace handling mangled the token stream, the answer changes. `6` is
+// written out as a literal expectation rather than compared against another engine,
+// because the point is that this computes 6 for any engine that reads it correctly.
+//
+// Expectations are per-engine identical: all three engines run this and must print 6.
+fn main() {
+	let	a	:	i64	=	6	;
+	
+    let    b:   i64   =   3;
+    
+	print(to_string_i64(a + b - 3));
+}

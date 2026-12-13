@@ -73,8 +73,162 @@ pub fn append_token(stream: string, kind: string, text: string, line: i64): stri
     return append_str(stream, piece);
 }
 
+// The 256 bytes in order, so a character's code is the index where it appears.
+//
+// Miko has no char -> i64 builtin (docs/TYPE_RULES.md records that gap) and
+// `to_string_char` takes a char, not an integer: passing an i64 is a compile
+// error ("cannot convert 'i64' to 'i32' in native codegen"). So the code is
+// recovered by lookup instead of by arithmetic. Every byte is spelled with the
+// \xNN escape, which the lexer already supports, so the table is 256 chars long
+// and holds a control byte and a high byte as readily as 'A'.
+//
+// Verified: for all 0..255, exactly one index matches, and it is the byte itself.
+fn byte_table(): string {
+    return "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F"
+        + "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F"
+        + "\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2A\x2B\x2C\x2D\x2E\x2F"
+        + "\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3A\x3B\x3C\x3D\x3E\x3F"
+        + "\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4A\x4B\x4C\x4D\x4E\x4F"
+        + "\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5A\x5B\x5C\x5D\x5E\x5F"
+        + "\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6A\x6B\x6C\x6D\x6E\x6F"
+        + "\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7A\x7B\x7C\x7D\x7E\x7F"
+        + "\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8A\x8B\x8C\x8D\x8E\x8F"
+        + "\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9A\x9B\x9C\x9D\x9E\x9F"
+        + "\xA0\xA1\xA2\xA3\xA4\xA5\xA6\xA7\xA8\xA9\xAA\xAB\xAC\xAD\xAE\xAF"
+        + "\xB0\xB1\xB2\xB3\xB4\xB5\xB6\xB7\xB8\xB9\xBA\xBB\xBC\xBD\xBE\xBF"
+        + "\xC0\xC1\xC2\xC3\xC4\xC5\xC6\xC7\xC8\xC9\xCA\xCB\xCC\xCD\xCE\xCF"
+        + "\xD0\xD1\xD2\xD3\xD4\xD5\xD6\xD7\xD8\xD9\xDA\xDB\xDC\xDD\xDE\xDF"
+        + "\xE0\xE1\xE2\xE3\xE4\xE5\xE6\xE7\xE8\xE9\xEA\xEB\xEC\xED\xEE\xEF"
+        + "\xF0\xF1\xF2\xF3\xF4\xF5\xF6\xF7\xF8\xF9\xFA\xFB\xFC\xFD\xFE\xFF";
+}
+
+fn code_of(ch: char): i64 {
+    let table = byte_table();
+    let k: i64 = 0;
+    while k < 256 {
+        if char_at(table, k) == ch {
+            return k;
+        }
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+
+fn hex_digit_of(nibble: i64): string {
+    return substring("0123456789ABCDEF", nibble, 1);
+}
+
+// The payload for a byte no grammar rule accepts.
+//
+// This used to be the fixed text "<char>", on the reasoning that the payload
+// carried no meaning past "this byte was rejected". That reasoning was wrong in
+// two ways that cost a wrong answer rather than a diagnostic:
+//
+//   1. A diagnostic could not name WHICH byte. `let a & b` and `let a @ b`
+//      produced identical streams, so no layer could tell them apart.
+//   2. "<char>" is not inert text. It carries '<' and '>', and those are the
+//      comparison operators, so any pass that rebuilds an expression from token
+//      text re-lexes the placeholder as `1 < char > 2` - a legal comparison
+//      chain. Measured: `let a: i64 = 6; let b: i64 = 3; print(a & b);` emitted
+//      `icmp slt` + `icmp sgt` and printed `false`, with no diagnostic at all.
+//
+// The payload is now the byte's own spelling: the character itself when it is
+// printable ASCII, otherwise \xNN. Printable bytes stay readable in a diagnostic
+// ("invalid token '&'"), and every byte stays inert - \x26 contains no operator.
+//
+// Raw bytes are deliberately NOT used for the rest: a raw 0x7F or a high byte in
+// the payload would break the one-token-one-line invariant this file documents,
+// and encode_text already knows how to carry a backslash.
+pub fn invalid_payload(value: char): string {
+    let code = code_of(value);
+    if code < 0 {
+        return "\\x00";
+    }
+    // Printable ASCII keeps its own spelling, so a diagnostic can say
+    // "invalid token '&'" - the thing the reader actually typed. Everything else
+    // becomes \xNN, which is inert and printable whichever byte it came from.
+    if code >= 32 && code < 127 {
+        return substring(byte_table(), code, 1);
+    }
+    let high = code / 16;
+    let low = code % 16;
+    return "\\x" + hex_digit_of(high) + hex_digit_of(low);
+}
+
 pub fn append_char_token(stream: string, kind: string, value: char, line: i64): string {
-    // Only reached for characters no grammar rule accepts; the payload carries
-    // no meaning past "this byte was rejected", so the rendering is fixed.
-    return append_token(stream, kind, "<char>", line);
+    return append_token(stream, kind, invalid_payload(value), line);
+}
+
+fn find_bar(text: string, start: i64): i64 {
+    let i = start;
+    let n = len(text);
+    while i < n {
+        if char_at(text, i) == '|' {
+            return i;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn dec_of(text: string): i64 {
+    let n = len(text);
+    let i: i64 = 0;
+    let value: i64 = 0;
+    while i < n {
+        let ch = char_at(text, i);
+        if ch >= '0' && ch <= '9' {
+            value = value * 10 + (ch - '0');
+        }
+        i = i + 1;
+    }
+    return value;
+}
+
+// The first Invalid token in `stream`, as "invalid token '<byte>' @<line>", or ""
+// when there is none.
+//
+// This is the check that was missing. The lexer has always emitted Invalid tokens
+// and nothing ever consumed them: parser.miko's token_label copies the payload into
+// the expression text and every later pass works on that text, so an invalid byte
+// did not stop the program - it changed what the program meant. Measured before
+// this existed: `let a: i64 = 6; let b: i64 = 3; print(a & b);` compiled, linked,
+// ran, and printed `false`.
+//
+// Reading the stream once, here, is deliberately not a check inside parse_program.
+// A parser check covers only the grammar positions that parser happens to visit;
+// this covers every byte the lexer rejected, wherever it appeared - top level,
+// statement, expression, type annotation, struct field. It also keeps the fix out
+// of parser.miko's control flow, which has no failure channel (T24) and would have
+// turned a rejection into a printed line followed by more parsing.
+//
+// The message names the byte the way the reader typed it: printable ASCII as
+// itself, everything else as \xNN. "invalid token" alone leaves the reader to find
+// the byte by eye, which is part of what made the original defect expensive.
+pub fn first_invalid(stream: string): string {
+    let n = len(stream);
+    let i: i64 = 0;
+    while i < n {
+        let kind_end = find_bar(stream, i);
+        if kind_end >= n {
+            return "";
+        }
+        let len_end = find_bar(stream, kind_end + 1);
+        let line_end = find_bar(stream, len_end + 1);
+        if len_end >= n || line_end >= n {
+            return "";
+        }
+        let kind = substring(stream, i, kind_end - i);
+        let text_len = dec_of(substring(stream, kind_end + 1, len_end - kind_end - 1));
+        let line = dec_of(substring(stream, len_end + 1, line_end - len_end - 1));
+        let text = substring(stream, line_end + 1, text_len);
+        if kind == "Invalid" {
+            return "invalid token '" + text + "' @" + number_to_text(line);
+        }
+        i = line_end + 1 + text_len;
+        if i < n && char_at(stream, i) == '\n' {
+            i = i + 1;
+        }
+    }
+    return "";
 }

@@ -714,6 +714,14 @@ void FunctionDecl::setPublic(bool isPublic) {
     isPublic_ = isPublic;
 }
 
+bool FunctionDecl::isExtern() const {
+    return isExtern_;
+}
+
+void FunctionDecl::setExtern(bool isExtern) {
+    isExtern_ = isExtern;
+}
+
 Program::Program(std::vector<std::unique_ptr<FunctionDecl>> functions) : functions_(std::move(functions)) {
 }
 

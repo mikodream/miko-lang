@@ -312,6 +312,12 @@ private:
             return llvm::Type::getInt1Ty(context_);
         case TypeKind::String:
             return llvm::PointerType::get(context_, 0);
+        case TypeKind::Ptr:
+            // A raw address lowers to the same LLVM type a string does, and that
+            // coincidence is exactly why the two must not be interconvertible: the
+            // IR cannot tell them apart, so only the type checker can. See
+            // canImplicitlyConvert, which refuses both directions.
+            return llvm::PointerType::get(context_, 0);
         case TypeKind::Enum:
             return llvm::Type::getInt32Ty(context_);
         case TypeKind::Vec:
@@ -352,6 +358,14 @@ private:
         }
         if (type.kind() == TypeKind::String) {
             return createManagedString("");
+        }
+        // A raw pointer zeroes to LLVM null, NOT to the empty managed string. The
+        // string branch above exists because a null pointer is not a miko string -
+        // miko_str_len would read the eight bytes before it - so a `ptr` must not
+        // take that branch. Null is both the correct zero and the only value for
+        // which `let p: ptr; let q: ptr; p == q` is true without touching memory.
+        if (type.kind() == TypeKind::Ptr) {
+            return llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0));
         }
         throw std::runtime_error("cannot create default value for type '" + type.name() + "'");
     }
@@ -639,7 +653,17 @@ private:
 
             auto* functionType = llvm::FunctionType::get(llvmType(loweredReturnType), llvmParameters, false);
             const std::string llvmFunctionName = canonicalEntryFunctionName(function.name());
-            auto* llvmFunction = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, llvmFunctionName, module_.get());
+            // An extern declaration may name a symbol this module already declares for
+            // its own runtime - `malloc` is declared in declareRuntime, and
+            // `miko_str_len` and friends likewise. Creating a second function with the
+            // same name does not fail: LLVM renames it to `malloc.1`, so the emitted
+            // module has two declarations and the CALL binds to the renamed one, which
+            // nothing links against. Reusing the existing declaration keeps the call
+            // pointing at the real symbol.
+            llvm::Function* llvmFunction = module_->getFunction(function.name());
+            if (llvmFunction == nullptr || !function.isExtern()) {
+                llvmFunction = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, llvmFunctionName, module_.get());
+            }
 
             std::size_t index = 0;
             for (auto& argument : llvmFunction->args()) {
@@ -656,6 +680,21 @@ private:
 
     void defineFunctions(const Program& program) {
         for (const auto& functionPtr : program.functions()) {
+            // An extern declaration has no body, so there is nothing to define. It was
+            // already created as a declaration by declareFunctions above, under its own
+            // bare name, and external linkage - so calling it resolves to the symbol
+            // the C runtime exports (`malloc`, not a module-prefixed name).
+            //
+            // Skipping here is correct precisely BECAUSE the declaration already
+            // exists. Skipping it without declaring it first would have been the bug
+            // this comment's predecessor guarded: before that guard, this loop emitted
+            // `define ... @malloc() { ret }` - an empty definition of a libc function,
+            // which linked, ran, and returned the empty body's value with no diagnostic
+            // anywhere. That is T100's and T110's shape: accept, produce a wrong
+            // artifact, say nothing.
+            if (functionPtr->isExtern()) {
+                continue;
+            }
             defineFunction(*functionPtr);
         }
     }
@@ -1680,6 +1719,26 @@ private:
         if ((op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=")
             && left.type.kind() == TypeKind::String && right.type.kind() == TypeKind::String) {
             return emitStringCompare(op, left.value, right.value);
+        }
+
+        // Two raw addresses compare as addresses: icmp on the pointers themselves.
+        //
+        // This sits ABOVE commonType rather than inside it, mirroring how string is
+        // handled one block up, for the same reason: commonType is a numeric-promotion
+        // function, and a pointer comparison is not a numeric operation. Routing `ptr`
+        // through commonType made it fall into that function's non-numeric rejection
+        // (`!left.isNumeric()` -> Unknown), after which this builder's isUnknown guard
+        // threw "operator '==' cannot be lowered for 'ptr' and 'ptr'".
+        //
+        // Keeping commonType ignorant of `ptr` also keeps it honest: the one job it has
+        // is choosing a wider numeric type, and there is no widening between two
+        // addresses. Only == and != are offered here, matching the type checker, which
+        // refuses `<` and friends on ptr because two addresses have no defined order in
+        // C. That refusal lives in the front ends, so this branch never sees them.
+        if ((op == "==" || op == "!=")
+            && left.type.kind() == TypeKind::Ptr && right.type.kind() == TypeKind::Ptr) {
+            if (op == "==") return {builder_.CreateICmpEQ(left.value, right.value), Type(TypeKind::Bool)};
+            return {builder_.CreateICmpNE(left.value, right.value), Type(TypeKind::Bool)};
         }
 
         Type type = commonType(left.type, right.type);

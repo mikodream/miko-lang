@@ -1,7 +1,19 @@
 import "token.miko" as token;
 
 fn is_space(ch: char): bool {
-    return ch <= ' ';
+    // Four characters, not `ch <= ' '`.
+    //
+    // `ch <= ' '` made every byte 0x00..0x20 whitespace, so 0x01, 0x07, 0x0B and
+    // 0x0C were swallowed with no token at all - not even an Invalid one. A source
+    // file with a stray 0x01 in it lexed to exactly the stream of the same file
+    // without it, and self compiled it while both C++ engines rejected it
+    // ("invalid token ... Invalid"). Whitespace that leaves no trace cannot be
+    // diagnosed.
+    //
+    // This is the C++ frontend's list (src/lexer/Lexer.cpp:227): space, CR, TAB,
+    // LF. Vertical tab and form feed are NOT whitespace in this language, and after
+    // this change they reach the Invalid path where they can be named.
+    return ch == ' ' || ch == '\r' || ch == '\t' || ch == '\n';
 }
 
 fn is_digit(ch: char): bool {
