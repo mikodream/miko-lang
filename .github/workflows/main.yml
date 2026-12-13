@@ -96,6 +96,14 @@ jobs:
       # long comments there about why the release archive rather than the
       # installer, and why 22.1.8 rather than 23.x.
       # ---------------------------------------------------------------------
+      # The C runtime, before anything is built: it is a separate translation unit
+      # with its own tests, and a defect there makes every later reading suspect.
+      - name: Runtime resource lifecycle
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\runtime-resource-test.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "runtime resource lifecycle test failed" }
+
       - name: Cache LLVM (Windows)
         id: llvm-cache
         uses: actions/cache@v4
@@ -107,12 +115,28 @@ jobs:
         if: steps.llvm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.tar.xz'
+          # The asset is clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz. There is
+          # no LLVM-22.1.8-win64.tar.xz: for this version the only other Windows
+          # artefact is an .exe installer, and that installer is the thing gate.yml's
+          # comment rules out, because it publishes a clang-only tree whose
+          # lib/cmake/llvm holds LLVMConfigExtensions.cmake and no LLVMConfig.cmake.
+          #
+          # A wrong name here returns 404, and Invoke-WebRequest turns that into a
+          # page of HTML written to the archive path rather than an exception, so the
+          # first version of this step failed at tar with "not in xz format" instead of
+          # naming the URL. curl --fail is used for that reason: a non-2xx is an error,
+          # and the message is about the download.
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz"
           $archive = Join-Path $env:RUNNER_TEMP "llvm.tar.xz"
-          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
-          # The archive contains a single top-level LLVM-22.1.8-win64 directory.
+          Write-Host "downloading $url"
+          curl.exe -L --fail --retry 3 --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "LLVM download failed: $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path C:\llvm | Out-Null
-          tar -xJf $archive -C C:\llvm --strip-components=1
+          # -xf, not -xJf: bsdtar detects the compression, and naming it explicitly is
+          # how the zstd archives fail with "Frame requires too much memory to decode".
+          tar -xf $archive -C C:\llvm --strip-components=1
+          if ($LASTEXITCODE -ne 0) { throw "LLVM extraction failed: $LASTEXITCODE" }
+          Remove-Item $archive -Force
           if (-not (Test-Path 'C:\llvm\lib\cmake\llvm\LLVMConfig.cmake')) {
             throw "LLVMConfig.cmake missing from the extracted archive"
           }
@@ -120,13 +144,26 @@ jobs:
       - name: Locate LLVM and MinGW (Windows)
         shell: pwsh
         run: |
-          $found = $null
-          foreach ($candidate in @('C:\llvm\lib\cmake\llvm', "$env:ProgramFiles\LLVM\lib\cmake\llvm")) {
-            if (Test-Path (Join-Path $candidate 'LLVMConfig.cmake')) { $found = $candidate; break }
-          }
-          if (-not $found) { throw "no LLVMConfig.cmake found" }
+          $found = "C:\llvm\lib\cmake\llvm"
+          if (-not (Test-Path (Join-Path $found "LLVMConfig.cmake"))) { throw "LLVMConfig.cmake missing from the archive layout" }
+          Write-Host "LLVM_DIR=$found"
           "LLVM_DIR=$found" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "C:\llvm\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+          # difftest links the emitted IR with gcc, which LLVM does not provide. Without
+          # it the differential suite reports ENV_UNREADY and the job fails on a missing
+          # comparator rather than on the code.
+          choco install mingw --yes --no-progress
+          "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # The perf label includes the cross-language benchmark, which exits 78
+      # (ENV_UNREADY) without Go and Rust present. Pinned, because a benchmark number
+      # is only comparable to another number from the same compiler version.
+      - name: Install Go and Rust for the cross-language benchmarks
+        shell: pwsh
+        run: |
+          choco install golang --version=1.25.6 --yes --no-progress
+          choco install rust-ms --version=1.98.0 --yes --no-progress
           "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: Report toolchain
@@ -135,7 +172,11 @@ jobs:
           Write-Host "=== cmake ==="; cmake --version | Select-Object -First 1
           Write-Host "=== clang ==="; clang --version | Select-Object -First 1
           Write-Host "=== gcc ===";  gcc --version   | Select-Object -First 1
-          Write-Host "=== llvm-config ==="; & (Join-Path (Split-Path $env:LLVM_DIR -Parent) '..\bin\llvm-config.exe') --version
+          foreach ($tool in @('llvm-config', 'go', 'rustc')) {
+            $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+            if ($cmd) { Write-Host "=== $tool ==="; & $cmd.Source --version 2>&1 | Select-Object -First 1 }
+            else { Write-Host "=== $tool === absent" }
+          }
 
       # ---------------------------------------------------------------------
       # Build. Two stages, because the third engine is the compiler this commit
@@ -213,6 +254,15 @@ jobs:
         run: |
           pwsh -NoProfile -File tools\bootstrap.ps1 -RepoRoot .
           if ($LASTEXITCODE -ne 0) { throw "bootstrap did not converge" }
+
+      # What each front end rejects, and what it says. Separate from difftest because
+      # that harness compares programs that compile; this one is about the ones that
+      # must not.
+      - name: Front-end rejection contract
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tests\frontend\run.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "front-end regression suite failed: $LASTEXITCODE" }
 
       - name: Debug information reaches the IR and the executable
         shell: pwsh
