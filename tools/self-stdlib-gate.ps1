@@ -25,6 +25,11 @@
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$Compiler = '',
+    # Where the compiler writes its intermediates. It defaults inside the repository, but a
+    # read-only or sandboxed checkout cannot write there and the compiler then fails with
+    # "failed to open file ... for writing" - which says nothing about the module under test.
+    # Point this elsewhere when the default is not writable.
+    [string]$OutDir = '',
     # Report the observed state of every module and do not compare it with the table. Used
     # when establishing or deliberately updating the table.
     [switch]$ObserveOnly
@@ -61,8 +66,12 @@ if ($versionText -notmatch 'miko-implemented') {
 }
 
 $stdlibDir = Join-Path $RepoRoot 'stdlib/core'
-$outDir = Join-Path $RepoRoot 'out/self-stdlib-gate'
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+if (-not $OutDir) { $OutDir = Join-Path $RepoRoot 'out/self-stdlib-gate' }
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+# The compiler also uses TMP for its intermediates, and a sandboxed checkout may not be able to
+# write there either - the same failure, with the same misleading shape.
+$env:TMP = $OutDir
+$env:TEMP = $OutDir
 
 # The table. `Expect` is one of:
 #
@@ -82,7 +91,7 @@ $expectations = @(
 
 function Invoke-Module {
     param([string]$Path, [string]$Name)
-    $prefix = Join-Path $outDir $Name
+    $prefix = Join-Path $OutDir $Name
     $outFile = & $Compiler $Path $prefix 2>&1 | Out-String
     $exit = $LASTEXITCODE
     $irExists = Test-Path "$prefix.ll"
@@ -102,6 +111,12 @@ function Invoke-Module {
     }
     if ($outFile -match 'stdio\.h|subsystem must be defined|LTO requires|m\.lib|could not open') {
         return @{ State = 'environment'; Detail = (($outFile -split "`r?`n" | Where-Object { $_ -match 'error|fatal' } | Select-Object -First 1) -replace '\s+', ' ').Trim() }
+    }
+    # The compiler cannot create its intermediate files where it was pointed. That is the
+    # directory, not the language: a read-only or sandboxed out/ produces exactly this, and
+    # calling it "unknown" would send a reader looking for a backend defect.
+    if ($outFile -match "failed to open file .* for writing|failed to write LLVM IR") {
+        return @{ State = 'environment'; Detail = (($outFile -split "`r?`n" | Where-Object { $_ -match 'failed to' } | Select-Object -First 1) -replace '\s+', ' ').Trim() }
     }
     return @{ State = 'unknown'; Detail = (($outFile -split "`r?`n" | Select-Object -First 1) -replace '\s+', ' ').Trim() }
 }

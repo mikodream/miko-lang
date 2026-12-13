@@ -2399,6 +2399,34 @@ fn tc_type_holds_pointer(type_text: string, structs: string): bool {
 //
 // Three of those are fixed by keeping the type as written at the call site. If you are here
 // to add a fourth reduction, the answer is probably tc_vec_elem_type instead.
+// The refusal for a vec, worded by tier. One function so the words live in one place.
+//
+// There are three places a vec can be refused - a Let declaration, a return type, and the
+// codegen backstop - and the first two now call this. Before it existed the text was typed
+// out at each site, and two of them had already drifted: the standard library's two modules
+// reported the same tier in different words depending on whether the vec was a variable or a
+// return type. That is the "second contract" shape this project has recorded four times.
+//
+// Which tier, and why the test is not "does the element hold a pointer":
+//
+//   tier A/B  a pointer-free element, or `string`. Every element of a vec<string> is a
+//             pointer of the same shape, so one generic callback (miko_gc_scan_vec) marks
+//             them all. This is a GAP: the code generation is missing.
+//   tier C    a struct holding a pointer, or a vec of vecs. The pointer offsets inside an
+//             element are known only to that element's type, so each needs its own callback.
+//             This is a BOUNDARY, and 44_vec_struct_element_rejected measured the cost of
+//             getting it wrong (376 instead of 175, one collection).
+//
+// The distinction is the element's pointer LAYOUT being uniform, not the presence of
+// pointers. `string` holds one and is supported.
+fn tc_vec_refusal(elem: string, structs: string): string {
+    let uniform = elem == "string" || !tc_type_holds_pointer(elem, structs);
+    if !uniform {
+        return "vec<" + elem + "> is not GC-safe in the self-hosted backend: an element that holds managed pointers needs a per-type scan callback, and only string elements and pointer-free elements can be wired up (P0-STD-003)";
+    }
+    return "vec<" + elem + "> is not available in the self-hosted backend yet: this element type is one that can be supported, and the code generation is what is missing (P0-STD-003, a gap rather than a boundary)";
+}
+
 fn tc_declared_type(type_text: string): string {
     let t = trim_line(type_text);
     if t == "" {
@@ -2950,6 +2978,29 @@ fn check_types(tree: string): string {
             } else {
                 cur_ret = tc_declared_type(raw_ret);
             }
+            // A vec RETURN TYPE is refused here, with the same words the Let branch uses.
+            //
+            // Without this, a function returning `vec<string>` got as far as codegen and was
+            // refused there, by codegen_ll, in different language ("'vec < string >' is a vec,
+            // which the self-hosted backend does not support yet"). Two phrasings of one
+            // refusal, for the same tier, in the same backend - and a reader comparing two
+            // modules of the standard library would see two different stories:
+            //
+            //     string.miko       vec<string> is not available ... a gap rather than a boundary
+            //     collections.miko  codegen_ll: 'vec < string >' is a vec ...
+            //
+            // collections.miko is blocked by map_keys(), whose return type is vec<string> - a
+            // return type, not a declaration, which is why it took the other path. Refusing it
+            // where the type is written keeps one refusal in one place, and keeps the tier in
+            // the message, which codegen_ll cannot know (it has no struct table).
+            //
+            // codegen_ll keeps its own vec guard as a backstop: a vec can also arrive there by
+            // a route this check does not cover, and a backstop that says the wrong words is
+            // better than an "unknown type" that reads like a compiler bug.
+            let ret_elem = tc_vec_elem_type(raw_ret);
+            if ret_elem != "" {
+                return at_node(tc_vec_refusal(ret_elem, structs), tree, i);
+            }
         }
 
         if imp_starts(line, "While") || imp_starts(line, "For") {
@@ -3030,11 +3081,7 @@ fn check_types(tree: string): string {
                         // states in its own diagnostic, and it is why the test below is
                         // "is this string or pointer-free" rather than "does this hold a
                         // pointer".
-                        let uniform = vec_elem == "string" || !tc_type_holds_pointer(vec_elem, structs);
-                        if !uniform {
-                            return at_node("vec<" + vec_elem + "> is not GC-safe in the self-hosted backend: an element that holds managed pointers needs a per-type scan callback, and only string elements and pointer-free elements can be wired up (P0-STD-003)", tree, i);
-                        }
-                        return at_node("vec<" + vec_elem + "> is not available in the self-hosted backend yet: this element type is one that can be supported, and the code generation is what is missing (P0-STD-003, a gap rather than a boundary)", tree, i);
+                        return at_node(tc_vec_refusal(vec_elem, structs), tree, i);
                     }
                     return at_node("unknown type '" + want + "' for variable '" + name + "'", tree, i);
                 }
