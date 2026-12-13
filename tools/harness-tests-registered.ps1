@@ -68,7 +68,9 @@ $labels = [ordered]@{
     # "needs no compiler, only a packaged tree" - and the new test needs dist/miko, which
     # packaging tests already read, so the semantic holds.
     'packaging'             = 5
-    'harness-selftest'      = 21
+    # 21 -> 22: T91b added miko_link_sdk_diagnosis. That label's semantic holds - the test
+    # injects stub compilers and needs no build tree.
+    'harness-selftest'      = 22
     'perf'                  = 5
     'bootstrap-c'           = 18
     'fast'                  = 18

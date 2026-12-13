@@ -1617,6 +1617,33 @@ set_tests_properties(miko_release_provenance PROPERTIES
     LABELS packaging
 )
 
+# T91b: an incomplete Windows SDK must be named, not reported as "no C compiler".
+#
+# The defect: clang's MSVC driver takes the newest directory under Include\ by NAME without
+# checking that it is complete, so on a multi-version layout whose newest directory lacks
+# ucrt\ it searches that directory and reports 'stdio.h' file not found - which reads as
+# "this machine has no C compiler" when the truth is "an incomplete SDK version was
+# selected". WindowsSdkDir and WindowsSDKVersion do not override the choice (measured).
+#
+# The test injects stub compilers rather than fixture SDK trees, and that is a measured
+# decision rather than a shortcut: clang reads KitsRoot10 from the registry and ignores every
+# environment variable that might redirect it, so a fixture SDK cannot influence what clang
+# does. What CAN be injected is the compiler - and the link script learns about the SDK only
+# from the messages clang prints. A stub emitting the exact diagnostics therefore exercises
+# the real logic on any machine, broken or not. See the test's header.
+#
+# On `harness-selftest` because it needs no compiler and no build tree: the stubs are written
+# by the test. Cheap (~1 s). No SKIP_RETURN_CODE, per the rule stated above this block.
+add_test(NAME miko_link_sdk_diagnosis
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/link-sdk-diagnosis-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_link_sdk_diagnosis PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 180
+    LABELS harness-selftest
+)
+
 # The registration itself is asserted, because "registered" is the property that keeps the
 # other three from silently disappearing. Reading it back through ctest -N is the point:
 # the question is what ctest sees, not what this file intends. A test removed from a list

@@ -105,5 +105,134 @@ rem - the same shape as MIKO_OPT above.
 set "MIKO_LTO_FLAGS="
 if defined MIKO_LTO if not "%MIKO_LTO%"=="0" set "MIKO_LTO_FLAGS=-flto -fuse-ld=lld"
 
-"%MIKO_CC%" %MIKO_OPT% %MIKO_LTO_FLAGS% -g -w "%~1" "%MIKO_RUNTIME%" -o "%~2"
-exit /b %ERRORLEVEL%
+rem ---- run the link, and diagnose one specific failure -------------------------------
+rem
+rem The link is attempted exactly as before. Only if it fails AND the failure is a
+rem missing standard header do we add anything, and what we add is a sentence - never a
+rem different command line.
+rem
+rem The defect this addresses (T91b, measured 2026-12-14 on this host):
+rem
+rem   Include\10.0.28000.0   has km\ shared\ um\  but NO ucrt\      <- newest by name
+rem   Include\10.0.26100.0   complete
+rem
+rem   clang's MSVC driver takes the newest DIRECTORY NAME and does not check whether it
+rem   is complete. Neither WindowsSdkDir nor WindowsSDKVersion overrides that - measured.
+rem   So clang searches 28000, finds no ucrt\, and reports
+rem
+rem       fatal error: 'stdio.h' file not found
+rem
+rem   which reads as "this machine has no C compiler". It has one. It selected an
+rem   incomplete SDK directory. A wrong diagnosis is the defect; the missing header is
+rem   the symptom.
+rem
+rem Why this DIAGNOSES rather than FALLS BACK to the complete 26100, which is
+rem implementable (measured: setting INCLUDE and LIB to the 26100 paths makes the link
+rem succeed). Falling back would require pointing INCLUDE at MSVC's include directory,
+rem because ucrt\corecrt.h needs vcruntime.h and that ships with Visual Studio, not with
+rem the SDK - measured: SDK-only INCLUDE fails with "'vcruntime.h' file not found".
+rem That is precisely the Visual Studio dependency this script's header says was
+rem deliberately removed. Quietly reintroducing it, on a code path nobody asked for,
+rem to work around a diagnosis problem, would be the same class of mistake as the
+rem vcvars call that header describes.
+rem
+rem The preference for the target clang would choose over one it can satisfy is T101 and
+rem is deliberately NOT changed here: a user who hits this failure must first be told
+rem what happened, before anything switches linker behaviour underneath them.
+rem
+rem `call` before the compiler, because MIKO_CC is user-settable and may name a batch file.
+rem
+rem A .bat invoked without `call` transfers control instead of returning: its `exit /b`
+rem leaves the CALLER, so this script would stop at the compiler's exit code and never reach
+rem the diagnosis below. Measured 2026-12-14 - a .bat MIKO_CC made the whole diagnostic
+rem unreachable, which looked like "the diagnosis does not work" rather than "the invocation
+rem form is wrong for this kind of MIKO_CC".
+rem
+rem `call` on a real .exe is a no-op (measured: clang.exe via call returns control normally
+rem and the output is captured), so this is free for the overwhelmingly common case and
+rem correct for the other one. The alternative - documenting "MIKO_CC must not be a .bat" -
+rem would be a constraint with no observable reason, of exactly the kind that gets violated
+rem and then blamed on the script.
+call "%MIKO_CC%" %MIKO_OPT% %MIKO_LTO_FLAGS% -g -w "%~1" "%MIKO_RUNTIME%" -o "%~2"
+set "MIKO_LINK_RC=%ERRORLEVEL%"
+if "%MIKO_LINK_RC%"=="0" exit /b 0
+
+rem Only a missing standard header is diagnosed. Every other failure is passed through
+rem untouched, because a diagnostic that fires on unrelated failures is noise, and noise
+rem teaches readers to skip this script's output.
+set "MIKO_INCLOG=%TEMP%\miko-link-inc-%RANDOM%%RANDOM%.txt"
+set "MIKO_UCRTLOG=%TEMP%\miko-link-ucrt-%RANDOM%%RANDOM%.txt"
+rem Same `call` reasoning as the link line above: MIKO_CC may be a .bat.
+call "%MIKO_CC%" -c "%MIKO_RUNTIME%" -o nul -v > "%MIKO_INCLOG%" 2>&1
+
+rem Two-stage findstr over FILES rather than echo-ing each line into a pipe.
+rem
+rem The obvious form - `for /f ... do ( echo %%L | findstr ... && set ... )` - is wrong here
+rem twice over, and both ways were measured on 2026-12-14:
+rem
+rem   1. A path containing a closing parenthesis terminates the parenthesised block. The
+rem      real SDK lives under "C:\Program Files (x86)\..." - so the loop body ended at
+rem      "(x86)" and the assignment never ran.
+rem   2. echo-ing a line that itself contains double quotes and backslashes re-quotes it
+rem      through the pipe, so the pattern stops matching.
+rem
+rem Filtering the FILE sidesteps both: no per-line echo, and no block for a ")" to close.
+findstr /i /c:"ignoring nonexistent directory" "%MIKO_INCLOG%" > "%MIKO_UCRTLOG%" 2>nul
+if errorlevel 1 goto :miko_no_sdk_diagnosis
+findstr /i /c:"ucrt" "%MIKO_UCRTLOG%" > "%MIKO_UCRTLOG%.2" 2>nul
+if errorlevel 1 goto :miko_cleanup_no_diagnosis
+set "MIKO_UCRTLINE="
+for /f "usebackq delims=" %%L in ("%MIKO_UCRTLOG%.2") do if not defined MIKO_UCRTLINE set "MIKO_UCRTLINE=%%L"
+del "%MIKO_INCLOG%" "%MIKO_UCRTLOG%" "%MIKO_UCRTLOG%.2" >nul 2>&1
+goto :miko_have_sdk_diagnosis
+
+:miko_no_sdk_diagnosis
+del "%MIKO_INCLOG%" "%MIKO_UCRTLOG%" >nul 2>&1
+exit /b %MIKO_LINK_RC%
+
+:miko_cleanup_no_diagnosis
+del "%MIKO_INCLOG%" "%MIKO_UCRTLOG%" "%MIKO_UCRTLOG%.2" >nul 2>&1
+exit /b %MIKO_LINK_RC%
+
+:miko_have_sdk_diagnosis
+if not defined MIKO_UCRTLINE exit /b %MIKO_LINK_RC%
+
+rem Recover the directory clang CHOSE from clang's own output, rather than scanning the
+rem disk and guessing. Scanning would be a second opinion about which version is newest,
+rem and a second opinion that disagrees with clang is worse than none: the message would
+rem name a directory that is not the one that caused the failure.
+rem
+rem MIKO_UCRTLINE looks like (the quotes are part of the line):
+rem   ignoring nonexistent directory "C:\...\Windows Kits\10\Include\10.0.28000.0\ucrt"
+set "MIKO_SDKINC=!MIKO_UCRTLINE:*directory =!"
+set "MIKO_SDKINC=!MIKO_SDKINC:~1,-1!"
+set "MIKO_VERDIR=!MIKO_SDKINC:\ucrt=!"
+for %%A in ("!MIKO_VERDIR!") do set "MIKO_SDKVER=%%~nxA"
+rem The Include\ directory three levels up: <root>\Include\<version> -> <root>\Include
+for %%A in ("!MIKO_VERDIR!\..") do set "MIKO_INCDIR=%%~fA"
+
+>&2 echo miko: the link failed because the Windows SDK headers are incomplete.
+>&2 echo miko:
+>&2 echo miko:   clang selected:  !MIKO_VERDIR!
+>&2 echo miko:   which has no:   ucrt\
+>&2 echo miko:
+>&2 echo miko: This is not a missing C compiler. A clang was found at "!MIKO_CC!" and it
+>&2 echo miko: ran; it picked the newest directory under Include\ and that directory is
+>&2 echo miko: incomplete. clang does not check for completeness and does not let
+>&2 echo miko: WindowsSDKVersion override the choice - so it searched a directory that has
+>&2 echo miko: no C runtime headers and reported 'stdio.h' file not found.
+>&2 echo miko:
+>&2 echo miko: To fix it, do one of these:
+>&2 echo miko:
+>&2 echo miko:   1. Repair or remove the incomplete SDK version. Everything under
+>&2 echo miko:      !MIKO_INCDIR!\!MIKO_SDKVER!\ belongs to one SDK
+>&2 echo miko:      install; a complete one has ucrt\, um\, shared\ and winrt\.
+>&2 echo miko:
+>&2 echo miko:   2. Run from a Visual Studio developer prompt (vcvars64.bat). It sets
+>&2 echo miko:      INCLUDE and LIB explicitly, which takes precedence over clang's own
+>&2 echo miko:      search and masks this selection.
+>&2 echo miko:
+>&2 echo miko:   3. Use llvm-mingw instead, which carries its own C runtime and headers
+>&2 echo miko:      and does not read the Windows SDK at all. Set MIKO_CC to its clang.
+>&2 echo miko:
+exit /b %MIKO_LINK_RC%
