@@ -64,11 +64,15 @@ if (-not $BuildDir -or -not (Test-Path $BuildDir)) {
 # exists to catch. Raising them costs a line each time a test is added, and that line is the
 # point: registration is a fact worth re-stating whenever it changes.
 $labels = [ordered]@{
-    'packaging'        = 4
-    'harness-selftest' = 20
-    'perf'             = 5
-    'bootstrap-c'      = 18
-    'fast'             = 18
+    'packaging'             = 4
+    'harness-selftest'      = 21
+    'perf'                  = 5
+    'bootstrap-c'           = 18
+    'fast'                  = 18
+    # T91. Its own label rather than part of harness-selftest, because that label's semantic is
+    # "needs no compiler" and this pair needs dist/miko.exe plus a C toolchain. Two members:
+    # the gate (~412 s measured) and its negative controls.
+    'package-selfbootstrap' = 2
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
