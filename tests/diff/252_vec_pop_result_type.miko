@@ -1,0 +1,21 @@
+// vec_pop returns the ELEMENT type, and the checker has to say so.
+//
+// T110. Before this was fixed, `tc_fn_ret` answered "" for every builtin - it looks in
+// tc_fn_table, which scans `Function` nodes, and a builtin has none - and "" is compatible
+// with everything. So the WRONG program below was accepted by the self backend while the
+// interpreter and the C++ backend both refused it:
+//
+//     let s: string = vec_pop(v_i32);
+//     self: accepted, then '%t38' defined with type 'i32' but expected 'ptr'
+//     interp/cpp: cannot initialize variable 's' of type 'string' with 'i32'
+//
+// This case pins the direction that has to keep working: binding the result to its real
+// type. It would have passed before the fix too - which is why its partner below exists.
+//
+// 7
+fn main() {
+    let v: vec<i32> = vec_new();
+    vec_push(v, 7);
+    let n: i32 = vec_pop(v);
+    print(n);
+}

@@ -410,3 +410,116 @@ pub fn infer_expr_type_with_symbols(expr: string, locals: string): string {
 pub fn infer_expr_type(expr: string): string {
     return infer_expr_type_with_symbols(expr, "");
 }
+
+// ---- vec element types -----------------------------------------------------
+//
+// MOVED HERE from main_ll.miko, and the move is the point rather than tidying.
+//
+// codegen_ll needs the element type of a `vec<T>` to emit anything for it - the stride, the
+// element's IR type, whether the subscript yields that element - and codegen_ll imports only
+// ast.miko and type.miko. main_ll imports codegen_ll, so codegen_ll importing main_ll would be
+// circular. Before this move codegen_ll called `tc_vec_elem_type` anyway, and the compiler did
+// NOT report an undefined function: it mangled the name into `codegen_ll__tc_vec_elem_type`,
+// gave the call the default return type i64, and emitted IR whose only defect was that no
+// `define` for that symbol existed in the module. --self succeeded; the linker discovered it a
+// generation later. So the question "is this name defined here" has no answer at the layer
+// that needs it, and the fix is to put the function where the caller can actually see it.
+//
+// This is where type questions belong: it parses the spelling of a type, which is what the
+// rest of this module already does (int_literal_digits, literal_range_error, the infer_*
+// family). main_ll keeps its type-layer predicates - tc_declared_type, tc_compatible - because
+// codegen does not need them and moving them would carry the same risk with no benefit.
+
+// Index of `target` in `text` at or after `start`, or len(text) when absent.
+//
+// Local rather than shared: this module's other scanners are self-contained, and importing
+// one string helper from a module that imports this one would recreate the cycle this move
+// exists to break.
+fn find_char_in(text: string, start: i64, target: char): i64 {
+    let n = len(text);
+    let i = start;
+    while i < n {
+        if char_at(text, i) == target {
+            return i;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// Index of the '>' matching the '<' at `open`, or len(text) when there is none.
+//
+// This exists because tc_match_paren does NOT treat angle brackets as brackets: it counts
+// '(' '[' '{' only. For a type like `vec<[i64; 2]>` that means the '>' could not be located
+// with it, and for `vec<vec<i64>>` the inner '>' would be found first and the element type
+// would come out truncated. Types are the one place in this compiler where `<` really is a
+// bracket, so the balancing is done here rather than by widening tc_match_paren - that
+// helper is also used for value expressions, where `<` is the less-than operator and must
+// not open a group.
+fn match_angle(text: string, open: i64): i64 {
+    let n = len(text);
+    let depth: i64 = 0;
+    let i = open;
+    while i < n {
+        let ch = char_at(text, i);
+        if ch == '<' {
+            depth = depth + 1;
+        } else if ch == '>' {
+            depth = depth - 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// The element type of a declared `vec<T>`, or "" when `type_text` is not one.
+//
+// Three text shapes reach here, measured rather than assumed:
+//
+//     vec < string >     space-rendered - the form most declaration paths produce
+//     vec<string>        compact
+//     vec<vec<i64>>      compact, with the angle brackets that make balancing necessary
+//
+// Finding the '<' is done with find_char_in and the closing '>' with match_angle, so nesting
+// works and a space-rendered form works with the same code. Nothing here cuts at a space:
+// `vec < [ i64 ; 2 ] >` has spaces inside the element type, and cutting at the first one
+// would return "" instead of the element.
+//
+// Callers reach this as `types.vec_elem_type` from codegen_ll and as `types.vec_elem_type`
+// from main_ll. It is deliberately `pub`, and the name lost its `tc_` prefix because that
+// prefix marked it as a member of main_ll's checker, which it no longer is.
+pub fn vec_elem_type(type_text: string): string {
+    let t = trim_spaces(type_text);
+    if len(t) < 4 {
+        return "";
+    }
+    // A leading 'vec' followed by '<' or by whitespace-then-'<'. The whitespace case is the
+    // space-rendered form; requiring it keeps `vector` and `vecx` from matching.
+    let head = substring(t, 0, 3);
+    if head != "vec" {
+        return "";
+    }
+    if len(t) == 3 {
+        return "";
+    }
+    let after = char_at(t, 3);
+    if after != '<' && after != ' ' {
+        return "";
+    }
+    let open = find_char_in(t, 3, '<');
+    if open >= len(t) {
+        return "";
+    }
+    let close = match_angle(t, open);
+    if close >= len(t) {
+        return "";
+    }
+    let inner = trim_spaces(substring(t, open + 1, close - open - 1));
+    if inner == "" {
+        return "";
+    }
+    return inner;
+}

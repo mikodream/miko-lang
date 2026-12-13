@@ -1,0 +1,34 @@
+// vec<i64>: all eight tier-A operations, on every engine.
+//
+// This is the acceptance case for T89 S2. It exercises construction, push (including the
+// growth path, since three pushes force the capacity from 0 to 4), pop, len, get, set, clear
+// and reserve - each one exactly once, so a failure names which operation broke rather than
+// just "vec is wrong".
+//
+// Why every value is printed: the harness compares stdout and nothing else. A case that
+// pushed and popped without printing would pass on an engine whose vec silently did nothing,
+// as long as the lengths happened to agree. Each line below is a fact only a working
+// implementation can produce.
+//
+// Expected output, and why each line is the right answer:
+//   3    three pushes
+//   20   v[1] is the second element; index 1 with 0-based lengths
+//   99   v[0] = 99 overwrote the first element
+//   30   vec_pop returns the LAST element and shortens
+//   2    length after the pop
+//   0    vec_clear sets the length to 0 and keeps the buffer
+fn main() {
+    let v: vec<i64> = vec_new();
+    vec_push(v, 10);
+    vec_push(v, 20);
+    vec_push(v, 30);
+    print(len(v));
+    print(v[1]);
+    v[0] = 99;
+    print(v[0]);
+    print(vec_pop(v));
+    print(len(v));
+    vec_reserve(v, 64);
+    vec_clear(v);
+    print(len(v));
+}

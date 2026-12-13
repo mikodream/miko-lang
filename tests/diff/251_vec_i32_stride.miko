@@ -1,0 +1,32 @@
+// vec<i32> keeps its elements 4 bytes wide - the width assertion for T89 S2.
+//
+// Why this case exists separately from 250. `vec<i64>` and `vec<i32>` are indistinguishable
+// from the outside: both store what you push and read it back. If the element stride were
+// wrong - say every element given 8 bytes regardless of type - this program would still print
+// 48, because the values survive either way. The stride is only visible in the generated IR,
+// which is why tools/vec-ir-check.ps1 asserts `i64 4` there and this case pins the behaviour
+// the stride is supposed to serve.
+//
+// What goes wrong if the stride is too SMALL rather than too large: elements overlap, so
+// v[1] and v[2] and v[3] would read back pieces of each other and the total would differ from
+// 48. Four elements whose values are all different is therefore the shape that catches it -
+// equal values would hide an overlap completely.
+//
+// The sum is bound to a declared `i32`, which is what makes this case also pin that a
+// subscript on a vec yields the ELEMENT type rather than the container. When it was written
+// that binding was refused on the self backend ("cannot initialize variable 'total' of type
+// 'i32' with 'vec'") because the checker recorded a vec binding as the bare word `vec`; the
+// binding is here rather than inline so that a regression of that kind fails this case instead
+// of passing it silently.
+//
+// 7 + 11 + 13 + 17 = 48
+fn main() {
+    let v: vec<i32> = vec_new();
+    vec_push(v, 7);
+    vec_push(v, 11);
+    vec_push(v, 13);
+    vec_push(v, 17);
+    print(len(v));
+    let total: i32 = v[0] + v[1] + v[2] + v[3];
+    print(total);
+}

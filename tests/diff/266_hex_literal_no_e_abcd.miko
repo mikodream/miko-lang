@@ -1,0 +1,13 @@
+// 0xABCD has no 'E', so T115 never affected it - and it must STAY that way.
+//
+// This is the reverse constraint that makes the eight 'E' cases a criterion. A fix that
+// routed every hex literal through the float path would turn this into
+// `double 0xABCD`.0$ and the value would stop being an integer; the negative control in
+// docs/T115_HEX_LITERAL_WITH_E_IS_A_DOUBLE.md does exactly that and this case goes red.
+fn f(x: i64): i64 {
+    return x;
+}
+
+fn main() {
+    print(f(0xABCD));
+}

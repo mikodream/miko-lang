@@ -1,1 +1,1 @@
-[backends=interp,cpp-llvm]
+[backends=interp,cpp-llvm,self-llvm]

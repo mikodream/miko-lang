@@ -1,0 +1,17 @@
+// 0xFFFD in argument position must reach an i64 parameter as the integer 65533.
+//
+// 0xFFFD was ALREADY correct before the fix - it has no 'E', so is_float_literal never fired.
+// It is here as the reverse constraint: a fix that routed every hex literal through the
+// float path would break this one, and that is what makes the other eight a criterion
+// rather than a coincidence.
+//
+// Its own case rather than one row of a table: the defect depends on WHICH digits follow
+// the 'E', so one sample cannot cover it. tests/diff/14_num_literals has exactly one hex
+// literal, 0xFF - no 'E' - which is why this survived unnoticed.
+fn f(x: i64): i64 {
+    return x;
+}
+
+fn main() {
+    print(f(0xFFFD));
+}

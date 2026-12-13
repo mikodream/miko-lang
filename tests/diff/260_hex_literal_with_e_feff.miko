@@ -1,0 +1,16 @@
+// 0xFEFF in argument position must reach an i64 parameter as the integer 65279.
+//
+// Before the fix this emitted `double 0xF.0EFF`, which is not a number LLVM can parse - clang
+// refused the module with "expected ',' in argument list". is_float_literal saw the 'E' inside
+// a hex literal and treated it as an exponent marker.
+//
+// Its own case rather than one row of a table: the defect depends on WHICH digits follow
+// the 'E', so one sample cannot cover it. tests/diff/14_num_literals has exactly one hex
+// literal, 0xFF - no 'E' - which is why this survived unnoticed.
+fn f(x: i64): i64 {
+    return x;
+}
+
+fn main() {
+    print(f(0xFEFF));
+}
