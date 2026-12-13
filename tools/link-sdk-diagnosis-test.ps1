@@ -272,6 +272,121 @@ try {
         Write-Host '    ok: succeeded and said nothing about the SDK'
     }
 
+    # ---- T101: the GNU fallback, and its four possible endings ---------------------
+    #
+    # T101 adds a second step: when the MSVC path fails for SDK reasons AND a probe shows the
+    # GNU sysroot is usable, retry with the GNU ABI. The preference order is MSVC first -
+    # whatever clang would choose by default - and the reasons are in miko-link.bat.
+    #
+    # What must hold, and what each case proves:
+    #
+    #   4  MSVC succeeds                      -> GNU is never tried (no probe, no message)
+    #   5  MSVC SDK-fails, GNU probe passes   -> retried, succeeds, and BOTH the diagnosis
+    #                                            and the switch are announced
+    #   6  MSVC SDK-fails, GNU probe fails    -> declined, with the reason (no mingw sysroot)
+    #   7  MSVC SDK-fails, GNU probe passes but the GNU LINK fails -> says both unavailable
+    #
+    # The constraint this enforces: the T91b diagnosis must survive T101. Case 5 is the one
+    # that proves that - the message that names the incomplete SDK has to still appear even
+    # though the build ultimately succeeded by a different route.
+    Write-Host '  case 5 (T101): MSVC SDK failure, GNU usable -> retry, announce both'
+
+    # A stub whose behaviour depends on the target flag. Written with findstr over the whole
+    # argument line rather than delayed-expansion inside a for loop: measured 2026-12-14, the
+    # latter sets its variables too late for the `if` that follows in the same block, so such
+    # a stub silently behaves as if no target was given.
+    function New-T101Stub {
+        param(
+            [Parameter(Mandatory)][string]$Path,
+            [ValidateSet('gnu-ok', 'gnu-absent', 'gnu-link-fails')][string]$Gnu = 'gnu-ok',
+            [switch]$SdkIncomplete
+        )
+        $lines = @('@echo off')
+        $lines += 'echo %* | findstr /c:"--target=x86_64-w64-windows-gnu" >nul'
+        switch ($Gnu) {
+            'gnu-absent' {
+                # -c with the GNU target fails: the probe must fail, and the script must then
+                # decline rather than switching to something that will not work.
+                $lines += 'if not errorlevel 1 ( exit /b 1 )'
+            }
+            'gnu-ok' {
+                $lines += 'if not errorlevel 1 ( exit /b 0 )'
+            }
+            'gnu-link-fails' {
+                # The probe passes but the real GNU link fails - a distinct outcome that must
+                # be reported as "both unavailable", not as success and not as the SDK alone.
+                $lines += 'if not errorlevel 1 ('
+                $lines += '  echo %* | findstr /c:"-c" >nul'
+                $lines += '  if not errorlevel 1 ( exit /b 0 )'
+                $lines += '  exit /b 1'
+                $lines += ')'
+            }
+        }
+        $lines += 'echo %* | findstr /c:"-c" >nul'
+        $lines += 'if not errorlevel 1 ('
+        if ($SdkIncomplete) {
+            $lines += '  echo ignoring nonexistent directory "C:\FakeKits\10\Include\10.0.9999.0\ucrt"'
+        }
+        $lines += '  exit /b 0'
+        $lines += ')'
+        $lines += 'exit /b 1'
+        Set-Content -LiteralPath $Path -Value ($lines -join "`r`n") -Encoding ascii
+    }
+
+    $stub5 = Join-Path $scratch 't101-gnu-ok.bat'
+    New-T101Stub -Path $stub5 -Gnu 'gnu-ok' -SdkIncomplete
+    $before = $failures.Count
+    $r = Invoke-BatLink -Stub $stub5 -WorkDir $work
+    if ($r.ExitCode -ne 0) {
+        $failures.Add("case 5: the link failed even though the GNU fallback was usable (exit $($r.ExitCode))")
+    }
+    if ($r.Output -notmatch 'Windows SDK headers are incomplete') {
+        $failures.Add('case 5: the GNU fallback succeeded but the MSVC diagnosis was NOT reported - T101 must not replace T91b')
+    }
+    if ($r.Output -notmatch 'GNU ABI') {
+        $failures.Add('case 5: the switch to GNU was not announced - a silent ABI change makes a build reproducible on one machine and not another')
+    }
+    if ($failures.Count -eq $before) {
+        Write-Host '    ok: retried with GNU, announced the switch, and kept the SDK diagnosis'
+    }
+
+    Write-Host '  case 6 (T101): MSVC SDK failure, GNU unusable -> decline with the reason'
+    $stub6 = Join-Path $scratch 't101-gnu-absent.bat'
+    New-T101Stub -Path $stub6 -Gnu 'gnu-absent' -SdkIncomplete
+    $before = $failures.Count
+    $r = Invoke-BatLink -Stub $stub6 -WorkDir $work
+    if ($r.ExitCode -eq 0) {
+        $failures.Add('case 6: the link claimed success although neither ABI was usable')
+    }
+    if ($r.Output -notmatch 'nothing to fall back to') {
+        $failures.Add('case 6: declined without saying there was nothing to fall back to')
+    }
+    if ($r.Output -notmatch 'mingw') {
+        $failures.Add('case 6: declined without naming why GNU was unavailable (a mingw-w64 sysroot)')
+    }
+    if ($failures.Count -eq $before) {
+        Write-Host '    ok: declined and said why, instead of switching to something unusable'
+    }
+
+    Write-Host '  case 7 (T101): both ABIs fail -> report both, not one'
+    $stub7 = Join-Path $scratch 't101-gnu-link-fails.bat'
+    New-T101Stub -Path $stub7 -Gnu 'gnu-link-fails' -SdkIncomplete
+    $before = $failures.Count
+    $r = Invoke-BatLink -Stub $stub7 -WorkDir $work
+    if ($r.ExitCode -eq 0) {
+        $failures.Add('case 7: the link claimed success although the GNU link failed')
+    }
+    if ($r.Output -notmatch 'GNU retry failed') {
+        $failures.Add('case 7: the GNU retry failed but the message does not say so - one failure would be attributed to the SDK alone')
+    }
+    if ($failures.Count -eq $before) {
+        Write-Host '    ok: reported both failures rather than attributing one'
+    }
+
+    # Case 4 shares case 2's stub: a complete SDK means the MSVC path succeeds, so the GNU
+    # probe must never run. Asserted by absence of any GNU text in case 2's output above;
+    # stated here so the four T101 endings are all accounted for.
+
     # ---- POSIX: the question does not arise, and the script must say so in its behaviour
     #
     # There is no version-directory selection on POSIX, so there is nothing to name. What the

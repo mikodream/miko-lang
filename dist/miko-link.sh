@@ -104,6 +104,13 @@ fi
 # message ("stdio.h file not found") has a very different fix per platform and a user in
 # a container without libc-dev will otherwise read it as a broken compiler.
 #
+# T101 DOES NOT APPLY HERE, and that is a statement about the mechanism rather than a
+# decision to skip work: T101 adds a GNU-ABI retry as a second target when the first one's
+# SDK is unusable. On POSIX the ABI is not a choice - the platform has one C runtime and one
+# set of headers, and there is no alternative target whose toolchain might be satisfiable
+# when the first is not. A retry would have nothing to retry with. The equivalent question
+# ("can this machine compile a C file at all") is already answered by the diagnosis below.
+#
 # The link itself is unchanged, byte for byte. This only adds text AFTER a failure.
 #
 # The `|| miko_link_rc=$?` matters: this script runs under `set -e` (line 25), so a bare

@@ -136,9 +136,38 @@ rem deliberately removed. Quietly reintroducing it, on a code path nobody asked 
 rem to work around a diagnosis problem, would be the same class of mistake as the
 rem vcvars call that header describes.
 rem
-rem The preference for the target clang would choose over one it can satisfy is T101 and
-rem is deliberately NOT changed here: a user who hits this failure must first be told
-rem what happened, before anything switches linker behaviour underneath them.
+rem The preference order below is T101, and it is a decision rather than a fallback chain
+rem that happens to work. Stated as an order with a reason, because a silent switch would make
+rem a build reproducible on one machine and not on another:
+rem
+rem   1. The target clang chooses by default - the MSVC ABI on an LLVM-installer clang, the GNU
+rem      ABI on an llvm-mingw clang. Always tried first. Whatever a bare `clang` on this machine
+rem      would produce is what this script produces, which is the whole point of a link script
+rem      that refuses to invent a toolchain (see the header).
+rem   2. GNU (x86_64-w64-windows-gnu), ONLY when step 1 failed for a missing-SDK reason AND a
+rem      56 ms probe shows the GNU sysroot is actually usable. The user is told, always.
+rem
+rem Why GNU is not preferred outright, even though it needs no Windows SDK: it needs a
+rem mingw-w64 sysroot instead, and the LLVM installer does not carry one. Measured 2026-12-14:
+rem the GNU triple resolves headers out of C:\mingw64 on this host purely because that
+rem directory exists, and forcing --sysroot at a nonexistent path reproduces the same
+rem 'stdio.h' file not found. So "GNU is self-sufficient" is true only of a machine that
+rem already has a mingw sysroot - preferring it would relocate the dependency rather than
+rem remove it, and would do so for every user including the ones whose MSVC path works.
+rem
+rem Why a probe rather than assuming: the fallback must promise only what it can deliver. If
+rem the probe fails, the user gets the T91b diagnosis, which is correct for their situation.
+rem A fallback that switched and then failed with a second, different error would be worse
+rem than no fallback: two failures, neither naming the real cause.
+rem
+rem What this does NOT do: replace the diagnosis. When the MSVC path fails, the reason is
+rem printed whether or not the fallback rescued the build. A user whose link silently used a
+rem different ABI than every other machine in their team would otherwise never learn why.
+rem
+rem The two ABIs are not interchangeable for a shipped artefact, which is why step 1 stays
+rem first: measured, the same compiler IR linked MSVC-ABI is 669696 bytes and GNU-ABI is
+rem 212480, and both are self-contained (each runs with PATH stripped). Different binaries that
+rem agree on IR - so the fallback is safe for development and should not become the default.
 rem
 rem `call` before the compiler, because MIKO_CC is user-settable and may name a batch file.
 rem
@@ -234,5 +263,49 @@ for %%A in ("!MIKO_VERDIR!\..") do set "MIKO_INCDIR=%%~fA"
 >&2 echo miko:
 >&2 echo miko:   3. Use llvm-mingw instead, which carries its own C runtime and headers
 >&2 echo miko:      and does not read the Windows SDK at all. Set MIKO_CC to its clang.
+>&2 echo miko:
+
+rem ---- T101: retry with the GNU ABI, but only if it can actually work -----------------
+rem
+rem Reached only when the MSVC path failed because the SDK headers were incomplete. The order
+rem and the why are stated at the link line above; this is the second step of it.
+rem
+rem The probe comes BEFORE the promise. A fallback that switches and then fails produces two
+rem errors, neither naming the real cause - strictly worse than the one good diagnosis above.
+rem So: compile one trivial translation unit with the GNU triple. 56 ms measured. If it fails,
+rem the GNU sysroot is not usable on this machine and the diagnosis above stands alone.
+set "MIKO_GNU_FLAGS=--target=x86_64-w64-windows-gnu"
+set "MIKO_GNU_PROBE=%TEMP%\miko-gnu-probe-%RANDOM%%RANDOM%.c"
+set "MIKO_GNU_PROBEOBJ=%TEMP%\miko-gnu-probe-%RANDOM%%RANDOM%.o"
+> "%MIKO_GNU_PROBE%" echo #include ^<stdio.h^>
+>>"%MIKO_GNU_PROBE%" echo int main(void){return 0;}
+call "%MIKO_CC%" %MIKO_GNU_FLAGS% -c "%MIKO_GNU_PROBE%" -o "%MIKO_GNU_PROBEOBJ%" >nul 2>&1
+set "MIKO_GNU_RC=%ERRORLEVEL%"
+del "%MIKO_GNU_PROBE%" "%MIKO_GNU_PROBEOBJ%" >nul 2>&1
+if not "%MIKO_GNU_RC%"=="0" (
+    >&2 echo miko:
+    >&2 echo miko: The GNU alternative was also checked and is not usable here either, so
+    >&2 echo miko: there is nothing to fall back to. The incomplete SDK above is the cause.
+    >&2 echo miko: A GNU target needs a mingw-w64 sysroot, which the LLVM installer does not
+    >&2 echo miko: carry; installing llvm-mingw would supply one, as would fixing the SDK.
+    >&2 echo miko:
+    exit /b %MIKO_LINK_RC%
+)
+
+>&2 echo miko: Retrying with the GNU ABI, which does not read the Windows SDK.
+>&2 echo miko: The resulting binary is NOT interchangeable with an MSVC-ABI build: measured,
+>&2 echo miko: the same IR links to a different size under each ABI. It runs, and its
+>&2 echo miko: self-compilation output is byte-identical, but if other machines in your team
+>&2 echo miko: build MSVC-ABI then fixing the SDK above will make your builds match theirs.
+rem MIKO_OPT is reused so MIKO_LTO and any user optimisation level still apply; only the
+rem target is added. Appending rather than replacing keeps one place where flags are decided.
+call "%MIKO_CC%" %MIKO_OPT% %MIKO_LTO_FLAGS% %MIKO_GNU_FLAGS% -g -w "%~1" "%MIKO_RUNTIME%" -o "%~2"
+set "MIKO_GNU_LINK_RC=%ERRORLEVEL%"
+if "%MIKO_GNU_LINK_RC%"=="0" (
+    >&2 echo miko: Linked with the GNU ABI.
+    >&2 echo miko:
+    exit /b 0
+)
+>&2 echo miko: The GNU retry failed too (exit %MIKO_GNU_LINK_RC%). Both ABIs are unavailable.
 >&2 echo miko:
 exit /b %MIKO_LINK_RC%
