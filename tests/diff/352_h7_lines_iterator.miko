@@ -21,6 +21,26 @@
 //   "a\r\nb\r\nc\r\n"         3                    3                  3                3
 //   "\n"                      1                    1                  1                1
 //
+// THE SCOPE OF THAT AGREEMENT, WHICH THE TABLE ABOVE DOES NOT SHOW. An oracle claim has
+// three parts - the oracle, the input set, and what the input set EXCLUDES - and stating
+// two of three is a preference rather than evidence. What those eight inputs do not
+// contain, measured afterwards (T118 audit):
+//
+//   * A LONE \r. "a\rb" is 1 line to Miko and to Go, but 2 to .NET ReadLine, which
+//     treats a bare \r as a terminator (the pre-OS-X Mac convention). So "all three
+//     oracles agree" was true of these eight inputs and is NOT true of line semantics
+//     in general. tests/diff/360 pins the chosen side.
+//   * A LINE OVER 65535 BYTES. Go's bufio.Scanner gives up above its token limit and
+//     returns 0 - not an error, unless the caller checks Err(). Measured at the exact
+//     boundary: len 65535 -> 1 line, err nil; len 65536 -> 0 lines, "token too long".
+//     Miko returns 1 for all of them. Here Miko is right and the oracle gave up, and a
+//     Scanner that returns 0 on defeat is indistinguishable from one that counted zero
+//     lines. So the Go column is an oracle for inputs whose longest line is <= 65535
+//     bytes, and above that it is not an oracle at all.
+//
+// Neither exclusion changes the counting rule in this case; both change what the
+// agreement above is evidence FOR. Written down so nobody re-derives a claim whose
+// scope was never stated.
 // THE DEFECT THIS REPLACES. Building lines() on split(text, "\n") gives 4 for
 // "a\nb\nc\n" and 1 for "". A trailing newline TERMINATES the last line; it does not
 // start an empty one. Option 1 in T108 would have shipped that, with a tier-B note

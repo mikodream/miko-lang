@@ -194,16 +194,49 @@ So importing the table takes a tiny program's IR from 4 KB to 943 KB — **234×
 
 **Unmeasured, stated as unmeasured:** the 140 s ladder time was measured once, on this tree, with this binary. I have not measured whether a table in the ladder's input would change it, because the ladder's input does not contain the table and I did not construct that hypothetical. If the compiler ever imports `core.*`, this section needs redoing.
 
+### 3.7 Correction: the binary search does **not** need T107, and I had this wrong
+
+The paragraph above says binary search is "blocked on a sorted literal array — which is blocked on T107". **That is false, and it was found by checking the assumption rather than by reasoning about it.** Measured:
+
+```miko
+fn is_letter(cp: i64): bool {
+    let lo: [i64; 677] = [...];      // FUNCTION-LOCAL fixed-array literal
+    let hi: [i64; 677] = [...];
+    ...                              // classic binary search, ~10 compares
+}
+```
+
+| | linear `if` chain | binary search |
+|---|---|---|
+| Source lines | 682 | **15** |
+| Source bytes | 35 122 | **8 985** |
+| self IR | 942 808 B | **441 925 B** |
+| cpp | ok | ok |
+| self | ok | **ok, and LINKED + RUN in the VS environment** |
+| vs. a bare `import` probe (4 037 B) | 234× | **109×** |
+| as % of the ladder product (4 618 035 B) | 20.4% | **9.6%** |
+
+**What I got wrong and why.** §4 said "the binary-search encoding needs a sorted literal array — which needs T107's precedent that Miko can express data at module scope". Two errors in one sentence:
+
+1. **`to_string_code_point` has nothing to do with array literals.** It is a code-point-to-UTF-8 encoder. Nothing in a table of `i64` range bounds needs to emit a string. I attributed an unrelated feature to T107 because T107 was the dependency I already had in mind.
+2. **The array does not need to be at module scope.** What is unavailable is a module-scope `const` (`error: expected declaration`). A **function-local** fixed-size array literal works today, on both engines — and a binary search wants the array inside the function anyway.
+
+**So `is_letter` is implementable today, in 15 lines, at 109× rather than 234×.** The T107 dependency in §4 item 2 is withdrawn. §4 item 1 stands: a caller still needs `code_point` to decode a string before `is_letter` is usable, and that already shipped.
+
+**What this does not change.** The Lead's sequencing ruling — ship `is_letter` after T107 — was made on my (wrong) claim that binary search needed it. **The ruling is still the right one for a different reason**: T107 is what makes *generating* the table into source a mechanical step rather than a hand-written one, and the 677-range data still has to come from somewhere. But the *encoding* question is settled, and it should be settled in the implementation rather than deferred: **write the binary-search form, not the linear one**, and the 441 925 B number is what it will cost.
+
+**Still unmeasured, and now more clearly so**: the 441 925 B is from a *synthetic* 677-range table built to plausible widths (§3.7's generator), not from real UCD data. Real Unicode ranges have a different width distribution (the largest is 22 157 CJK wide, §2.1), so the two arrays will contain larger numbers, and the IR may differ. The 234× → 109× direction is confident; the exact byte count is not.
+
 ---
 
 ## 4. The dependency, named
 
-**T107 (`to_string_code_point`) is upstream of this in two independent ways**, and the second was not obvious before this measurement:
+**T107 (`to_string_code_point`) is upstream of this in ONE way, not two** — §3.7 corrects an earlier version of this section that claimed two:
 
-1. A user who has a *string* needs to decode it before `is_letter` is usable at all — that is `code_point`, already shipped, so strictly this is satisfied. But:
-2. **The table cannot be generated into source that compiles until the flat-vs-chained encoding question is settled, and the binary-search encoding that would make it cheap needs a sorted literal array — which needs T107's precedent that Miko can express data at module scope.** Today the linear flat form *works*, at ~940 KB of IR. It is viable; it is not good.
+1. A user who has a *string* needs to decode it before `is_letter` is usable at all — that is `code_point`, already shipped.
+2. ~~The binary-search encoding needs a sorted literal array, which needs T107's precedent that Miko can express data at module scope.~~ **Withdrawn: measured false.** A function-local `[i64; 677]` literal works on both engines today, and the binary-search form is 15 lines and 441 925 B of IR (§3.7). T107 is not what makes the encoding possible.
 
-So: **the table is possible today and poor today.** T107 is what makes it good. That is a different and weaker claim than "blocked", and it is the accurate one.
+So the accurate statement is: **the table is possible today and is 15 lines; T107 is what makes the 677 ranges producible by a machine instead of by hand.** The encoding question and the data-sourcing question are independent, and I had merged them because T107 was the dependency already in view.
 
 ---
 
