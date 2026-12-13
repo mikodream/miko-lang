@@ -56,6 +56,41 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | **`is_space_char(cp)`** | **码点**（参数语义，H3 起） | — | — | **参数是码点，不是字节。`char_at` 的返回值不能直接传进来** |
 | `split` / `join` / `replace` / `index_of` 等 | 字节（只做整串匹配，不切割字符） | — | — | 多字节序列要么整体匹配要么整体不匹配，对 UTF-8 透明 |
 
+### `split` 不吸收 `\r`，`trim_end` 吸收（H7）
+
+**`split` 是对的。** 它按你给的分隔符切，LF 输入结果正确，给 `"\r\n"` 也正确。**它不处理行尾约定** —— 那是另一件事，而 `stdlib` 没有 `lines()`。
+
+Windows 文本按 `"\n"` 切，每个字段尾部留一个 `\r`（实测，interp/cpp 一致）：
+
+```
+len(split("a\r\nb", "\n")[0])  == 2     等价于 "a\r"
+split("a\r\nb", "\n")[0] == "a"          false
+split("a\r\nb", "\n")[0] == "a\r"        true
+char_at(split("a\r\nb","\n")[0], 1) == 13   true   ← \r 是真实字节
+```
+
+**吸收它的是 `trim_end`，因为 `\r` 属于 `White_Space`**（H3 的码点集合包含 U+000D）：
+
+```
+trim_end(split("a\r\nb", "\n")[0]) == "a"      true
+```
+
+所以读 Windows 文本文件的标准写法是：
+
+```miko
+let parts: vec<string> = split(text, "\n");
+let line: string = trim_end(parts[i]);      // 吸收 \r
+```
+
+或者直接按真实分隔符切：`split(text, "\r\n")` —— 两个字段都干净，不需要 trim。
+
+**两个必须知道的后果：**
+
+1. **`trim_end` 剥的是全部尾部 `White_Space`，不只是 `\r`。** 所以字段 `"a "` 会变成 `"a"` —— 那空格是内容，不是行尾。若要保留内容空白，用 `split(text, "\r\n")` 而不是 `trim_end`。`tests/diff/350` 的 A8 行把这条钉住。
+2. **没有 `lines()`，且短期内不会有。** `lines(): vec<string>` 会继承 `vec` 的 tier-B 边界（自举后端不可用，见能力矩阵），而 `trim_end` 组合已经解决了问题。若将来 `vec` tier B 关闭，`lines()` 才值得加。
+
+**为什么这不是缺陷而是边界**：`split` 的契约是"按给定分隔符切"。要求它同时吸收 `\r` 会让它无法按需保留行尾 —— 那才是丢能力。这一条由 `tests/diff/350_h7_split_cr_absorbed` 守护（`[backends=interp,cpp-llvm]`，vec 返回值）。
+
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
 
 ```

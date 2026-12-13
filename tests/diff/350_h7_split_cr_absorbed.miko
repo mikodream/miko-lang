@@ -1,0 +1,94 @@
+// H7: split does NOT absorb \r. On Windows text, splitting on "\n" leaves "\r" at the
+// end of every field, and the standard library has no `lines()` to absorb it.
+//
+// THE POINT OF THIS CASE IS THAT split IS NOT BROKEN. It splits on the separator it is
+// given, and it is correct for LF input and correct when told the real separator. The
+// defect is that a Windows-text reader hits a shape nothing absorbs - and the absorber
+// already exists: trim_end removes \r because \r is White_Space. This case pins that
+// recipe so it cannot silently stop working, and pins the raw behaviour so a future
+// change to split has to be deliberate.
+//
+// WHAT THIS CASE DELIBERATELY DOES NOT ASSERT, AND WHY. The obvious assertion here is
+// "the parts are valid UTF-8". It is worthless: measured, split("a\r\nb","\n")[0] is
+// "a\r", which IS valid UTF-8 (valid=true) while being the wrong VALUE. A case that
+// asserted only validity would be green before and after any fix and would prove
+// nothing, while looking thorough. So every row below asserts `==`, which is the
+// assertion that can distinguish "a\r" from "a".
+//
+// THE NEGATIVE CONTROL. Rows C1/C2 run the same split+trim_end pair on LF-only input.
+// They must give exactly the same answer as the CRLF rows, which proves the rows are
+// testing the \r and not the splitting. If C1 ever disagrees with A1, this case is
+// measuring something other than what it claims.
+//
+// vec-returning, so [backends=interp,cpp-llvm]: the self backend has no vec lowering
+// (P0-STD-003 tier B). This is the same boundary as 50/51/52/47, not a new one.
+import core.string as string;
+
+fn row(tag: string, eq: string, got: string): string {
+    return tag + "|eq=" + to_string_bool(got == eq)
+        + "|len=" + to_string_i64(len(got))
+        + "|valid=" + to_string_bool(string.is_valid_utf8(got));
+}
+
+fn main() {
+    // --- The defect, recorded as it is -------------------------------------------
+    // A1: raw split on CRLF text leaves the \r. This asserts the CURRENT behaviour so a
+    // future change to split must be deliberate rather than accidental.
+    // A1
+    let raw: vec<string> = string.split("a\r\nb", "\n");
+    print("A1_raw_nparts=" + to_string_i64(len(raw)));
+    print("A1_raw_p0_len=" + to_string_i64(len(raw[0])));
+    print("A1_raw_p0_is_a=" + to_string_bool(raw[0] == "a"));
+    print("A1_raw_p0_is_a_cr=" + to_string_bool(raw[0] == "a\r"));
+
+    // A2: the \r is a real byte, not an artefact of len. Assert it directly.
+    // A2
+    print("A2_raw_p0_last_byte_13=" + to_string_bool(char_at(raw[0], len(raw[0]) - 1) == 13));
+
+    // --- The documented recipe: trim_end absorbs it ------------------------------
+    // A3: this is the row the documentation will point users at.
+    // A3
+    print(row("A3_trimmed_p0", "a", string.trim_end(raw[0])));
+    // A4: the last field has no trailing CR, so it must already equal "b". Catches a
+    // recipe that trims every field and thereby damages the one that was fine.
+    // A4
+    print(row("A4_trimmed_p1", "b", string.trim_end(raw[1])));
+
+    // --- Negative control: LF-only input, no \r to absorb ------------------------
+    // C1/C2: same expressions, LF input. Must match A3/A4 exactly. This is what proves
+    // the assertions above are about the carriage return.
+    // C1
+    let lf: vec<string> = string.split("a\nb", "\n");
+    print(row("C1_lf_p0", "a", string.trim_end(lf[0])));
+    // C2
+    print(row("C2_lf_p1", "b", string.trim_end(lf[1])));
+
+    // --- split is correct when told the real separator ---------------------------
+    // A5/A6: splitting ON "\r\n" gives clean fields with no trimming. This is the other
+    // legitimate fix a caller has, and it proves split is not the broken component.
+    // A5
+    let crlf: vec<string> = string.split("a\r\nb", "\r\n");
+    print(row("A5_split_on_crlf_p0", "a", crlf[0]));
+    // A6
+    print(row("A6_split_on_crlf_p1", "b", crlf[1]));
+
+    // --- A three-line file, with a trailing newline ------------------------------
+    // A7: the shape a real Windows file has. Empty trailing field is expected from
+    // split's contract (it splits, it does not drop empties), so the row records it.
+    // A7
+    let three: vec<string> = string.split("x\r\ny\r\nz", "\n");
+    print("A7_three_nparts=" + to_string_i64(len(three)));
+    let t0 = string.trim_end(three[0]);
+    let t1 = string.trim_end(three[1]);
+    let t2 = string.trim_end(three[2]);
+    print("A7_three_joined=" + t0 + "|" + t1 + "|" + t2);
+    print("A7_three_all_clean=" + to_string_bool(t0 == "x" && t1 == "y" && t2 == "z"));
+
+    // A8: trimming must not damage a field whose content legitimately ends in
+    // whitespace beyond the \r... recorded as current behaviour. trim_end removes ALL
+    // trailing White_Space, so a field "a " loses its space too. That is trim_end's
+    // documented contract, and this row states the consequence rather than hiding it.
+    // A8
+    let spaced: vec<string> = string.split("a \r\nb", "\n");
+    print(row("A8_trailing_space_also_trimmed", "a", string.trim_end(spaced[0])));
+}

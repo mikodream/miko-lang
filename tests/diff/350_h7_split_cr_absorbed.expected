@@ -1,0 +1,16 @@
+[backends=interp,cpp-llvm]
+A1_raw_nparts=2
+A1_raw_p0_len=2
+A1_raw_p0_is_a=false
+A1_raw_p0_is_a_cr=true
+A2_raw_p0_last_byte_13=true
+A3_trimmed_p0|eq=true|len=1|valid=true
+A4_trimmed_p1|eq=true|len=1|valid=true
+C1_lf_p0|eq=true|len=1|valid=true
+C2_lf_p1|eq=true|len=1|valid=true
+A5_split_on_crlf_p0|eq=true|len=1|valid=true
+A6_split_on_crlf_p1|eq=true|len=1|valid=true
+A7_three_nparts=3
+A7_three_joined=x|y|z
+A7_three_all_clean=true
+A8_trailing_space_also_trimmed|eq=true|len=1|valid=true
