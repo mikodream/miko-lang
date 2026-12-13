@@ -1498,6 +1498,10 @@ static void miko_gc_init(void) {
         return;
     }
     miko_gc_threshold = 8u * 1024u * 1024u;
+    /* The floor, NOT the threshold a collection waits for. The value actually compared against
+     * live_bytes is miko_gc_next_collect, recomputed at the end of every collection as
+     * max(2 * live, this floor). Forcing this to 0 is not enough to mean "collect on every
+     * allocation" - see the note at that assignment. */
     if (miko_gc_stress) {
         miko_gc_threshold = 0;
     }
@@ -2164,8 +2168,31 @@ static void miko_gc_collect(void) {
     miko_gc_runs = miko_gc_runs + 1;
     /* Grow the next threshold with the live set so a program holding a lot of
      * data does not collect constantly, and keep a floor so a tiny heap does not
-     * thrash. */
+     * thrash.
+     *
+     * This is T = max(8 MB, k * L) with k = 2, evaluated once per collection on the live set
+     * the sweep just computed. The consequence that matters is that the scan work per
+     * allocated byte is (L + next) / next = 1/k + 1 while next is 2*L, i.e. it stops
+     * depending on L. It is NOT that a collection pause gets shorter: the pause is bounded
+     * by the block count, which was already bounded. docs/PERF_FINDINGS.md F1 used to claim
+     * the fixed 8 MB threshold made throughput collapse linearly with the live set; that was
+     * a misreading, corrected there, and the correction is recorded rather than deleted.
+     *
+     * MIKO_GC_STRESS must be applied AFTER this, not before. It used to be set in
+     * miko_gc_init only, where the line below promptly overwrote it: with the floor forced
+     * to 0, `next = live * 2` still produced a non-zero threshold, so on any program with a
+     * live set the knob degraded to "one collection per live-set cycle" instead of "one per
+     * allocation". It read as working only because every workload exercising it had a live
+     * set near zero, where live * 2 is 0 and the two behaviours coincide. Measured before
+     * this fix on benchmarks/gc_churn.miko: n=20000 collected 15001 times, n=400000
+     * collected 350001 times, where "every allocation" is n+1. After: 20001 and 400001.
+     */
     size_t next = live * 2;
+    if (miko_gc_stress) {
+        /* The knob's whole meaning is threshold 0, so nothing may raise it - not the live
+         * set, not the floor. Kept last for exactly that reason. */
+        next = 0;
+    }
     if (next < miko_gc_threshold) {
         next = miko_gc_threshold;
     }
