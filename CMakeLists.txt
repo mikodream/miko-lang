@@ -1789,10 +1789,21 @@ set_tests_properties(miko_bench_t1 PROPERTIES
 # proves the default is sane come from identical code.
 #
 # Registered here rather than only runnable by hand for the same reason as bench: a test that
-# nobody wires is absent while looking present. It exits 1 through throw, so it needs no
-# wrapper.
+# nobody wires is absent while looking present.
+#
+# Through ctest-run.ps1 + run-in-vs-env.ps1 since T83. It used to run bare, and in a bare shell
+# on Windows `clang` cannot find stdio.h - the official LLVM installer relies on the Windows SDK
+# being on the environment and CMake does not call vcvars64. Measured: this test failed with
+# "fatal error: 'stdio.h' file not found" and had been red in the perf label for as long as
+# anyone could remember, which is worse than not having it: a permanently red test in a label of
+# five hides the other four going red.
+#
+# The same fix as miko_bench_t1 and miko_bench_xlang, deliberately, rather than a private one.
 add_test(NAME miko_runtime_resource
-    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/runtime-resource-test.ps1
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/run-in-vs-env.ps1
+        -Next "install the Visual Studio C++ build tools, or point MIKO_CC at an llvm-mingw clang, so that the C toolchain can find stdio.h"
+        -Target ${CMAKE_CURRENT_SOURCE_DIR}/tools/runtime-resource-test.ps1
         -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
 )
 set_tests_properties(miko_runtime_resource PROPERTIES

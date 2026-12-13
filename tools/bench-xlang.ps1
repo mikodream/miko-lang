@@ -45,6 +45,9 @@ param(
     # no ratios must not be read as a ratio gate that passed.
     [switch]$SkipRatios,
     [switch]$RequireRatio,
+    # Refuse to produce a reading on a machine that is demonstrably busy. The tolerance
+    # is calibrated for a quiet host, so a loaded reading is a different measurement.
+    [switch]$StrictQuiet,
     # Negative control: forces every timing to 0 without touching the programs under
     # test. Proves the assertions reject a broken instrument instead of reading it as
     # a very fast program.
@@ -278,6 +281,34 @@ if (Test-Path -LiteralPath $buildManifest) {
     Write-Host "bench-xlang: H4 not checked - no $buildManifest (run tools/build-xlang.ps1)"
 }
 
+# ---------------------------------------------------------------- machine load
+# A reading taken on a busy machine is not wrong, it is about a different machine.
+# Measured on this host: one full run at LoadPercentage 51 produced within-run spreads
+# of 46.5% (str_scan/miko) and 59.6% (vec_growth/miko), against a run-to-run p90 of
+# 3.0% measured when the host was quiet. The numbers were real; they were simply not
+# comparable to a tolerance calibrated on an idle host.
+#
+# The tolerance is deliberately NOT widened to absorb this. Widening a threshold to
+# cover a reading taken under load would make the threshold describe a busy machine
+# forever, and the quiet-host case would then pass anything.
+$machineLoad = $null
+try {
+    $machineLoad = [int](Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).LoadPercentage
+} catch {
+    # Not every platform exposes this. Absence is not a failure and must not be
+    # reported as one.
+}
+if ($null -ne $machineLoad) {
+    if ($machineLoad -ge 30) {
+        Write-Host "bench-xlang: WARNING machine load is $machineLoad% - these readings are not comparable to a quiet-host baseline"
+        if ($StrictQuiet) {
+            Write-Host 'bench-xlang: -StrictQuiet was given, so a loaded machine is not a valid measurement'
+            exit 78
+        }
+    } else {
+        Write-Host "bench-xlang: machine load $machineLoad% (quiet enough for the calibrated tolerance)"
+    }
+}
 # ---------------------------------------------------------------- H1: output agreement
 Write-Host ''
 Write-Host 'H1 output agreement'
@@ -484,3 +515,4 @@ if (-not $ratioMeasured) {
 }
 Write-Host 'xlang: pass'
 exit 0
+
