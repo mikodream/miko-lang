@@ -22,7 +22,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | 能力 | interp | cpp-llvm | self-llvm | 说明 |
 |---|---|---|---|---|
 | `core.math` 全部函数 | ✓ | ✓ | ✓ | interp 有值断言（`examples-gate` 跑 `std_math`）；**cpp/self 只有"能编译"**，见下节 |
-| `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译" |
+| `core.string` 标量函数（23/25） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译"。**分母 25 是 `string.miko` 的 `pub fn` 实数**（含 `split`/`join` 两个 vec 函数，故标量是 23）；旧文本写 20/22 是过期读数 |
 | `core.string.pad_start` / `pad_end` | ✓ | ✓ | ✓ | **`width` 的单位是码点，不是字节**。三引擎**值断言**在 `tests/diff/97`（判别）+ `98`（ASCII 对照）+ `99`（不变量），**逐字节比对**，不是只断言能编译。单位语义见下方「单位表」 |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
 | `core.collections` 全部函数（18） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
@@ -141,20 +141,25 @@ U+3000           (12288)      IDEOGRAPHIC SPACE
 
 | 引擎 | 值断言覆盖 | 证据来源 | 该来源实际断言了什么 |
 |---|---|---|---|
-| `interp` | **52 / 59** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
+| `interp` | **52 / 62** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
 | `cpp-llvm` | 少得多 | 仅 `tests/diff` 中声明 cpp 的用例 | 输出相等；`examples-gate` 与 `tests/stdlib` 只证明能编译，**不计入** |
 | `self-llvm` | 最少 | 同上 | 同上；`vec` 一系整体不可用 |
 
-按"被**真实调用**过"统计 59 个导出函数（只算调用，不算注释里提到的名字；来源 = `tests/diff` + `tests/stdlib` + `examples`，2026-11-30 读数）：
+按"被**真实调用**过"统计导出函数（只算调用，不算注释里提到的名字）。来源 = `tests/diff` + `tests/stdlib` + `examples` + `packages`，**2026-12-14 由 `tools/stdlib-depmap.ps1` 重算**（旧文本的 `52/59` 与 `7` 是 2026-11-30 读数，分母已过期）：
 
 ```
-有真实调用：52 / 59
-无真实调用： 7 / 59
+导出函数总数：62          （collections 18 + io 3 + math 16 + string 25）
+有真实调用  ：56 / 62
+无真实调用  ： 6 / 62
   collections.int_map_has、collections.int_map_remove、collections.map_keys
-  io.eprint_line、math.is_odd_i64、string.is_space_char、string.string_eq
+  io.eprint_line、string.is_space_char、string.string_eq
 ```
 
-**这 7 个函数的 ✓ 没有任何执行支撑。**
+**这 6 个函数的 ✓ 没有任何执行支撑。**
+
+**与旧读数的一处差异，记在这里以免有人以为是回归**：旧表列了 7 个，其中 `math.is_odd_i64` 现在**有**调用方 —— `tests/diff/62_gcd_lcm_at_min.miko:68`（`math.is_odd_i64(-3)`）。它是那次读数之后新增的，所以数量从 7 降到 6，不是扫描方法的差别。
+
+**这组数的权威来源已改为生成物**：`docs/stdlib_dependency_map.json`（由 `tools/stdlib-depmap.ps1` 生成，`-Check` 守漂移）。本段是从它渲染的，改动大小写或增删调用方后重跑工具即可，不要手改上面的数字。
 
 **为什么 `examples-gate` 只算 interp**：它的 `Invoke-Example` 是 `--run`（interp 值断言），`Test-Compiles` 是 `--compile --emit-ir`（cpp 只编译）。**两条路测的不是同一件事，而它们共用同一个"通过"字样** —— 这正是本节要把证据来源和"它实际断言了什么"分开写的原因。
 
@@ -272,7 +277,69 @@ output equality across all three engines is difftest's job, not this harness's.
 
 该目录留下的用例因此都必须是**编译期或模块结构**的主张：`symbols=`/`absent=` 的模块裁剪（4 条 `prune_*`）、import 机制（`import_string`、`import_unused`）、类型错误（`len_i64`，`kind=fail` 在两个引擎上失败机制不同但都只主张"过不去"）、以及 `vec` 的"类型可用"。
 
-值正确性的用例已经按这条规则搬到 `tests/diff`：`47_stringmap_across_gc`、`48_std_string_case`、`49_std_string_upper`（后两条原先在 `tests/stdlib`，注释里写着"asserts on the values"，而那个目录从来没验过它们的值）。
+值正确性的用例已经按这条规则搬到 `tests/diff`：`47_stringmap_across_gc`、`48_std_string_case`、`49_std_string_upper`（后两条原先在 `tests/stdlib`，注释里写着"asserts on the values"，而那个目录从来没人验过它们的值）。
+
+---
+
+## 依赖图：一个函数"碰到什么 C"（T92）
+
+本文档上面的矩阵回答的是**某个能力在某个引擎上能不能用**。它不回答另一个问题，而那个问题决定了 `runtime/miko_runtime.c` 能不能删：
+
+> **如果 C 运行时明天消失，哪些 stdlib 函数还有定义？**
+
+答案是生成物，不是手写表：**`docs/stdlib_dependency_map.json`**，由 `tools/stdlib-depmap.ps1` 生成，`-Check` 守漂移。本节是从它渲染的；改 stdlib 或改后端之后重跑工具，不要手改下面的数字。
+
+### 为什么必须是生成的
+
+Miko 里 **编译器** 决定 `+`（string）走 `miko_str_concat`、`%` 走一条除零守卫并发出 `miko_runtime_fail`、`v[i]` 带越界检查。**这些在 `stdlib/core/*.miko` 里都不是内建调用**，源码扫描看不见。实测（负对照 NC3）：`math` 模块源码里**零个内建**，但 16 个函数里有 5 个碰到 C（`gcd_i64`、`lcm_i64`、`pow_i64`、`is_even_i64`、`is_odd_i64`）。一张按内建名 grep 出来的表会把整个 `math` 判成纯的，并且**安静地**错 5 个。
+
+### 两个引擎不同，所以不能只测一个
+
+同一个源函数在两个原生引擎上落到**不同的 C 符号**（实测）：
+
+| 函数 | cpp-llvm | self-llvm |
+|---|---|---|
+| `io.print_line` | `printf`（**libc**） | `miko_print_str`（**own-runtime**） |
+| `math.is_even_i64`（`%`） | `miko_runtime_error` | `miko_runtime_fail` |
+
+这就是为什么 JSON 的行键是 `(module, function, engine)` —— 一个 engine-free 的 C 符号列，在它没测的那个引擎上就是错的。
+
+### 本轮的读数（从 JSON 渲染）
+
+`可编译 / 传递闭包内零 C`
+
+| 模块 | 导出 | cpp-llvm | self-llvm |
+|---|---|---|---|
+| `core.string` | 25 | 25 / 3 | 23 / 3 |
+| `core.math` | 16 | 16 / 11 | 16 / 11 |
+| `core.io` | 3 | 3 / 0 | 3 / 0 |
+| `core.collections` | 18 | 18 / 4 | 0 / 0 |
+
+**18 / 62 个导出函数在 cpp 上传递闭包内零 C**（self 上 14 / 49 可达）。这 18 个是 `math` 的 11 个、`string` 的 3 个字符分类函数、以及 `collections` 的 4 个 `*_len`/`*_keys`。
+
+**`collections` 那 4 个是本文档最该被记住的一行**：它们**零 C**（`len(vec)` 内联成 `gep`+`load`，没有调用），但在 self 上**不可用**（`vec<string>` 参数，tier B）。"碰到 C" 和 "这个引擎没实现" 是两件事，合并成一列会同时说错两种东西 —— 这正是依赖图要把它们分开的原因。
+
+### 判据：什么算"纯"
+
+**一个函数在引擎 E 上传递闭包内零 C，当且仅当** E 为调用它的探针发出的 IR 中，同模块调用的传递闭包没有触达任何**在编译单元内未解析**的被调者。
+
+两条要点：
+
+* **字符串分配、打印不算纯。** `+`、`==`、`substring`、`to_string_char` 都触达 `miko_str_*`；字符串就是从运行时来的。一个自己函数体里没有调用、但**产出一个字符串**的函数，仍然依赖 C。
+* **整数字面运算算纯，除非运算符带编译器插入的守卫。** `/` 和 `%` 会发 `miko_runtime_fail`，`arr[i]` 带越界检查。
+
+这条线是 Lead 裁定的（不是本团队偏好），理由是它回答的是真问题：一个调用 `miko_str_concat` 的函数，在 C 运行时消失后**不会有定义**。把"正在被重写的运行时"当作已经可用，正是让计划看起来比实际更靠前的循环论证。
+
+**若把判据放宽到"分配/GC/守卫符号算可接受"，数字变成 27 / 62**，多出的 9 个是 `collections.map_new`（`miko_gc_alloc_object`）、`math` 的 5 个（`miko_runtime_error`）、`string.join`/`repeat`/`string_concat`（`miko_str_concat`）。这个数写在这里，因为它是决策的输入，读者应该看见它怎么动。
+
+### `own-runtime` 与 `libc`：两种不同的"不纯"
+
+范围裁定：要删的是**本仓库自己的 C/C++ 源**（`src/**/*.cpp`、`runtime/miko_runtime.c`）。libc 和 clang 是平台，发布物现实上要链接它们，自举不删它们。所以每个 C 符号带一个 `surface`：
+
+* `own-runtime` —— 所有 `miko_*`。去掉它 = **用 Miko 重写**（自举工作）。
+* `libc` —— `printf`、`malloc`、`realloc`、`free`、`sqrt/floor/ceil/round`。去掉它 = **让后端不再发它**（codegen 工作）。
+
+两者都算不纯，所以 18/62 不变；变的是**谁去修**。`io.print_line` 在 cpp 上是 libc 不纯、在 self 上是 own-runtime 不纯 —— 一个 "impure" 布尔会把同一张工单发给两个团队。
 
 ---
 
