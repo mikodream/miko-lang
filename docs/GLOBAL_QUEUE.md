@@ -94,40 +94,57 @@ runtime 前缀 m:  几乎全绿，只有 L13、L15 各红一次
 不是"找到一次复现"，而是：**上面那条问题有了答案，并且用例按答案改写成能确定性判断的形式。**
 
 ---
-### BENCH-INVALID —— `str_scan` / `str_build` 的规模小于进程启动，跨语言表那两行不可信
+### BENCH-INVALID —— 我的质疑打偏了：**两个同名 `str_scan.miko`，我测错了文件**
 
-**归属：toolchain**。runtime 发现，Lead 复核。
+**归属：toolchain**。Lead 提出质疑，toolchain 澄清后**质疑不成立**；但顺带撞出一个真 bug。
 
-**实测**（Lead，各 9 次中位）：
+**实际存在的两个文件**（Lead 复核）：
+
+| 文件 | 规模 | 用途 |
+|---|---|---|
+| `benchmarks/str_scan.miko` | `while scan < 20` 写死 | `bench.ps1` 的 T1，**相对回归线**（差值抵消启动） |
+| `benchmarks/xlang/str_scan.miko` | `scans` 从 `arg_at(1)` 取，表中用 **28000** | 跨语言比值 |
+
+**Lead 测的是前者（20 遍，4.30 ms，比空程序 5.39 ms 还快），质疑的是后者的读数。打偏。**
+
+**H3 没有洞，剂量证据**（toolchain 实测，五列中位）：
 
 ```
-empty      (只有 print(1))          5.39 ms
-readonly   (read_file + print len)  4.47 ms
-str_scan   (400000 次 char_at)      4.30 ms   ← 完整扫描比空程序还快
+scans=20     4.94 ms (1.0x,  NO-RATIO)     ← 正是 Lead 算出的 0.8–1.15× 那一档
+scans=200    7.02 ms (1.5x,  NO-RATIO)
+scans=2000  34.34 ms (7.3x,  NO-RATIO)
+scans=28000 411.58 ms (87.3x ✅)           ← 表中报的是这个
 ```
 
-**完整扫描比空程序还快** ⇒ 当前规模下这个基准测的是进程启动。
+`str_build` 同样：1600 万遍，miko 577 ms（122x），线性验证 16M→32M→64M = 577→1183→2640 ms。
 
-**剂量扫描**（同一程序，只改扫描遍数）：
+---
 
+### 但这一轮撞出两个真 bug，都在 toolchain 的摘要里
+
+**① `$benchmarks.Count` 数的是 Hashtable 的键数，不是基准个数**
+
+```powershell
+$totalCells = $benchmarks.Count * $columns.Count
+# -Only 过滤后 $benchmarks 是单个 Hashtable
+# Hashtable.Count = 3（Name/Args/High），不是 1
+# 于是 1 个基准 × 5 列 → 印出 "5/15"
 ```
-scans=20     median  4.88 ms
-scans=200    median  7.51 ms      (+2.63 ms)
-scans=2000   median 34.81 ms      (+29.93 ms)   ← 工作/地板 = 5.6，仍不到 10
-```
 
-200 → 2000 是 10 倍工作 11.4 倍时间（线性），所以工作量确实在那里，只是 20 遍时被启动吃掉。
+修复：`@($benchmarks).Count`。**这是「一个看起来像数字的东西，在数另一件事」的第五个实例**（前四次：启动地板 5.5×、H2 阈值 1.5、`int_loop` 闭式折叠、`str_build` 常量载荷、T81 的 guard）。
 
-**对跨语言表的影响**：`str_scan`（vs go 4.04–8.25×）与 `str_build`（vs go 6.44–7.68×）**可能测的是四个语言各自的启动差异**。
+**② `.Elapsed.Milliseconds` 是毫秒分量（0–999），不是总毫秒**
 
-**必须查清的一件事**：toolchain 的 H3 门槛是「`median ≥ 10 × floor` 才报比值」。按此口径 `str_scan` 的 `4.30/5.39 = 0.80`，**应该被拦下**。所以二者必居其一：
+用它测跨秒负载会回绕，得出「3200 万比 1600 万还快」。toolchain 自己发现并重测。
 
-- H3 拦了，但摘要没有把省略项列出来 → **摘要的「省略」没生效**（与「静默缩小的表」同族）；
-- H3 没拦 → **门槛有洞**。
+---
 
-**清除条件**：查清是哪一个，修好；`str_scan`/`str_build` 重做到 `工作量/地板 ≥ 10`；重跑跨语言表，无真实数据的行进 `omitted` 并列出原因。
+### 已完成（`benchmarks/README.md` + 注释）
 
-**这是「高性能」维度的一个仪器缺陷，不是语言缺陷**——但它让项目唯一一组对外性能数字中两行失效，优先级高于原定的收尾工作。
+- `benchmarks/str_scan.miko` 加注释，说明 20 遍是**为 T1 的相对性质**、不是 char_at 吞吐基准；
+- README 记录上面那张剂量表，并写一句「**一个基准的规模是它结论的一部分**」。
+
+**清除条件**：`.Count` 修复合并；README 剂量表与两个同名文件的分工说明入库。
 
 ---
 ### T82 —— `char_at` 跨 TU 不内联（LTO 有效，1.15×；6.7× 那个数字要降级）
