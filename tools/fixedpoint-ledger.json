@@ -335,6 +335,19 @@
         "sha256": "17cdcb98f0c04f2a30d1f56ee25fd7f84eff846d8a14cba2feff252165504434"
       }
     },
+    "e031fd5b2861640d6030a18dce7b1b664e365e21a981ced0be1d79d6bf642dbf/windows-x64": {
+      "sourceFingerprint": "e031fd5b2861640d6030a18dce7b1b664e365e21a981ced0be1d79d6bf642dbf",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-13T19:01:14.9910107+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "e031fd5b2861640d6030a18dce7b1b664e365e21a981ced0be1d79d6bf642dbf",
+        "bytes": 1037312,
+        "irBytes": 3229679,
+        "path": "dist/miko.exe",
+        "sha256": "21b78b0e12ddaf86a82876cf46bae03ba539c8a0254a0cd483a2c55372298438"
+      }
+    },
     "e30f7f67d118c0ac29aede5c559e17042cabe34908a2baf4283172e162130a70/windows-x64": {
       "sourceFingerprint": "e30f7f67d118c0ac29aede5c559e17042cabe34908a2baf4283172e162130a70",
       "platform": "windows-x64",
