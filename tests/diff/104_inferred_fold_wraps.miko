@@ -1,0 +1,37 @@
+// An unannotated binding whose initialiser is an EXPRESSION, not a bare literal.
+//
+// `2147483647 + 1` is two i32 values added together, so it is rule 2 territory
+// (arithmetic evaluates at the operand's width and wraps), not rule 1 territory
+// (a bare literal is checked against its destination's range). It must therefore
+// print the wrapped -2147483648 and must not be refused.
+//
+// Why this needs its own case rather than leaning on t56_literal_literal_wraps:
+// that case prints the expression straight into `print`, so no binding exists.
+// Here the value lands in a slot whose type is INFERRED, which is a different
+// question - and the one T77 examined. The rule the slot type comes from is:
+// an unannotated `let` with a bare integer literal is i32 when the value fits,
+// i64 when it does not. `2147483647 + 1` is not a bare literal, so that rule
+// does not apply; the expression is typed by its operands (i32 + i32 -> i32)
+// and only then stored.
+//
+// Why the value is the assertion and not the width: the two candidate slot
+// widths produce the SAME number here. Measured on the artifact:
+//
+//   let x = 2147483647 + 1;        value -2147483648   alloca i32
+//   let x: i32 = 2147483647 + 1;   value -2147483648   alloca i32
+//   let x: i64 = 2147483647 + 1;   value -2147483648   alloca i64
+//
+// because the addition already wrapped before the store. So today's value is
+// what it is for a reason, and if someone ever changes the unannotated
+// expression path to evaluate at 64 bits, the value becomes 2147483648 and this
+// case goes red. That is the whole point: it pins today's behaviour AND catches
+// the plausible future change that today's zero-coverage would let through.
+//
+// What this case cannot see: the slot width. Both widths print -2147483648
+// here, so an i64 slot that still stores a wrapped value passes. The width is
+// not pinned on purpose - T77 ruled that changing it is not justified while no
+// case can observe it, and this case must not quietly become that argument.
+fn main() {
+    let x = 2147483647 + 1;
+    print(x);
+}
