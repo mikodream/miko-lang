@@ -1,4 +1,4 @@
-# T115 — `f().field` is rejected by cpp-llvm under `--compile`, accepted by `--run`
+# T116 — `f().field` is rejected by cpp-llvm under `--compile`, accepted by `--run`
 
 **Found by**: T113 (the lone-`\r` case). **Owner**: frontend (cpp backend). **Status**: not mine, reported.
 **Baseline**: `79f0d9b`. Reproduced on both backends, and against a struct that predates my work.
@@ -66,7 +66,7 @@ That is a different mechanism from cpp's refusal (self writes bad IR; cpp refuse
 ## 6. What I did
 
 - **Reported, not fixed**: `src/codegen/NativeCompiler.cpp` and `compiler/codegen_ll.miko` are frontend/runtime scope.
-- **Worked around it in `360`** by binding through `let`, so the case tests the lone-`\r` rule rather than this defect, with a comment naming T115 so nobody reads the `let` as stylistic.
+- **Worked around it in `360`** by binding through `let`, so the case tests the lone-`\r` rule rather than this defect, with a comment naming T116 so nobody reads the `let` as stylistic.
 - **Did not add a case for it.** A `.reject` case asserting "cpp must reject `f().field`" would enshrine the defect as intended behaviour, which is the failure mode `known-defects.psd1` exists to avoid.
 
 ## 7. Suggested criterion

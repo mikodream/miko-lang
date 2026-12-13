@@ -2210,7 +2210,8 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "tests/diff/352_h7_lines_iterator.miko",
-        "tests/diff/353_h7_lines_collect_escape.miko"
+        "tests/diff/353_h7_lines_collect_escape.miko",
+        "tests/diff/360_h7_lone_cr_is_content.miko"
       ]
     },
     {
@@ -2264,7 +2265,8 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "tests/diff/352_h7_lines_iterator.miko",
-        "tests/diff/353_h7_lines_collect_escape.miko"
+        "tests/diff/353_h7_lines_collect_escape.miko",
+        "tests/diff/360_h7_lone_cr_is_content.miko"
       ]
     },
     {
@@ -2317,7 +2319,8 @@
       "reaches_libc": true,
       "reaches_own_runtime": true,
       "consumers_external": [
-        "tests/diff/352_h7_lines_iterator.miko"
+        "tests/diff/352_h7_lines_iterator.miko",
+        "tests/diff/360_h7_lone_cr_is_content.miko"
       ]
     },
     {
@@ -2362,7 +2365,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": true,
       "consumers_external": [
-        "tests/diff/352_h7_lines_iterator.miko"
+        "tests/diff/352_h7_lines_iterator.miko",
+        "tests/diff/360_h7_lone_cr_is_content.miko"
       ]
     },
     {

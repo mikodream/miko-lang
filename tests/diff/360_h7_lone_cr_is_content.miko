@@ -47,7 +47,7 @@ fn main() {
     // (interp) accepts it and returns true. That is a pre-existing cpp defect in
     // field-access-on-a-call-result, NOT a property of line_at: it reproduces with
     // `collections.map_lookup(m,"k").value` too, and with a plain locally-declared
-    // struct. Reported as T115; this case binds through a `let` so it tests the
+    // struct. Reported as T116; this case binds through a `let` so it tests the
     // \r rule rather than that defect.
     // A4
     let tr = string.line_at("a\r", 0);
