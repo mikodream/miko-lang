@@ -52,6 +52,16 @@ private:
     void analyzeStmt(const Stmt& statement);
     Type inferExpr(const Expr& expression);
 
+    // T117. The type a binary operator produces from its two operand types, plus the
+    // diagnostics that belong to that decision.
+    //
+    // Split out of inferExpr so the left spine of a chain can be folded iteratively
+    // (see the comment at the call site). It is a member rather than a free function
+    // because it reports through this Sema's diagnostic sink, and it must stay the
+    // ONLY place that decides a binary result so the iterative and recursive paths
+    // cannot drift apart.
+    Type inferBinaryResult(const BinaryExpr& binary, Type left, Type right);
+
     // T55 S2. An integer literal carries a value, and a value has a range; the
     // type checker is the only place that can say so before codegen runs.
     //

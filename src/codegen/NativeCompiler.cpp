@@ -1680,32 +1680,74 @@ private:
             const bool isAnd = (op == "&&");
             llvm::Function* function = builder_.GetInsertBlock()->getParent();
 
-            llvm::Value* left = convertToBool(emitExpr(expression.left())).value;
-            llvm::BasicBlock* leftEnd = builder_.GetInsertBlock();
-            if (leftEnd->getTerminator()) {
-                // The left operand cannot fall through: the result is decided.
-                return {left, Type(TypeKind::Bool)};
+            // T117: flatten a left-deep run of the SAME short-circuit operator into a
+            // linear chain of blocks.
+            //
+            // `((a || b) || c)` used to cost one emitExpr frame per term, so a 700-term
+            // chain exhausted the 1 MB stack and cpp died with STATUS_STACK_OVERFLOW
+            // (exit -1073741571) and no diagnostic. This is the shape a generated table
+            // takes - stdlib measured 677 letter ranges - so it is the case that matters.
+            //
+            // Only a run of the SAME operator is flattened. A different operator starts
+            // a sub-term that is emitted by the ordinary recursive path, and its depth is
+            // then the number of alternating operators, which is small in real code.
+            std::vector<const BinaryExpr*> spine;
+            const Expr* cursor = &expression;
+            while (const auto* inner = dynamic_cast<const BinaryExpr*>(cursor)) {
+                if (inner->op() != op) {
+                    break;
+                }
+                spine.push_back(inner);
+                cursor = &inner->left();
             }
 
-            auto* rhsBlock = llvm::BasicBlock::Create(context_, isAnd ? "and.rhs" : "or.rhs");
-            auto* endBlock = llvm::BasicBlock::Create(context_, isAnd ? "and.end" : "or.end");
-
-            builder_.CreateCondBr(left, isAnd ? rhsBlock : endBlock, isAnd ? endBlock : rhsBlock);
-
-            function->insert(function->end(), rhsBlock);
-            builder_.SetInsertPoint(rhsBlock);
-            llvm::Value* right = convertToBool(emitExpr(expression.right())).value;
-            llvm::BasicBlock* rhsEnd = builder_.GetInsertBlock();
-            if (!rhsEnd->getTerminator()) {
-                builder_.CreateBr(endBlock);
+            // Operand order is evaluation order: the innermost left first, then each
+            // level's right operand walking back out. For ((a||b)||c) that is a, b, c.
+            std::vector<const Expr*> operands;
+            operands.push_back(cursor);
+            for (std::size_t k = spine.size(); k-- > 0;) {
+                operands.push_back(&spine[k]->right());
             }
 
-            function->insert(function->end(), endBlock);
-            builder_.SetInsertPoint(endBlock);
+            auto* merge = llvm::BasicBlock::Create(context_, isAnd ? "and.end" : "or.end");
+            std::vector<llvm::Value*> incoming;
+            std::vector<llvm::BasicBlock*> incomingBlocks;
 
-            auto* result = builder_.CreatePHI(llvm::Type::getInt1Ty(context_), 2, isAnd ? "and.result" : "or.result");
-            result->addIncoming(left, leftEnd);
-            result->addIncoming(right, rhsEnd);
+            for (std::size_t i = 0; i < operands.size(); ++i) {
+                llvm::Value* cond = convertToBool(emitExpr(*operands[i])).value;
+                llvm::BasicBlock* here = builder_.GetInsertBlock();
+                if (here->getTerminator()) {
+                    // The operand cannot fall through: the whole expression is decided
+                    // on this path and there is no merge to reach.
+                    return {cond, Type(TypeKind::Bool)};
+                }
+                incoming.push_back(llvm::ConstantInt::get(llvm::Type::getInt1Ty(context_), isAnd ? 0 : 1));
+                incomingBlocks.push_back(here);
+                if (i + 1 == operands.size()) {
+                    // The last operand's own value is the result when nothing decided
+                    // earlier, so it replaces the placeholder pushed just above.
+                    incoming.back() = cond;
+                    builder_.CreateBr(merge);
+                    break;
+                }
+                auto* next = llvm::BasicBlock::Create(context_, isAnd ? "and.next" : "or.next");
+                // && : false decides, so jump to the merge on false. || : true decides.
+                if (isAnd) {
+                    builder_.CreateCondBr(cond, next, merge);
+                } else {
+                    builder_.CreateCondBr(cond, merge, next);
+                }
+                function->insert(function->end(), next);
+                builder_.SetInsertPoint(next);
+            }
+
+            function->insert(function->end(), merge);
+            builder_.SetInsertPoint(merge);
+            auto* result = builder_.CreatePHI(llvm::Type::getInt1Ty(context_), static_cast<unsigned>(incoming.size()),
+                                              isAnd ? "and.result" : "or.result");
+            for (std::size_t i = 0; i < incoming.size(); ++i) {
+                result->addIncoming(incoming[i], incomingBlocks[i]);
+            }
             return {result, Type(TypeKind::Bool)};
         }
 

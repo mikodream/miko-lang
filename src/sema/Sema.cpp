@@ -442,6 +442,56 @@ bool Sema::reportIfLiteralOutOfRange(const Expr& expression, Type target) {
     return true;
 }
 
+// T117. The binary-operator decision, unchanged from what inferExpr used to do inline.
+//
+// Split out so the left spine can be folded by a loop instead of by recursion. Keeping
+// the decision in one place is the point: if the iterative path and a recursive path
+// each had their own copy of these five branches, one of them would eventually be
+// edited and the other not.
+Type Sema::inferBinaryResult(const BinaryExpr& binary, Type left, Type right) {
+    // T55 S6: every result this branch decides is written onto the node, because the
+    // interpreter reads it back to know at which width to compute. Recording it at each
+    // return site rather than once at the end keeps the recording and the decision in
+    // the same place - a single trailing assignment would have to re-derive which
+    // branch ran.
+    Expr* node = annotatable(binary);
+
+    const std::string& op = binary.op();
+    if (op == "+" && left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
+        return annotateResult(node, Type(TypeKind::String));
+    }
+
+    if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+        Type result = commonType(left, right);
+        if (result.isUnknown()) {
+            report(binary, "operator '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
+        }
+        return annotateResult(node, result);
+    }
+
+    if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
+        if (left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
+            return annotateResult(node, Type(TypeKind::Bool));
+        }
+
+        Type result = commonType(left, right);
+        if (result.isUnknown() && left != right) {
+            report(binary, "comparison '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
+        }
+        return annotateResult(node, Type(TypeKind::Bool));
+    }
+
+    if (op == "&&" || op == "||") {
+        if (!canImplicitlyConvert(left, Type(TypeKind::Bool)) || !canImplicitlyConvert(right, Type(TypeKind::Bool))) {
+            report(binary, "logical operator '" + op + "' requires bool-compatible operands");
+        }
+        return annotateResult(node, Type(TypeKind::Bool));
+    }
+
+    report(binary, "unknown binary operator '" + op + "'");
+    return annotateResult(node, Type::unknown());
+}
+
 Type Sema::inferExpr(const Expr& expression) {
     if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
         // T55 S2: a literal is typed by its VALUE, not by a fixed default.
@@ -502,48 +552,38 @@ Type Sema::inferExpr(const Expr& expression) {
     }
 
     if (const auto* binary = dynamic_cast<const BinaryExpr*>(&expression)) {
-        Type left = inferExpr(binary->left());
-        Type right = inferExpr(binary->right());
-        // T55 S6: every result this branch decides is written onto the node, because
-        // the interpreter reads it back to know at which width to compute. Recording
-        // it at each return site rather than once at the end keeps the recording and
-        // the decision in the same place - a single trailing assignment would have to
-        // re-derive which branch ran.
-        Expr* node = annotatable(expression);
-
-        const std::string& op = binary->op();        if (op == "+" && left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
-            return annotateResult(node, Type(TypeKind::String));
+        // T117: a left-deep chain is walked, not recursed.
+        //
+        // The parser produces LEFT-deep trees, so a 500-term `a || b || ...` is 500
+        // nested BinaryExpr nodes with the deepest one on the left. The old code did
+        // `inferExpr(binary->left())` first, which is one stack frame per term: about
+        // 14 KB each (dynamic_cast plus Type copies), so ~74 terms exhausted the 1 MB
+        // stack and the process died with STATUS_STACK_OVERFLOW and no diagnostic.
+        //
+        // This collects the left spine into a vector on the HEAP and then folds back
+        // from the innermost node outward. The right subtree at each level is still
+        // inferred recursively - that recursion's depth is the SOURCE'S NESTING depth
+        // ((a+b)*(c+d) nests 2), not the chain's length, which is a different and far
+        // smaller quantity. A 500-term chain has right subtrees 1 deep.
+        //
+        // The fold direction matters: it must be innermost-first, because each level's
+        // left operand type is the previous level's RESULT type.
+        std::vector<const BinaryExpr*> spine;
+        const Expr* cursor = &expression;
+        while (const auto* inner = dynamic_cast<const BinaryExpr*>(cursor)) {
+            spine.push_back(inner);
+            cursor = &inner->left();
         }
-
-        if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
-            Type result = commonType(left, right);
-            if (result.isUnknown()) {
-                report(*binary, "operator '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
-            }
-            return annotateResult(node, result);
+        // cursor is now the innermost non-binary left operand. Right subtrees are
+        // inferred as the fold reaches them, so nothing is visited twice.
+        Type left = inferExpr(*cursor);
+        Type right = Type::unknown();
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            const BinaryExpr* level = spine[index];
+            right = inferExpr(level->right());
+            left = inferBinaryResult(*level, left, right);
         }
-
-        if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
-            if (left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
-                return annotateResult(node, Type(TypeKind::Bool));
-            }
-
-            Type result = commonType(left, right);
-            if (result.isUnknown() && left != right) {
-                report(*binary, "comparison '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
-            }
-            return annotateResult(node, Type(TypeKind::Bool));
-        }
-
-        if (op == "&&" || op == "||") {
-            if (!canImplicitlyConvert(left, Type(TypeKind::Bool)) || !canImplicitlyConvert(right, Type(TypeKind::Bool))) {
-                report(*binary, "logical operator '" + op + "' requires bool-compatible operands");
-            }
-            return annotateResult(node, Type(TypeKind::Bool));
-        }
-
-        report(*binary, "unknown binary operator '" + op + "'");
-        return annotateResult(node, Type::unknown());
+        return left;
     }
 
     if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
