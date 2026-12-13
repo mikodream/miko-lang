@@ -328,34 +328,4 @@
     # later change that widens the rule until it accepts everything turns 87 red; one
     # that narrows it until INT32_MIN is refused turns 68 red. Neither can be satisfied
     # alone, which is the whole reason they were written as a pair.
-# T84. The cpp backend reads a released string through a vec's element buffer under
-    # some process start conditions and not others, so this case is intermittently red.
-    #
-    # Measured on HEAD 4575a1f, 2026-12-13, same binary, same machine:
-    #   5 consecutive full difftest runs        4 fail / 5
-    #   the SAME exe run directly afterwards    5 pass / 5
-    #   Start-Process -RedirectStandardOutput   0 fail / 10
-    #   Invoke-MikoCaptured (difftest's own)    0 fail / 10
-    # The last two are the harness's own start mechanisms and neither reproduced it,
-    # so the trigger is not pinned down yet. What is pinned down is the symptom:
-    #   want 175 / 0 / 7 / 441
-    #   got  -6944656592455360536 / <binary garbage> / <binary garbage> / 441
-    # which is a string whose header word now holds an address - a use-after-free.
-    #
-    # Why it is ledgered rather than left red: an intermittently failing case in the
-    # gate makes every other reading in the run suspect, and the ledger's third rule
-    # already handles the flip side - if it starts passing consistently, STALE-LEDGER
-    # fires and this entry has to go. That is the correct outcome for a defect whose
-    # reproduction depends on stack layout, because "it passes now" is not evidence.
-    #
-    # Ledgered ONLY on the failure kind DIFF. If it starts failing as a crash, a
-    # timeout, or on a different engine, the kind does not match and the run fails -
-    # which is what should happen, because that would be new information.
-    '43_vec_string_across_gc' = @{
-        Backend = 'cpp'
-        Kind    = 'DIFF'
-        Owner   = 'miko-runtime'
-        Task    = 'T84'
-        Note    = 'vec<string> elements are read back as freed memory under some process start conditions. See docs/T84_VEC_GC_USE_AFTER_FREE.md. Ruled out by measurement: the scan callback IS registered (%vec.new.header = call ptr @miko_gc_alloc_object(i64 24, ptr @miko_gc_scan_vec)), the header layout IS 24 bytes matching {i64,i64,ptr}, and miko_gc_scan_vec reads the data pointer at +16 as the layout requires. Also ruled out: the compiler binary (difftest and the manual repro used the same one), the optimization level, the working directory and path length, and MIKO_GC_NO_FREE (which makes it pass, as expected - no collection, no use-after-free). Remaining hypotheses are in the doc: either sizeof(MikoGcBlock) != MIKO_HEADER_SIZE so miko_gc_mark backs up to the wrong block, or the vec header is reached by the stack scan AFTER the sweep that frees its elements.'
-    }
 }
