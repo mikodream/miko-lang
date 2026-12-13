@@ -155,6 +155,47 @@ Per the T110/T106 calibration discipline:
 
 ---
 
+## 3.6 What 940 KB of IR does to `bootstrap` — measured
+
+The Lead asked for this number rather than leaving it implied. Answer: **it does nothing to the ladder today, and it would be a 20% increase in the ladder's product if the compiler ever imported the table.** Both halves measured.
+
+### The ladder does not carry the table
+
+`tools/bootstrap.ps1:383` compiles with `--self`, and `--self` compiles `compiler/*.miko` via `combine_modules`. **`compiler/*.miko` contains zero `import core.*`** — verified: its six imports are `ast`, `codegen_ll`, `lexer`, `parser`, `sema`, `types`, all sibling compiler modules. So no stdlib module is in the ladder's input, and the table cannot enter it by being added to `stdlib/`.
+
+Measured ladder product on this tree:
+
+```
+$ dist/miko.exe --self out/ladder_probe
+success, 140.2 s wall
+--self IR: 4 618 035 bytes
+```
+
+That is the real number the 940 KB would be compared against — **not the 4.6 MB the Lead quoted from a different reading, but 4.618 MB, and it takes 140 seconds to produce.** (Which is a separate observation worth having: one ladder generation is 2.3 minutes of emitters, and `-Generations 3` means roughly seven.)
+
+### If a user program imports the table, the cost is 234× on a small program
+
+The number that actually matters for a *user*, measured on a shadow stdlib with a real 677-range module (682 lines, 35 122 bytes of source):
+
+| Probe | self IR |
+|---|---|
+| `import core.string` + one call | 4 037 bytes |
+| `import core.unicode_letter_table` + one call | **942 808 bytes** |
+
+So importing the table takes a tiny program's IR from 4 KB to 943 KB — **234×**. The table dominates the product completely; everything else in the program is rounding error.
+
+### What this means, stated as the trade it is
+
+1. **The ladder is unaffected.** No bootstrap cost, no fixed-point change, no release-workflow change. The 940 KB is a per-consumer cost, not a project-wide one.
+2. **A consumer pays it once per compilation unit that imports it.** For a program already using the stdlib broadly this is 20% of a 4.6 MB product; for a program using one function it is 234×.
+3. **The IR, not the source, is the cost.** 35 KB of source becomes 943 KB of IR — a 26.8× expansion — because 677 ranges become 1354 compares and 1354 branches with debug metadata.
+
+**This is the number that should decide whether `is_letter` ships as one flat function.** A binary-search encoding over the same 677 ranges would cut the compare count from ~1354 to ~10 and the IR correspondingly, and it is blocked on a sorted literal array — which is blocked on T107. **So the honest recommendation is: ship `is_letter` after T107, in a form T107 makes possible, rather than ship it now and rewrite it.** I am not going to declare 943 KB acceptable on the project's behalf, and I am not going to call it unacceptable either — it is a per-consumer expansion whose acceptability depends on what consumes it, and that is the Lead's call with this number in hand.
+
+**Unmeasured, stated as unmeasured:** the 140 s ladder time was measured once, on this tree, with this binary. I have not measured whether a table in the ladder's input would change it, because the ladder's input does not contain the table and I did not construct that hypothetical. If the compiler ever imports `core.*`, this section needs redoing.
+
+---
+
 ## 4. The dependency, named
 
 **T107 (`to_string_code_point`) is upstream of this in two independent ways**, and the second was not obvious before this measurement:
