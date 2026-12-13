@@ -466,6 +466,22 @@ fn ir_type_for(ty: string): string {
     if t == "void" {
         return "void";
     }
+    // A vec reaching code generation is the P0-STD-003 boundary, and saying "unknown type"
+    // about it is the wrong story twice over: `vec<T>` is a real part of the language that
+    // the C++ backend accepts, and it is not unknown to this compiler either - the declaration
+    // check just upstream recognises it and refuses it with a message that names the element
+    // type and says which tier it is in.
+    //
+    // This branch exists because that check does not see every vec. A vec used as a RETURN
+    // type is not a `Let` declaration, so it reaches here instead, and before this branch it
+    // produced "unknown type 'vec<vec<i64>>', which this backend cannot lower" - a third
+    // phrasing of the same refusal, and the one that reads most like a compiler bug. The
+    // tier detail is not repeated here because ir_type_for has no struct table to decide it
+    // with; pointing at P0-STD-003 is the accurate thing this layer can say.
+    if find_char(ty, 0, '<') >= 0 && starts_with_at(ty, 0, "vec") {
+        eprint("codegen_ll: '" + ty + "' is a vec, which the self-hosted backend does not support yet (P0-STD-003; the declaration check reports which element type and which tier)");
+        exit(1);
+    }
     eprint("codegen_ll: unknown type '" + t + "', which this backend cannot lower");
     exit(1);
     return "i64";

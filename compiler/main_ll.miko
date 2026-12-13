@@ -2314,6 +2314,65 @@ fn tc_vec_elem_type(type_text: string): string {
     return inner;
 }
 
+// Does a value of this type hold a managed pointer, so that a buffer of them would need a
+// scan callback to keep those pointers alive?
+//
+// This is the question that splits vec support into tiers, and it is asked of the ELEMENT
+// type. The reason it matters is in docs/PERF_FINDINGS.md F5 and in the cpp backend's own
+// diagnostic: a vec's element buffer is ordinary malloc memory the collector never looks at,
+// so a vec of strings works only because miko_gc_scan_vec marks every element - and that
+// callback works because every element is a pointer of the same shape. A struct holding a
+// string has its pointers at offsets only that struct's layout knows, so one generic
+// callback cannot serve it and each element type would need its own.
+//
+// Conservative on purpose: an unknown name answers true. Refusing a type that might have
+// been safe costs a diagnostic; accepting one that was not costs a wrong answer under load,
+// which is what 44_vec_struct_element_rejected measured (376 instead of 175).
+fn tc_type_holds_pointer(type_text: string, structs: string): bool {
+    let t = trim_line(type_text);
+    if t == "" {
+        return true;
+    }
+    // A container's elements live in a buffer the collector does not scan, so follow it.
+    let elem = tc_vec_elem_type(t);
+    if elem != "" {
+        // A vec holds a pointer to its buffer plus whatever the elements hold; either way
+        // one of these under a vec is not something the one generic callback can mark.
+        return true;
+    }
+    if char_at(t, 0) == '[' {
+        let inner = tc_declared_type(t);
+        return tc_type_holds_pointer(inner, structs);
+    }
+    if t == "string" {
+        return true;
+    }
+    if tc_is_primitive(t) {
+        return false;
+    }
+    let fields = tc_lookup(structs, t);
+    if fields == "" {
+        // Not a primitive and not a struct this backend knows: do not guess in the
+        // permissive direction.
+        return true;
+    }
+    let n = len(fields);
+    let start: i64 = 0;
+    while start < n {
+        let e = find_char_in(fields, start, ',');
+        let entry = substring(fields, start, e - start);
+        let colon = find_char_in(entry, 0, ':');
+        if colon < len(entry) {
+            let ftype = trim_line(substring(entry, colon + 1, len(entry) - colon - 1));
+            if tc_type_holds_pointer(ftype, structs) {
+                return true;
+            }
+        }
+        start = e + 1;
+    }
+    return false;
+}
+
 fn tc_declared_type(type_text: string): string {
     let t = trim_line(type_text);
     if t == "" {
@@ -2853,7 +2912,18 @@ fn check_types(tree: string): string {
         }
 
         if imp_starts(line, "ReturnType ") {
-            cur_ret = tc_declared_type(substring(line, 11, len(line) - 11));
+            // The return type is kept as written, for the same reason `locals` is (see the
+            // Param branch): it is compared against the type of a returned value, and that
+            // value's type is the container - `vec < string >`, not the word `vec`.
+            // Reducing it here made every vec-returning function fail with
+            // "returns 'vec' but 'return' supplies 'vec < string >'", which reads like a
+            // type mismatch and is really the same type written two ways.
+            let raw_ret = trim_line(substring(line, 11, len(line) - 11));
+            if tc_declared_type(raw_ret) != "" {
+                cur_ret = raw_ret;
+            } else {
+                cur_ret = tc_declared_type(raw_ret);
+            }
         }
 
         if imp_starts(line, "While") || imp_starts(line, "For") {
@@ -2919,8 +2989,26 @@ fn check_types(tree: string): string {
                     // tiers differ by element and "unsupported" alone does not tell a
                     // reader whether their case is the one that is coming or the one that
                     // stays out of scope.
-                    if want == "vec" {
-                        return at_node("vec<" + vec_elem + "> is not available in the self-hosted backend (P0-STD-003, a documented capability boundary)", tree, i);
+                        if want == "vec" {
+                        // Two answers, not one, because the two cases are refused for
+                        // different reasons and a reader deserves to know which one they are
+                        // looking at.
+                        //
+                        // The line is NOT "does the element hold a pointer". `string` holds
+                        // one and is supported, because every element of a vec<string> is a
+                        // pointer of the same shape, so one generic callback
+                        // (miko_gc_scan_vec) marks them all. What is not supported is an
+                        // element whose pointer layout only that element type knows - a
+                        // struct with a string field, or a vec of vecs - because then each
+                        // element type needs its own callback. This is the same boundary cpp
+                        // states in its own diagnostic, and it is why the test below is
+                        // "is this string or pointer-free" rather than "does this hold a
+                        // pointer".
+                        let uniform = vec_elem == "string" || !tc_type_holds_pointer(vec_elem, structs);
+                        if !uniform {
+                            return at_node("vec<" + vec_elem + "> is not GC-safe in the self-hosted backend: an element that holds managed pointers needs a per-type scan callback, and only string elements and pointer-free elements can be wired up (P0-STD-003)", tree, i);
+                        }
+                        return at_node("vec<" + vec_elem + "> is not available in the self-hosted backend yet: this element type is one that can be supported, and the code generation is what is missing (P0-STD-003, a gap rather than a boundary)", tree, i);
                     }
                     return at_node("unknown type '" + want + "' for variable '" + name + "'", tree, i);
                 }
