@@ -29,9 +29,33 @@ name: release
 # machine.
 
 on:
+  # A release is a decision, not a side effect of merging.
+  #
+  # This used to fire on every push to main, which meant a one-line documentation
+  # fix would build six platforms, cut a tag and publish it. Nothing distinguished
+  # "the code changed" from "we are shipping", so the only thing standing between
+  # a typo and a release was that main happened to be idle.
+  #
+  # The trigger is now the tag itself. Pushing v0.5.0-7 is the statement "ship
+  # this commit", and it is made once, deliberately, by a person.
+  #
+  # Why this works with the rest of the file, which still computes its own tag:
+  # `version` job derives `v${MIKO_VERSION}-${run_number}` from CMakeLists, so a
+  # tag pushed by hand and a tag this workflow invents would disagree. The version
+  # job is kept as the source of truth for the archive names, and the tag that
+  # triggered the run is checked against it - see `Assert the pushed tag matches
+  # the version in CMakeLists` below. A mismatch stops the run before anything is
+  # built, rather than publishing archives whose names contradict their tag.
   push:
-    branches: [main]
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      allow_untagged:
+        description: 'Emergency rebuild of an already-shipped commit: publish without a matching v* tag'
+        required: false
+        default: false
+        type: boolean
 
 # One release at a time. A second push while a release is building waits rather
 # than racing for the same tag number.
@@ -92,8 +116,8 @@ jobs:
         run: |
           set -euo pipefail
           # The declaration is set(MIKO_VERSION "0.4.0") - no equals sign, and a
-          # space before the quote. The old grep -oP 'MIKO_VERSION="\K[^"]+'
-          # matched none of that and instead captured ${MIKO_VERSION} from the
+          # space before the quote. An old grep for MIKO_VERSION= would match none
+          # of that and instead capture ${MIKO_VERSION} from the
           # target_compile_definitions line below it, which named the release
           # v${MIKO_VERSION}-85 and every asset after it. Match the set() call.
           version=$(sed -n 's/^set(MIKO_VERSION "\(.*\)")$/\1/p' CMakeLists.txt | head -n1)
@@ -101,7 +125,51 @@ jobs:
             echo "could not read MIKO_VERSION from CMakeLists.txt" >&2
             exit 1
           fi
-          tag="v${version}-${{ github.run_number }}"
+
+          # The tag comes from the ref that triggered this run, not from a number
+          # this workflow invents.
+          #
+          # When the trigger is `push: tags: v*`, github.ref_name is that tag and
+          # using it is the whole point: the release is being cut for the ref a
+          # person chose. Inventing `v${version}-${run_number}` here would produce
+          # a second name for the same commit, and which one the archives carried
+          # would depend on the run number.
+          #
+          # workflow_dispatch has no tag ref, so it falls back to the derived name
+          # and says so. That path exists for an emergency rebuild of a commit that
+          # already shipped.
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+            source="the pushed tag"
+          elif [ "${{ inputs.allow_untagged }}" = "true" ]; then
+            tag="v${version}-${{ github.run_number }}"
+            source="emergency rebuild, no tag was pushed"
+            echo "::warning::publishing without a tag that names this commit"
+          else
+            echo "workflow_dispatch needs a v* tag, or allow_untagged=true for an emergency rebuild" >&2
+            echo "refusing to invent a release name for a commit nobody asked to ship" >&2
+            exit 1
+          fi
+          echo "tag source: $source"
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            echo "pushed tag: ${GITHUB_REF_NAME}"
+            echo "CMakeLists: $version"
+          fi
+
+          # A pushed tag that disagrees with CMakeLists stops the run here rather
+          # than naming archives after one and labelling the release with the
+          # other. The comparison is a prefix, because the tag convention allows a
+          # build suffix (v0.5.0-7) while MIKO_VERSION carries only the version.
+          case "$tag" in
+            "v${version}"|"v${version}-"*)
+              ;;
+            *)
+              echo "the pushed tag '$tag' does not name version '$version' from CMakeLists.txt" >&2
+              echo "either bump MIKO_VERSION or push a tag that matches it" >&2
+              exit 1
+              ;;
+          esac
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "releasing $version as $tag"
