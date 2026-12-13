@@ -13,7 +13,7 @@
 | difftest | **129 pass / 2 known / 0 fail / 0 stale-ledger / 0 env-unready（131 用例）** | `tools/difftest.ps1` |
 | 自举定点 | `b21bb24d9ef2fb12`，gen1 == gen2 == gen3，每代 78/78 | `tools/bootstrap.ps1` |
 | 源码指纹 | `368fc511f8998b0d`（12 文件 / 526426 B），`dist/miko.exe` verdict **current** | `tools/rebuild-stage0.ps1 -Check` |
-| 环境 | clang 22.1.8 / go 1.25.6 / rustc 1.98.0 / gcc 15.2.0 全部可用；`vcvars64` **找不到**（`NO_SDK`） | `tools/lib/miko-env.ps1` |
+| 环境 | clang 22.1.8 / go 1.25.6 / rustc 1.98.0 / gcc 15.2.0 全部可用；`vcvars64` 可用；`bootstrap.ps1 -Generations 3` 与 `rebuild-stage0.ps1 -Force` 均 exit 0 | `tools/lib/miko-env.ps1`、`tools/bootstrap.ps1` |
 
 ### 本轮最重要的新测量：**从 release 产物出发的自举闭环已经成立**
 
@@ -175,8 +175,10 @@ gen3 B21BB24D9EF2FB12  4618035
 ## 五、环境事实（新成员必读，本轮实测）
 
 - `dist/miko.exe` 不在版本控制，**每个新 worktree 第一个动作就是 `pwsh -NoProfile -File tools/rebuild-stage0.ps1`**。
-- 裸 shell 里 clang 报 `stdio.h not found`。**链接必须套 `tools/run-in-vs-env.ps1 -Target <script.ps1> -RepoRoot .`**（`-Target` 只接受 `.ps1`，不能直接传 `.bat`）。
-- **本机 `vcvars64` 找不到**（`Get-MikoEnv` 返回 `NO_SDK`）。因此 `bootstrap.ps1` 与 `rebuild-stage0.ps1` 在 `auto` 模式下会以 78 退出。**绕过方式：`run-in-vs-env.ps1` 包裹一个 `.ps1` 脚本，脚本里 `Push-Location` 到目标目录再调 `cmd /c miko-link.bat`。** 这是本轮唯一验通的路径。
+- 裸 shell 里 clang 报 `stdio.h not found`。链接要么套 `tools/run-in-vs-env.ps1`，要么走 `bootstrap.ps1` / `rebuild-stage0.ps1` 自带的 `Get-MikoEnv`。
+- **`vcvars64` 本机可用**：`C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`。`Find-Vcvars64` 能找到它，`Read-VcvarsEnvironment` 读回 105 个变量。`bootstrap.ps1`（`-Generations 3`）与 `rebuild-stage0.ps1 -Force` 在 `auto` 模式下**都实际验通、exit 0**。
+- **⚠ 不要用相对路径当 `-RepoRoot`**：`Get-MikoEnv` 内部 `Join-Path $RepoRoot 'out/env-probe'` 得到 `.\out\env-probe`，再把它当 `ProcessStartInfo.WorkingDirectory`，相对路径在子进程里解析成别处，`vcvars64` 于是报 `The system cannot find the path specified`，表现为 **`NO_SDK`**。**这个 `NO_SDK` 是仪器假象，不是环境缺陷** —— Lead 本轮先在它上面判错过一次，写进了队列，随后被 `rebuild-stage0 -Force` 的 exit 0 和 `bootstrap.ps1 -Generations 3` 的 exit 0 推翻。**传绝对路径。**
+- `run-in-vs-env.ps1` 的 `-Target` 只接受 `.ps1`，不能直接传 `.bat`。要对一个 `.bat` 走它的环境，包一层 `.ps1`，在里面 `Push-Location` 再 `cmd /c xxx.bat`。
 - `--opt` 默认 **0**，`miko-link.bat` 默认 **`-O2`**。基准必须显式写 `--opt 2`。
 - `miko --self` 用 `--self <prefix>`，不用 `--compile --emit-ir`。两者产出的 IR 不同（后者 3.24 MB，前者 4.62 MB）。
 - `miko.toolchain` 缺失时会走回退路径直接 spawn clang，**行为与 `miko-link.bat` 不同，失败点极不可疑**。见 `docs/SELF_BACKEND_KNOWN_ISSUES.md` 第 2 条。
