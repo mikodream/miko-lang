@@ -147,6 +147,35 @@ $totalCells = $benchmarks.Count * $columns.Count
 **清除条件**：`.Count` 修复合并；README 剂量表与两个同名文件的分工说明入库。
 
 ---
+### T86 —— self 的 f64 一元负号发出非法 IR（gate 发现）
+
+**归属：frontend 或 runtime**（codegen_ll 的 `parse_unary` 区域，与 T80 相邻但独立）
+
+**现象**（`tools/self-stdlib-gate.ps1` 的 `math` 行发现）：
+
+```miko
+let x: f64 = 1.5;
+let y: f64 = -x;
+```
+
+| 引擎 | 结果 |
+|---|---|
+| interp | `-1.5` |
+| cpp-llvm | `-1.5` |
+| **self-llvm** | **`sub i64 0, %double`** —— 非法 IR |
+
+**self-only。** 它是 `math.miko` 在 self 上编不过的原因，而 `math.miko` **没有 vec**。
+
+**与 T80 的关系**：同一片区域（`parse_unary` 的宽度处理），但 T80 修的是 i32 与 i64 的宽度，这一条是 **f64 被当成 i64**。**两件事，不许合并修。**
+
+**判据**：
+- `let x: f64 = 1.5; let y: f64 = -x; print(y);` 三引擎输出 `-1.5`；
+- **IR 层**：self 产物必须是 `fneg double`（或 `sub double 0.0, %x`），不许出现 `sub i64` 带 double 操作数；
+- 反向约束：T80 的 i32 一元的用例全部仍绿。
+
+**承载**：先写 `tests/diff/105_f64_unary_minus.miko` 带 `[backends=interp,cpp-llvm]`（记录好的那一半），self 修好后加回来。
+
+---
 ### T82 —— `char_at` 跨 TU 不内联：**LTO opt-in 已落地，1.19×**
 
 **归属：runtime**。Lead 实测。
@@ -326,7 +355,7 @@ fn main() {
 | **T47b** | 含托管指针的结构体数组必须被拒绝（而非算错） | frontend+runtime | 成熟（正确性） | 待（T47a 之后） |
 | **T16b** | `vec` 缓冲区永不回收（F5） | runtime | 高性能 | 待（T12A 之后） |
 | **T73** | self 不拒绝同块 `let` 重名（另两引擎拒绝） | frontend | 成熟（一致性） | 待 |
-| **P0-STD-003** | self 的 `vec<T>` 被截断 → **A/B/E 完成（类型层 + 诊断分层）**；剩 C 档 A codegen、D 档 B codegen | runtime | 成熟（自举范围，最大单点） | **C 前置：gate 脚本 + vec runtime API** |
+| **P0-STD-003** | self 的 `vec<T>`：**A/B/E + 返回类型统一完成**，gate 4/4 建立基线；剩 C 档 A、D 档 B codegen | runtime | 成熟（自举范围，最大单点） | **C 档 A 进行中** |
 | **T4c** | `commonType` 同类型短路先于非数值拒绝 | frontend | 成熟 | 待 |
 | **T19b/c** | 同首段模块体被丢弃 / 模块命名规则 | frontend | 成熟 | 待（台账 2 条绑在这） |
 | **T46** | `MIKO_HEADER_SIZE` 抄成 2294 份字面量 16（32 位上是活缺陷） | runtime | 跨平台 | 待 |
