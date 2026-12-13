@@ -61,12 +61,34 @@ gen3 B21BB24D9EF2FB12  4618035
 |---|---|---|
 | 声明一个平台函数 | `extern fn` → **`parse error: unexpected top-level token KwExtern`** | 两个前端都拒绝 |
 | 一个地址类型 | `let p: ptr` → **`error: unknown type 'ptr'`** | 两个前端都拒绝 |
-| 一个字节类型 | `let b: byte` → **`error: unknown type 'byte'`** | 两个前端都拒绝 |
-| 取地址 | `&x` → **`error: cannot initialize variable 'p' of type 'i64' with 'bool'`**（`&` 被当成逻辑与） | 两个前端都拒绝 |
+| 一个字节类型 | `let b: byte` → cpp 有 `TypeKind::Byte`，self **`unknown type 'byte'`** | 两引擎不一致 |
+| 取地址 | `&x` → 三个引擎**都发 `Invalid`** 然后各自失败；self 把 `Invalid` **静默丢弃** | 见 T100 |
+| **位运算 `& \| ^ << >>`** | **一个都没有** | `a & b` 被 self **编译成 `false`** |
+| 全局变量（顶层 `let`） | **不存在**，两引擎都拒 | `parse error: unexpected top-level token KwLet` |
 | 指针算术 / 下标 | 不存在 | — |
 | struct 字段偏移可计算 | 不存在 | — |
+| 观测自己的栈 / `setjmp` | 不存在 | 收集器核心三块的必要条件 |
 
 **所以 T88（FFI + 裸指针）不是一个「可以排后面」的特性，它是整条迁移路的闸门。**
+
+### 一条更硬的边界：**纯 Miko 的收集器不可能**
+
+frontend 团队实测并 Lead 复核。收集器要写出来需要四件语言里**根本没有**的东西，缺一不可：
+
+1. `extern` / `ptr`（T88 交付）；
+2. **位运算**（slab 位图、地址索引全建在掩码算术上）；
+3. **全局变量**（根集），且运行时今天也不扫全局区 —— `GC_VISIBILITY_CONTRACT.md` §1.2 明写"全局变量不保命"；
+4. **`&x` + 平台栈 API + `setjmp`**（`learn_stack_bounds` 用 `VirtualQuery` 且需要一个局部变量地址做探针；`collect` 用 `setjmp` 把寄存器摊到栈上）。
+
+**consequence（写在批准之前，不是之后发现）**：`miko_runtime.c` 里收集器核心三块（栈范围发现 ~90 行、栈扫描 ~22 行、setjmp spill ~15 行，合计约 130 行）**必须留在一个平台 shim 里**。T88 推进的是"把 160 KB 里可移植的部分搬进 Miko"，不是"把 C 清零"。
+
+**这条裁定会在最终报告里对所有者明示，不埋在文档里。**
+
+### 边界裁定：什么算「移除 C/C++ 依赖」
+
+**指本仓库自己写的 C/C++ 源码：`src/**/*.cpp` 与 `runtime/miko_runtime.c`。** libc 与 clang 是平台，与操作系统同级，不在此列 —— 任何自举语言（Go / Rust 的 stage0）都依赖平台。
+
+stdlib 团队的依赖图给出的量化面：运行时 **160 定义 / 69 static / 91 external / 55 头声明 / 41 self 可达**。**50 个 external 函数 self 够不到** —— 那才是"self 无法替代 C"的实际面。
 
 ---
 
@@ -95,36 +117,43 @@ gen3 B21BB24D9EF2FB12  4618035
 
 | # | 任务 | 团队 | 为什么在这个位置 | 状态 |
 |---|---|---|---|---|
-| **T88** | **`extern fn` 声明（两个前端全链路）+ 裸指针类型 `ptr`** | frontend | 写运行时的**唯一闸门**。没有它，`miko_runtime.c` 无论怎么组织都重写不了 | **本轮：方案编写中** |
-| **T89** | self 后端 `vec<T>` codegen（P0-STD-003 C 档 A） | runtime | 类型层 A/B/E 已完成、gate 4/4 已建立；缺 codegen。没有任何 `vec` 则 stdlib 在 self 上全废，Miko 版运行时也写不了 | **本轮：方案编写中** |
-| **T93** | self 后端对**大程序**发出 clang 拒绝的 DWARF（`inlinable function call ... must have a !dbg location`） | runtime | 本轮实测：`--self` 的 4.6 MB IR 被 clang 报 14 处该警告后 `ignoring invalid debug info`。小程序不触发，所以现有 `dwarfcheck` 绿着 | **待（T89 之后）** |
-| **T86b** | `f32` 一元负号发非法 IR（`sub i64 0, %float`），且 `is_float_ty` 只认 f64 | runtime | 与已修的 T86 同源，今天可复现 | **待** |
+| **T100** | **self 静默丢弃 `Invalid` 记号**：`& $ @ \| ^ ~ ? ` " \` 十个字节给出逐字节相同的 IR，`a & b` 编译成 `false` | frontend | **T88 的准入条件**。根因：`append_char_token` 把字符换成固定文本 `<char>`，而 `<` `>` 是运算符，占位符被重新词法化成比较链 | **本轮：开发中** |
+| **T88** | **`ptr` 类型（先）→ `extern fn` 声明 → extern codegen** | frontend | 写运行时的**唯一闸门**。阶段已倒序：`extern` 没有 `ptr` 连一个真实签名都表达不了 | **T100 之后** |
+| **T89** | self 后端 `vec<T>` codegen（P0-STD-003 C 档 A） | runtime | stdlib 62 个导出里 **20 个**被 `vec` 卡死；没有 vec 就写不了 Miko 版运行时 | **本轮：S1 完成 → S2** |
+| **T103** | **self 缺 `vec_push`/`vec_set`/`vec_reserve` 的实参类型检查**（cpp 三条，self 零条） | runtime | T89 S1 移除错误理由后暴露：`vec_type_error` 一直"用错理由碰巧判对"。`nr_is_vec_api` 只抑制 `unknown function` | **本轮：S1 内完成** |
+| **T93** | self 对**大程序**发出的 DWARF 被 clang 整段丢弃 | runtime | 383 define 全带 `!dbg`，**54 个函数体零位置**；clang 报 12 条（= 其中可内联的）。`dwarfcheck` 断言正确但 fixture 不触发 | **待（T89 之后）** |
+| **T86b** | `f32` 一元负号发非法 IR（`sub i64 0, %float`） | runtime | 与已修的 T86 同源，今天可复现 | **待** |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
 
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
-| **T94** | **runtime C API 的可迁移性分级**（160 个函数按「纯计算 / 需 FFI / 需线程 / 需 GC 内部」分档） | runtime | T88 落地后的第一件事：先分级再迁，不然会写出一个「迁不动的一半」 | **待（T88 之后）** |
-| **T95** | `runtime/miko_runtime.c` 第一批迁移：**字符串 + 值格式化 + 解析 + PRNG**（≈纯计算，无平台依赖） | runtime | 迁完这一批，runtime 的 C 体积第一次下降 | **待（T94 之后）** |
-| **T96** | `runtime/miko_runtime.c` 第二批：**slab 分配器 + 空闲链 + 地址索引**（需要 FFI 拿内存） | runtime | 高风险批，需 T88 | **待（T95 之后）** |
-| **T97** | `runtime/miko_runtime.c` 第三批：**GC 标记清扫 + 保守栈扫描**（需要 setjmp 等价物） | runtime | 最难，可能永久需要平台 shim | **待（T96 之后）** |
-| **T98** | `src/**/*.cpp` 归档判定：开发流程不再依赖 C++ 前端 | toolchain | release 已不依赖；要把 `rebuild-stage0` 的 host 从 C++ 换成上一代 Miko | **待** |
+| **T94** | **runtime C API 可迁移性分级**（160 定义 / 69 static / 91 external；**50 个 external self 够不到**） | runtime | T88 落地后第一件事 | **待（T88 之后）** |
+| **T95** | 第一批：**字符串 + 值格式化 + 解析 + PRNG**（≈纯计算） | runtime | stdlib 依赖图给出这批的实际边界 | **待（T94 之后）** |
+| **T96** | 第二批：**slab 分配器 + 空闲链 + 地址索引** | runtime | **需要位运算**，那是 T104 | **待（T95 之后）** |
+| **T97** | 第三批：**GC 标记清扫 + 保守栈扫描** | runtime | **约 130 行必须留平台 shim**，见 §一 | **待（T96 之后）** |
+| **T104** | **位运算符 `& \| ^ << >>`** | frontend | slab 位图与地址索引的前提。需先有 T100 | **待（T88 之后）** |
+| **T105** | **顶层 `let`（全局变量）+ 运行时扫描全局区** | frontend+runtime | 收集器根集的前提。今天契约明写全局不保命 | **待（T104 之后）** |
+| **T98** | `src/**/*.cpp` 归档判定 | toolchain | release 已不依赖（本轮实测：包内三代自举成立） | **待** |
 
 ### 第三优先级 —— 自举流水线
 
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
-| **T91** | **release 包内自举的正式门禁**（`tools/release-self-bootstrap.ps1`） | toolchain | 今天靠 Lead 手工证的那条链要变成常驻门禁 | **本轮：方案编写中** |
-| **T99** | release 包内**一键自建**：`miko bootstrap` 子命令，包内无 C++ 也能重建自己 | toolchain | 现在要人工敲 3 条命令 + 1 个 link 脚本调用 | **待（T91 之后）** |
+| **T91** | **release 包内自举的正式门禁** | toolchain | 本轮实测：包内三代收敛 `b21bb24d9ef2fb12`，但**没有任何门禁在守** | **本轮：开发中** |
+| **T102** | **`package-check.ps1` 要求 `BUILDINFO`，而 `release.yml` 从不产出它** | toolchain | 实测：真实 release 包过不了仓库自己的打包检查；该检查只跑 `cmake --install` 输出 | **待** |
+| **T91b** | `miko-link.bat` 在**不完整 SDK 布局**上把"选错版本"报成"没有 C 编译器" | toolchain | 实测：`Include\10.0.28000.0` 缺 `ucrt/`，clang 按目录名取最新 | **待** |
+| **T101** | **链接脚本应优先选它能满足的 target** | toolchain | 实测：同一 `.ll` 用 GNU target 在裸 shell 成功且收敛到同一哈希 | **待（T91b 之后）** |
+| **T91c** | 发布说明没说需要 Windows SDK | toolchain | 成本一行，但不解决任何人的实际问题 | **待（T91b 之后）** |
+| **T99** | release 包内**一键自建** `miko bootstrap` 子命令 | toolchain | 现在要人工敲 3 条命令 | **待（T91 之后）** |
 
 ### 第四优先级 —— 标准库与运行时边界
 
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
-| **T92** | **stdlib 对 builtins 的依赖普查 + 「纯 Miko 可实现边界」清单** | stdlib | 逐函数列出它调了哪些内建、那些内建落到哪个 `miko_*` C 函数。这是 T94 分级表的输入，也是「哪些 stdlib 能脱离 C 运行时」的唯一依据 | **本轮：方案编写中** |
-| **H3/H4/H5/H7** | 空格集合 / 大小写 / 逐字节分类 / `split` 留 `\r` | stdlib | 生态 | **待（T92 之后）** |
+| **T92** | stdlib 依赖图 + 「纯 Miko 可实现边界」 | stdlib | **18/62 传递性无 C；stdlib 撑不起 Miko 版运行时，运行时必须在它下面** | **本轮：验收通过，待提交** |
+| **H3/H4/H5/H7** | 空格集合 / 大小写 / 逐字节分类 / `split` 留 `\r` | stdlib | 生态 | **待** |
 | **T16b** | `vec` 缓冲区永不回收 | stdlib+runtime | 需 T89 | **待** |
-
 ### 第五优先级 —— 正确性欠账（已登记，未清）
 
 | # | 任务 | 团队 | 状态 |
