@@ -78,5 +78,32 @@ rem but Apple's clang does not, which is why the macOS release jobs produced
 rem executables with no debug info while Linux and Windows did not. Passing it
 rem everywhere makes the three platforms agree, at about 10% binary size (261632 to
 rem 289280 bytes on the sample program).
-"%MIKO_CC%" %MIKO_OPT% -g -w "%~1" "%MIKO_RUNTIME%" -o "%~2"
+rem
+rem ---- LTO, off by default: MIKO_LTO=1 ---------------------------------------------
+rem
+rem Why it exists. The generated .ll calls the C runtime across a translation unit
+rem boundary, so a hot runtime function cannot be inlined - miko_char_at in a tight
+rem loop is a real call per character. Measured on a 20-million-call loop that
+rem inlines the call: 36.0 ms before, 31.2 ms after (1.15x). The bounds check inside
+rem miko_char_at survives byte for byte, which was checked because exit() is noreturn
+rem and an optimiser is entitled to delete the path that reaches it.
+rem
+rem Why it is OFF. `-flto` without `-fuse-ld=lld` does not degrade, it FAILS:
+rem
+rem     clang: error: LTO requires -fuse-ld=lld
+rem
+rem Measured on this host with LLVM 22. Either flag alone is not enough, and lld is
+rem not guaranteed: LLVM's installer carries it, llvm-mingw carries it, but a user
+rem who points MIKO_CC at a clang from another source may not have it. Turning LTO
+rem on by default would turn "miko compiles on your machine" into "miko compiles if
+rem your clang happens to ship a linker", which is the same class of dependency this
+rem script was written to remove from Visual Studio (see the header comment).
+rem
+rem So the default link line is unchanged, byte for byte. This is a release-behaviour
+rem change only for people who ask for it, and the way to un-ask is to unset MIKO_LTO
+rem - the same shape as MIKO_OPT above.
+set "MIKO_LTO_FLAGS="
+if defined MIKO_LTO if not "%MIKO_LTO%"=="0" set "MIKO_LTO_FLAGS=-flto -fuse-ld=lld"
+
+"%MIKO_CC%" %MIKO_OPT% %MIKO_LTO_FLAGS% -g -w "%~1" "%MIKO_RUNTIME%" -o "%~2"
 exit /b %ERRORLEVEL%

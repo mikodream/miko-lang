@@ -59,4 +59,23 @@ fi
 
 : "${CC:=clang}"
 
-"$CC" "$MIKO_OPT" -g -w -Wno-override-module "$ir" "$runtime" -o "$out" -lm
+# ---- LTO, off by default: MIKO_LTO=1 ---------------------------------------------
+#
+# The generated .ll calls the C runtime across a translation unit boundary, so a hot
+# runtime function cannot be inlined. Measured on a 20-million-call char_at loop that
+# does inline the call: 36.6 ms before, 30.8 ms after (1.19x). The bounds check inside
+# miko_char_at survives byte for byte, verified because exit() is noreturn and an
+# optimiser may delete the path that reaches it.
+#
+# Off by default because -flto without a linker that understands it does not degrade,
+# it fails; on Windows clang says "LTO requires -fuse-ld=lld". lld ships with LLVM and
+# with llvm-mingw, but not with every clang a user might point CC at, and a compiler
+# that stops working depending on which linker happens to be installed is the same
+# dependency this script was written to avoid. Set MIKO_LTO=1 to opt in; unset it (or
+# set it to 0) to get the unchanged link line.
+MIKO_LTO_FLAGS=""
+if [ -n "${MIKO_LTO:-}" ] && [ "${MIKO_LTO}" != "0" ]; then
+    MIKO_LTO_FLAGS="-flto -fuse-ld=lld"
+fi
+
+"$CC" "$MIKO_OPT" $MIKO_LTO_FLAGS -g -w -Wno-override-module "$ir" "$runtime" -o "$out" -lm
