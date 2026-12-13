@@ -10,7 +10,7 @@
 
 | 维度 | 事实 | 证据 |
 |---|---|---|
-| difftest | **129 pass / 2 known / 0 fail / 0 stale-ledger / 0 env-unready（131 用例）** | `tools/difftest.ps1` |
+| difftest | **129 pass / 2 known / 0 fail / 0 stale-ledger / 0 env-unready（131 用例）** —— **单次抽样值，不是树的属性**。`43`/`47` 两条有约 5% 的 flake 率，随路径长度变化，见 `docs/T84_2_DIFFTEST_BASELINE_IS_NOT_STABLE.md` | `tools/difftest.ps1` |
 | 自举定点 | `b21bb24d9ef2fb12`，gen1 == gen2 == gen3，每代 78/78 | `tools/bootstrap.ps1` |
 | 源码指纹 | `368fc511f8998b0d`（12 文件 / 526426 B），`dist/miko.exe` verdict **current** | `tools/rebuild-stage0.ps1 -Check` |
 | 环境 | clang 22.1.8 / go 1.25.6 / rustc 1.98.0 / gcc 15.2.0 全部可用；`vcvars64` 可用；`bootstrap.ps1 -Generations 3` 与 `rebuild-stage0.ps1 -Force` 均 exit 0 | `tools/lib/miko-env.ps1`、`tools/bootstrap.ps1` |
