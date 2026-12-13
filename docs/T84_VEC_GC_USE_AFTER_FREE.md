@@ -2,6 +2,106 @@
 
 **归属：runtime**。Lead 在合并 stdlib 成果后发现。
 
+状态：**根因已定位，判据已给，待实现**。
+
+---
+
+## 0. 根因（Lead 已实测证明）
+
+`runtime/miko_runtime.c` 有两处把「字符串正文指针反推块头」写成了**指针减法**：
+
+```c
+:1812   miko_gc_mark_block((MikoGcBlock*)((char*)object - MIKO_HEADER_SIZE) - 1);
+:1900   miko_gc_mark_block((MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1);
+```
+
+`- 1` 不是「减一个字节」，是「减一个 `MikoGcBlock`」。而且 `- MIKO_HEADER_SIZE` 发生在**强转之前**，所以它也是按 `MikoGcBlock` 步长的指针减法。
+
+**实测**（`out/t84/probe.c`，本机 `sizeof(MikoGcBlock) = 40`、`sizeof(size_t) = 8`、`MIKO_HEADER_SIZE = 16`）：
+
+```
+object（字符串正文）在 block 起址 + 56 处
+正确反推  object - 16 - 40                = block + 0     ✅
+代码实际  (MikoGcBlock*)(object - 16) - 1 = block - 585   ❌
+```
+
+**多退了 585 字节**，指向一个与真实块完全无关的地址。
+
+**对照**：同一个文件里 `miko_gc_payload`（`:1776-1780`）写的是
+
+```c
+return (char*)block + sizeof(MikoGcBlock) + MIKO_HEADER_SIZE;
+```
+
+—— 那是正确的。所以这不是「布局理解错了」，是**一行类型写错**，而且写错的那行没有对照物。
+
+**为什么它是间歇性的**：`miko_gc_mark_block` 第一件事是 `if (block->marked) return;`。那个错误地址上的 `marked` 字段（offset 24）读到什么取决于内存内容：
+- 非 0 ⇒ 直接 return，真实块不被标记 ⇒ 元素被 sweep ⇒ **use-after-free**（观察到的症状）；
+- 为 0 ⇒ 继续走，但标记的是**别的块** ⇒ 真实块仍被回收，同时可能把无关块标成存活（泄漏）。
+
+两种结局都错，但哪个发生取决于那个地址上有什么，所以同一二进制时红时绿。
+
+**这解释了本轮全部读数**：
+
+| 观察 | 解释 |
+|---|---|
+| difftest 下 4/5 失败 | 不同的栈/堆布局让 `block-585` 落在不同内容上 |
+| 同一个 exe 直调 5/5 通过 | 同一进程布局下那个地址恰好是 0 或恰好不影响 |
+| `MIKO_GC_NO_FREE=1` 下通过 | 不回收就没有 use-after-free |
+| `MIKO_GC_STRESS=1` 下通过 | 每次分配都收集，活集≈0，vec 头几乎总在寄存器/栈顶被扫到 |
+
+---
+
+## 1. 修法
+
+两处（`:1812`、`:1900`）改为与 `miko_gc_payload` 对称的写法：
+
+```c
+miko_gc_mark_block((MikoGcBlock*)((char*)object - MIKO_HEADER_SIZE - sizeof(MikoGcBlock)));
+```
+
+**要求**：不要只改一处。两处是同一个错误的两个实例，只改一处会让另一条路径继续错，而且下次红的时候名字会指错。
+
+**更稳的做法（推荐）**：抽一个函数，让「块头 ↔ 正文」的双向换算只有一份实现：
+
+```c
+static MikoGcBlock* miko_gc_block_of_string(const char* text) {
+    return (MikoGcBlock*)((char*)text - MIKO_HEADER_SIZE - sizeof(MikoGcBlock));
+}
+```
+
+理由：`miko_gc_payload` 已经写了正向换算，反向换算散在两处且都错了 —— 这正是「一份契约写在多处」的形态（纪律 58）。抽出来之后，正向与反向并排放，写错一眼可见。
+
+---
+
+## 2. 判据（必须能红）
+
+1. **一条静态断言**：`offsetof`/`sizeof` 关系写成编译期常量断言，让「布局变了但换算没变」无法通过编译。注意纪律 22：断言必须注明「改错了什么会让它失败」，且不能是自我比较。
+2. **一条能在修复前稳定红的用例**。当前复现依赖布局，不可靠。建议用 `MIKO_GC_STRESS=1` + **显式大活集**（`hold` 参数，见 T12A 交付 2）：每次分配都收集，`vec` 头的元素必然被 `scan_vec` 走过，而 `mark` 走错地址 ⇒ 元素必被回收 ⇒ 必红。
+3. **反向约束**：`47_stringmap_across_gc` 是同一机制的另一个用例（`StringMap` 也是 `vec<string>`），修好后必须仍绿。
+4. **`miko_gc_payload` 与反向换算必须由同一条断言绑定**：正向算出的 payload 再反向推回，必须得到原块。这是唯一能防「两边各改一边」的检查。
+5. **不许**提高 GC 阈值让它不回收来「修」——那只对 `MIKO_GC_STRESS` 之外的路径继续错。
+
+---
+
+## 3. 这条为什么进过台账又必须尽早清掉
+
+它已经以 `Kind=DIFF` 单后端进了 `tools/known-defects.psd1`，理由是**间歇性失败会让同一次运行里其他读数一起可疑**。但台账的第三条规则是「转绿即 `STALE-LEDGER` 判红」——对这条缺陷，那是正确行为，因为「现在过了」不是证据。
+
+**清除条件写死**：修复 + 上面第 2 条判据在修复前红、修复后绿 + `47` 仍绿，三者齐备才可删台账条目。
+
+---
+
+## 4. 为什么本文档开头写「归属 runtime」
+
+Lead 定位到根因即停手，原因是：**改动 `runtime/miko_runtime.c` 是这个席位之外的写作用域**，而且这条缺陷的判据需要在 runtime 才算得出的活集上构造。交接单给的是「已证明的事实 + 待写的判据」，不是「照抄这个补丁」。
+
+---
+
+## 5. 原始记录（保留：下面是定位过程中的排除项）
+
+**归属：runtime**。Lead 在合并 stdlib 成果后发现。
+
 状态：**现象已钉死，机制未定位**。这是一份给 runtime 的交接单，不是缺陷报告。
 
 ---
