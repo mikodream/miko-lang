@@ -3179,6 +3179,45 @@ fn parse_unary(state: GenState, toks: string, pos: i64): TokResult {
     let tok = tok_peek(toks, pos);
     if tok == "-" {
         let operand: TokResult = parse_unary(state, toks, tok_next(toks, pos));
+        // T80: the negation keeps the OPERAND's type instead of forcing i64.
+        //
+        // It used to `coerce_i64` and emit `sub i64 0, ...`, always tagging the result
+        // i64. That tag is what took the negation out of every 32-bit gate downstream:
+        // emit_binop's `int_arith_32bit` requires BOTH sides to be i32, so `a + -1`
+        // with `a: i32` presented one i32 side and one i64 side and fell back to 64-bit
+        // arithmetic. The negation was never the problem; the width it claimed was.
+        //
+        // Two defects came from that one tag, both measured on the artifact before this:
+        //
+        //   let a: i32 = -2147483648; print(a + -1);   self -2147483649, IR `add i64`
+        //                                              interp and cpp: 2147483647
+        //   let a: i32 = -2147483648; print(-a);       self 2147483648, IR `sub i64`
+        //                                              interp and cpp: -2147483648
+        //
+        // The second is the worse of the two: 2147483648 is a number an i32 cannot
+        // hold, so it is an escape rather than a wrong-but-in-range value.
+        //
+        // An i32 operand is now negated in i32, which is where its wrap belongs. The
+        // i64 path is untouched, and `-2147483648` is NOT affected: it is a minus
+        // applied to the literal 2147483648, that literal does not fit an i32, so its
+        // token is already tagged i64 and it takes the branch below with the identical
+        // IR it had before.
+        //
+        // `char` keeps its own tag rather than becoming i32. Whether char arithmetic is
+        // 32 or 64 bits is an open question owned by T65, and
+        // tools/t56-ir/t56_char_arith_ir_boundary.miko pins today's answer as a
+        // boundary marker. Only the instruction width follows the IR width of the
+        // operand (a char is an i32 in IR), which is what it already was.
+        if operand.ty == "i32" {
+            let t: NameResult = st_new_temp(operand.state);
+            let s: GenState = st_emit(t.state, t.name + " = sub i32 0, " + operand.value);
+            return TokResult { state: s, pos: operand.pos, value: t.name, ty: "i32" };
+        }
+        if operand.ty == "char" {
+            let t: NameResult = st_new_temp(operand.state);
+            let s: GenState = st_emit(t.state, t.name + " = sub i32 0, " + operand.value);
+            return TokResult { state: s, pos: operand.pos, value: t.name, ty: "char" };
+        }
         let wide: TokResult = coerce_i64(operand.state, operand.value, operand.ty);
         let t: NameResult = st_new_temp(wide.state);
         let s: GenState = st_emit(t.state, t.name + " = sub i64 0, " + wide.value);
