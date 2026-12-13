@@ -1801,6 +1801,106 @@ set_tests_properties(miko_runtime_resource PROPERTIES
     LABELS perf
 )
 
+# ---------------------------------------------------------------- cross-language benchmarks
+#
+# A separate test from miko_bench_t1 on purpose. That test's contract is deterministic
+# memory invariants, and its -SkipRatio -SkipTiming exist so it never measures time.
+# Adding timing to it would make one green cover two different things, which is F6.
+# This one's name says what it does: build the benchmarks, then compare them.
+#
+# Split into two because the full sweep is not a small test. Measured on this host:
+# nine benchmarks x five columns x seven rounds takes 6-8 minutes, and one test that
+# long is a test people start skipping. The _miko half keeps the Miko column plus the
+# assertions that only need it; the _compare half runs the four comparators at the CI
+# round count.
+#
+# The CI tier runs 3 rounds, not 9, and bench-xlang.ps1 tightens or widens its ledger
+# tolerance to match: a 3-round spread is measurably wider than a 9-round one, so
+# reusing one tolerance for both would be a threshold nobody calibrated.
+# tools/xlang-dispersion.ps1 produces the numbers behind that table.
+#
+# Build first, then measure: the assertions include "every artifact exists and runs"
+# (H0), which is the check that would have caught this project's own measurement of a
+# binary that had never been built.
+add_test(NAME miko_bench_xlang_miko
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/run-in-vs-env.ps1
+        -Next "install the Visual Studio C++ build tools, or point MIKO_CC at an llvm-mingw clang, so that the C toolchain can find stdio.h"
+        -Target ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-xlang.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Compiler $<TARGET_FILE:miko>
+        -SkipGo -SkipRust -SkipC
+)
+set_tests_properties(miko_bench_xlang_miko PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS perf
+)
+
+# The comparators. Builds the full matrix itself rather than depending on what
+# miko_bench_xlang_miko left behind: that test builds with -SkipGo -SkipRust -SkipC,
+# which stamps those columns as 'skipped' in out/xlang/build.json, and H4 then reads
+# that stamp and fails every comparator for not being at its declared level. Two tests
+# sharing one manifest means the second one asserts against the first one's flags.
+#
+# Building both sides costs about 90 s once; running them out of order, or alone, must
+# give the same answer, and this is what makes that true.
+add_test(NAME miko_bench_xlang_compare
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/run-in-vs-env.ps1
+        -Next "install Go (go), Rust (rustc) and a C compiler (gcc and/or clang), or run only miko_bench_xlang_miko"
+        -Target ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-xlang.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Compiler $<TARGET_FILE:miko>
+)
+set_tests_properties(miko_bench_xlang_compare PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS perf
+)
+
+# The comparison itself, after the build. Separate tests because ctest runs one
+# COMMAND per test and the assertions need the whole matrix present; chaining them in
+# one command string would make the exit code ambiguous.
+add_test(NAME miko_bench_xlang_compare_assert
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/run-in-vs-env.ps1
+        -Next "run tools/build-xlang.ps1 first"
+        -Target ${CMAKE_CURRENT_SOURCE_DIR}/tools/bench-xlang.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -Rounds 3
+        -CiTier
+)
+set_tests_properties(miko_bench_xlang_compare_assert PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS perf
+    DEPENDS miko_bench_xlang_compare
+)
+
+# The assertions about the assertions. Registers the negative controls and the
+# resolver self-test next to the tests they guard, so "the guard was never seen to
+# fail" stays a fact about the past rather than a permanent condition.
+add_test(NAME miko_xlang_negative_controls
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/xlang-negative-controls.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_xlang_negative_controls PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS harness-selftest
+)
+
+add_test(NAME miko_compiler_find
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-find-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_compiler_find PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 300
+    LABELS harness-selftest
+)
+
 # ---------------------------------------------------------------- installation
 #
 # What a release package contains, defined once.

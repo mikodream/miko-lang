@@ -346,6 +346,15 @@ if ($DumpBaseline) {
     }
     if (-not $BaselineExe) { throw 'frontend-regression: -DumpBaseline needs -BaselineExe <miko.exe>' }
     if (-not $MikoExe) {
+        # KNOWN GAP, left in place deliberately (T81 review): this list is missing
+        # build/Release/miko.exe, the Visual Studio layout that type-matrix, difftest,
+        # stdlib-diff and bootstrap were fixed to include. Not fixed here because this
+        # suite asserts a rejection contract on one compiler's diagnostics and reports
+        # no cross-engine comparison, so a fallback shows up as wrong-worded diagnostics
+        # in the output rather than as a score that reads like evidence. If this suite
+        # ever compares engines or starts gating on a count, it must switch to
+        # tools/lib/miko-compiler-find.ps1 first - at that point the missing layout is
+        # T81 again.
         foreach ($candidate in @(
             (Join-Path $root 'build-vs-llvm/Release/miko.exe'),
             (Join-Path $root 'build/miko.exe'),

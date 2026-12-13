@@ -1,0 +1,44 @@
+// str_scan - visit every byte of a string that was read at run time.
+//
+//   out/str_scan.exe <file> <scans>
+//
+// Measures one thing: the cost of a character visit, per byte.
+//
+// The string MUST come from a file rather than a literal. benchmarks/README.md
+// records why: with a literal, clang sees the constant length and hoists every
+// strlen out of the loop, which hides exactly the defect this benchmark exists to
+// show. That defect was `char_at` calling strlen for its bounds check, so each
+// visit re-walked the whole string and the loop was O(n^2) while touching each
+// byte once. Measured 278 ms before the length moved into the header, 8 ms after.
+//
+// The scan count is a separate axis from the string length on purpose: 20 scans
+// of a 20 KB file is 400 000 visits, and the per-visit cost must not depend on
+// the file's size. Raising only the file size and watching the time stay flat is
+// the property that was fixed.
+fn main() {
+    let path = "benchmarks/str_scan.txt";
+    let scans: i64 = 20;
+    if arg_count() >= 1 {
+        path = arg_at(0);
+    }
+    if arg_count() >= 2 {
+        scans = str_to_i64(arg_at(1));
+    }
+
+    let s = read_file(path);
+    let n = len(s);
+
+    let total: i64 = 0;
+    let round: i64 = 0;
+    while round < scans {
+        let i: i64 = 0;
+        while i < n {
+            total = total + char_at(s, i);
+            i = i + 1;
+        }
+        round = round + 1;
+    }
+
+    print(n);
+    print(total);
+}

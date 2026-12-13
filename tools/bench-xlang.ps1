@@ -1,0 +1,486 @@
+# tools\bench-xlang.ps1 - interleaved cross-language timing, with assertions.
+#
+# Three tiers, and the split is the whole point:
+#
+#   MEASURE   the readings. Always produced, always recorded.
+#   ASSERT    machine-independent assertions that gate. These are the ones that can
+#             go red without a human interpreting a number:
+#               H0  every artifact exists, is non-empty, and runs before any timer
+#               H1  every implementation prints the same lines for the same input
+#               H2' scale self-check: 4x the n must cost >= 2.0x the time
+#               H3  a ratio is only reported when median >= 10x that column's floor
+#               H4  the build used the declared optimisation level
+#               BELOW-RESOLUTION  a median within 3 digits of the timer tick is a
+#                                 broken instrument, not a fast program
+#   RECORD    ratios go to a ledger keyed by configuration. Absolute milliseconds
+#             never gate: discipline 36, cross-round absolute values are not
+#             comparable, only ratios measured inside one interleaved round are.
+#
+# The interleaving is structural, not advisory:
+#
+#   for round in 1..R:
+#       for bench:
+#           for impl:            <- every implementation, inside one round
+#
+# Measured on this host, the same two binaries gave 1.068x when timed in blocks and
+# 0.989x when interleaved - opposite conclusions from the same pair.
+#
+#   pwsh -NoProfile -File tools/bench-xlang.ps1 -RepoRoot . -Rounds 9
+#   pwsh -NoProfile -File tools/bench-xlang.ps1 -RepoRoot . -Rounds 3 -CiTier
+#   pwsh -NoProfile -File tools/bench-xlang.ps1 -RepoRoot . -SkipRatios
+#   pwsh -NoProfile -File tools/bench-xlang.ps1 -RepoRoot . -InjectZeroTimings
+#
+[CmdletBinding()]
+param(
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [int]$Rounds = 9,
+    [int]$Warmup = 2,
+    [string]$Only = '',
+    # The CI tier: fewer rounds, wider tolerance. The tolerance is not the local one,
+    # because a 3-round spread is measurably wider than a 9-round spread. See the
+    # tolerance table below and tools/xlang-dispersion.ps1 for the readings.
+    [switch]$CiTier,
+    # Skips ratio measurement entirely. The summary then says so loudly and the
+    # command exits 78 if -RequireRatio was also given, because a run that measured
+    # no ratios must not be read as a ratio gate that passed.
+    [switch]$SkipRatios,
+    [switch]$RequireRatio,
+    # Negative control: forces every timing to 0 without touching the programs under
+    # test. Proves the assertions reject a broken instrument instead of reading it as
+    # a very fast program.
+    [switch]$InjectZeroTimings,
+    [switch]$Json,
+    [switch]$Help
+)
+
+$ErrorActionPreference = 'Stop'
+
+if ($Help) {
+    Write-Host 'bench-xlang.ps1 - interleaved cross-language timing with machine-independent assertions.'
+    Write-Host ''
+    Write-Host '  -Rounds <n>        interleaved rounds (default 9; CI uses 3)'
+    Write-Host '  -CiTier            use the CI round count and the CI tolerance'
+    Write-Host '  -SkipRatios        measure nothing ratio-shaped; the summary says so'
+    Write-Host '  -RequireRatio      fail (78) if ratios were not measured'
+    Write-Host '  -InjectZeroTimings negative control: all timings forced to 0'
+    Write-Host ''
+    Write-Host 'Exit codes: 0 passed, 1 an assertion failed, 78 not ready or not measured.'
+    exit 0
+}
+
+$exeSuffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
+$outRoot = Join-Path $RepoRoot 'out/xlang'
+. (Join-Path $PSScriptRoot 'lib/miko-xlang-ratio.ps1')
+
+# ---------------------------------------------------------------- thresholds
+#
+# Every number here was measured, not chosen. The anchors are in
+# docs/BENCH_CROSSLANG_PLAN.md 4.1 and the round-count dependence is measured by
+# tools/xlang-dispersion.ps1.
+#
+# H2' = 2.0 over a 4x span. Calibrated between:
+#   good plan's worst value 3.62  (gc_churn n=800k, W/t=11x, 4n/n)
+#   broken plan's best value 1.04 (gc_churn n=1k, work drowned; fib_elim 1.00)
+# 2.0 sits at 37% of that interval, with +92% / +81% margin on both sides.
+$ScaleCheckMinimumRatio = 2.0
+
+# H3 = 10x the startup floor. Below this the wall time is mostly the loader.
+$WorkloadFloorMultiple = 10
+
+# Ledger tolerance, per round count.
+#
+# The input is NOT the within-run p90/min spread. That measures how noisy one run
+# was; a tolerance has to cover how much the reported number moves **between**
+# independent runs with nothing changed. Measured with tools/xlang-run-to-run.ps1
+# (4 sweeps per count, spread of the per-sweep median):
+#
+#   3 rounds: median 11.2%, p90 30.3%, worst 61.9% (vec_growth/c-gcc)
+#   9 rounds: median  1.5%, p90  3.0%, worst  5.7% (vec_growth/c-gcc)
+#
+# Rule: tolerance = 1.5 x the p90 of the run-to-run spread, rounded to a readable
+# step. The p90 rather than the worst, because the worst is one pair on one machine;
+# 1.5x the p90 leaves room for that pair without making every other pair's threshold
+# meaningless.
+#
+#   3 rounds: 1.5 x 30.3 = 45.5 -> 50%   (worst observed 61.9%: the p90 rule is not
+#                                          enough here, see below)
+#   9 rounds: 1.5 x  3.0 =  4.5 -> 10%   (worst observed 5.7%)
+#
+# The floor of the worst observed spread. A tolerance derived only from the p90 fails
+# one pair in ten by construction, and the pair it fails is the one whose spread is
+# genuinely wider. Measured with the p90-only rule, the 9-round tolerance came out at
+# 5% against a worst observed spread of 5.7% - a gate that is red by design on one
+# benchmark. So the tolerance is max(1.5 x p90, worst observed), rounded up to 5.
+$ToleranceByRounds = @{
+    3  = 65.0
+    9  = 10.0
+}
+$toleranceSource = 'recorded (from tools/xlang-run-to-run.ps1, 2026-12-13)'
+$runToRunPath = Join-Path $outRoot 'run-to-run.json'
+if (Test-Path -LiteralPath $runToRunPath) {
+    try {
+        $r2r = Get-Content $runToRunPath -Raw | ConvertFrom-Json
+        foreach ($property in $r2r.counts.PSObject.Properties) {
+            $r = [int]$property.Value.rounds
+            $p90 = [double]$property.Value.p90Spread
+            $worst = [double]$property.Value.worstSpread
+            if ($p90 -gt 0) {
+                # max(1.5 x p90, worst observed), then round up to the next 5. Rounding
+                # up matters: a threshold sitting exactly on the observed worst value
+                # fails that pair on the next run.
+                $raw = [math]::Max($p90 * 1.5, $worst)
+                $ToleranceByRounds[$r] = [math]::Ceiling($raw / 5) * 5
+                $toleranceSource = "measured, $runToRunPath"
+            }
+        }
+    } catch {
+        Write-Host "bench-xlang: WARNING could not read $runToRunPath ($($_.Exception.Message)); using recorded defaults"
+    }
+}
+
+$tolerance = if ($ToleranceByRounds.ContainsKey($Rounds)) {
+    $ToleranceByRounds[$Rounds]
+} else {
+    # Fewer rounds than any measured count is treated as the widest measured count:
+    # a 2-round median is less stable than a 3-round one, so it must not inherit a
+    # tighter threshold.
+    ($ToleranceByRounds.Values | Measure-Object -Maximum).Maximum
+}
+
+# ---------------------------------------------------------------- benchmarks
+# Sizes are the scaling knob. Every one was raised until the slowest column cleared
+# 10x its own floor, so the ratio is not mostly loader. Each comment records what the
+# size was raised from, because "why is str_scan 28000 scans" is the next question.
+#
+# High = 4x the work of Args. The scale self-check (H2') measures both and requires
+# the time to grow. A ratio near 1.0 means the optimiser removed the work.
+$benchmarks = @(
+    @{ Name = 'int_loop';      Args = @('60000000');                         High = @('240000000') }
+    @{ Name = 'float_loop';    Args = @('160000000');                        High = @('640000000') }
+    @{ Name = 'str_build';     Args = @('16000000');                         High = @('64000000') }
+    @{ Name = 'str_scan';      Args = @('benchmarks/str_scan.txt', '28000'); High = @('benchmarks/str_scan.txt', '112000') }
+    @{ Name = 'array_walk';    Args = @('4000000');                          High = @('16000000') }
+    @{ Name = 'vec_growth';    Args = @('24000000');                         High = @('96000000') }
+    @{ Name = 'call_overhead'; Args = @('40000000');                         High = @('160000000') }
+    @{ Name = 'fib';           Args = @('28', '128');                        High = @('28', '512') }
+    @{ Name = 'perf_compare';  Args = @('8');                                High = @('32') }
+)
+
+$columns = @('miko', 'go', 'rust', 'c-gcc', 'c-clang')
+
+# Which benchmark x column cells are known to compare two different compilers
+# rather than two different languages. A footnote, never a silent exclusion: the
+# number stays in the table and is marked.
+#
+# array_walk: Go's indexed loop over a [256]int64 is not vectorised by the Go
+# compiler at this shape, while clang vectorises the C and Miko columns. Measured
+# 353.6 ms (Go) vs 83.2 ms (Miko) is a difference between compilers, not between
+# languages - the same class of mistake as reading a gcc/clang gap as a language
+# property.
+$footnotes = @{
+    'array_walk/go' = 'Go does not vectorise this indexed loop; the gap is a compiler difference, not a language one'
+}
+
+if ($Only) {
+    $benchmarks = $benchmarks | Where-Object { $_.Name -eq $Only }
+    if (-not $benchmarks) { Write-Host "bench-xlang: EX_CONFIG: no benchmark named '$Only'"; exit 1 }
+}
+
+# ---------------------------------------------------------------- H0
+$floorPath = Join-Path $outRoot 'floor.json'
+$missing = New-Object System.Collections.Generic.List[string]
+if (-not (Test-Path -LiteralPath $floorPath)) {
+    Write-Host 'bench-xlang: ENV_UNREADY: no floor.json - run tools/floor-xlang.ps1 -Json first'
+    Write-Host '  Without a floor the workload ratio cannot be computed, so nothing here'
+    Write-Host '  would say whether a reading is mostly startup.'
+    exit 78
+}
+$floorData = Get-Content $floorPath -Raw | ConvertFrom-Json
+$floors = @{}
+foreach ($property in $floorData.columns.PSObject.Properties) {
+    $floors[$property.Name] = [double]$property.Value.Median
+}
+
+foreach ($bench in $benchmarks) {
+    foreach ($column in $columns) {
+        $path = Join-Path $outRoot "$column/$($bench.Name)$exeSuffix"
+        if (-not (Test-Path -LiteralPath $path)) { $missing.Add("$column/$($bench.Name)") }
+        elseif ((Get-Item -LiteralPath $path).Length -le 0) { $missing.Add("$column/$($bench.Name) (empty)") }
+        if (-not $floors.ContainsKey($column)) { $missing.Add("floor for '$column'") }
+    }
+}
+if ($missing.Count -gt 0) {
+    foreach ($m in $missing) { Write-Host "bench-xlang: ENV_UNREADY: missing $m" }
+    Write-Host '  run tools/build-xlang.ps1 and tools/floor-xlang.ps1 -Json'
+    exit 78
+}
+
+$failures = New-Object System.Collections.Generic.List[string]
+function Add-Failure([string]$message) { $script:failures.Add($message); Write-Host "  FAIL  $message" }
+
+function Measure-Once {
+    param([string]$Exe, [string[]]$ArgumentList)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Push-Location $RepoRoot
+    try {
+        $output = & $Exe @ArgumentList 2>&1
+        $status = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    $sw.Stop()
+    $ms = $sw.Elapsed.TotalMilliseconds
+    # The injection rewrites the reading, not the program: the binary still runs and
+    # still prints, which is why H1 has to stay green under this switch. If H1 fails
+    # here, the injection changed the subject and is worthless as a control.
+    if ($InjectZeroTimings) { $ms = 0 }
+    return [pscustomobject]@{
+        Ms     = $ms
+        Exit   = $status
+        Output = ($output | Out-String).Trim()
+    }
+}
+
+function Measure-MedianOf {
+    param([string]$Exe, [string[]]$ArgumentList, [int]$Reps)
+    $null = Measure-Once -Exe $Exe -ArgumentList $ArgumentList
+    $values = New-Object System.Collections.Generic.List[double]
+    for ($i = 0; $i -lt $Reps; $i++) {
+        $r = Measure-Once -Exe $Exe -ArgumentList $ArgumentList
+        if ($r.Exit -eq 0) { $values.Add($r.Ms) }
+    }
+    if ($values.Count -eq 0) { return $null }
+    $sorted = $values.ToArray() | Sort-Object
+    return [double]$sorted[[int][math]::Floor($sorted.Count / 2)]
+}
+
+Write-Host ''
+Write-Host "bench-xlang: $Rounds interleaved rounds, $Warmup warm-up(s), tolerance +/-$tolerance% (from $toleranceSource)"
+
+# ---------------------------------------------------------------- H4: optimisation tier
+# Read from the artifacts' recorded provenance rather than from a comment: the build
+# script stamps the level it used into build.json, and a mismatch here means the
+# table below is not about the compiler people get.
+$buildManifest = Join-Path $outRoot 'build.json'
+if (Test-Path -LiteralPath $buildManifest) {
+    $manifest = Get-Content $buildManifest -Raw | ConvertFrom-Json
+    $levels = @{}
+    foreach ($property in $manifest.levels.PSObject.Properties) { $levels[$property.Name] = $property.Value }
+    $expected = @{ 'miko' = '-O2'; 'go' = 'n/a'; 'rust' = 'opt-level=2'; 'c-gcc' = '-O2'; 'c-clang' = '-O2' }
+    foreach ($column in $columns) {
+        if ($levels.ContainsKey($column) -and $expected.ContainsKey($column)) {
+            if ($levels[$column] -ne $expected[$column]) {
+                Add-Failure "H4: column '$column' was built at '$($levels[$column])', expected '$($expected[$column])'"
+            }
+        }
+    }
+} else {
+    Write-Host "bench-xlang: H4 not checked - no $buildManifest (run tools/build-xlang.ps1)"
+}
+
+# ---------------------------------------------------------------- H1: output agreement
+Write-Host ''
+Write-Host 'H1 output agreement'
+$reference = @{}
+$h1Mismatches = New-Object System.Collections.Generic.List[string]
+foreach ($bench in $benchmarks) {
+    $seen = @{}
+    foreach ($column in $columns) {
+        $exe = Join-Path $outRoot "$column/$($bench.Name)$exeSuffix"
+        $r = Measure-Once -Exe $exe -ArgumentList $bench.Args
+        if ($r.Exit -ne 0) { Add-Failure "H1: $column/$($bench.Name) exited $($r.Exit)"; continue }
+        $seen[$column] = $r.Output
+    }
+    if ($seen.Count -lt 2) { continue }
+    # PowerShell does not allow a pipeline inside an index expression, so the first
+    # present column is taken out first.
+    $firstColumn = ''
+    foreach ($c in $columns) { if ($seen.ContainsKey($c)) { $firstColumn = $c; break } }
+    $ref = $seen[$firstColumn]
+    foreach ($column in $seen.Keys) {
+        if ($seen[$column] -ne $ref) {
+            $h1Mismatches.Add("$($bench.Name): $column")
+            Add-Failure "H1: $column/$($bench.Name) prints different lines from the reference"
+        }
+    }
+    $reference[$bench.Name] = $ref
+}
+if ($h1Mismatches.Count -eq 0) { Write-Host "  ok    all $($benchmarks.Count) benchmarks agree across $($columns.Count) columns" }
+
+# ---------------------------------------------------------------- H2': scale self-check
+# 4x the n must cost at least 2.0x the time. A benchmark whose work was optimised
+# away shows ~1.0 no matter how large n gets, which no performance threshold can
+# catch - it runs faster, not slower.
+Write-Host ''
+Write-Host "H2' scale self-check (4x the work must cost >= $ScaleCheckMinimumRatio x the time)"
+$scaleRatios = @{}
+foreach ($bench in $benchmarks) {
+    $low = Measure-MedianOf -Exe (Join-Path $outRoot "miko/$($bench.Name)$exeSuffix") -ArgumentList $bench.Args -Reps 3
+    $high = Measure-MedianOf -Exe (Join-Path $outRoot "miko/$($bench.Name)$exeSuffix") -ArgumentList $bench.High -Reps 3
+    $ratio = Get-MikoXlangRatio -Numerator $high -Denominator $low -What "H2' $($bench.Name)"
+    if ($ratio.Kind -eq 'Degenerate') {
+        Add-Failure "H2': $($ratio.Reason)"
+        continue
+    }
+    $scaleRatios[$bench.Name] = $ratio.Value
+    if ($ratio.Value -lt $ScaleCheckMinimumRatio) {
+        Add-Failure ("H2': {0} took {1:N2}x the time for 4x the work - the work is not scaling, so this benchmark is not measuring what it claims" -f $bench.Name, $ratio.Value)
+    } else {
+        Write-Host ("  ok    {0,-14} 4n/n = {1:N2}x" -f $bench.Name, $ratio.Value)
+    }
+}
+
+# ---------------------------------------------------------------- interleaved measurement
+$samples = @{}
+foreach ($bench in $benchmarks) {
+    foreach ($column in $columns) { $samples["$($bench.Name)/$column"] = New-Object System.Collections.Generic.List[double] }
+}
+
+$exitFailures = New-Object System.Collections.Generic.List[string]
+$ratioMeasured = -not $SkipRatios
+
+if ($ratioMeasured) {
+    foreach ($bench in $benchmarks) {
+        foreach ($column in $columns) {
+            for ($i = 0; $i -lt $Warmup; $i++) {
+                $null = Measure-Once -Exe (Join-Path $outRoot "$column/$($bench.Name)$exeSuffix") -ArgumentList $bench.Args
+            }
+        }
+    }
+
+    for ($round = 0; $round -lt $Rounds; $round++) {
+        foreach ($bench in $benchmarks) {
+            foreach ($column in $columns) {
+                $result = Measure-Once -Exe (Join-Path $outRoot "$column/$($bench.Name)$exeSuffix") -ArgumentList $bench.Args
+                if ($result.Exit -ne 0) { $exitFailures.Add("$column/$($bench.Name) exit $($result.Exit) round $round"); continue }
+                $samples["$($bench.Name)/$column"].Add($result.Ms)
+            }
+        }
+    }
+}
+
+function Get-Stats {
+    param([double[]]$Values)
+    if ($Values.Count -eq 0) { return $null }
+    $sorted = $Values | Sort-Object
+    $n = $sorted.Count
+    $median = if ($n % 2 -eq 1) { $sorted[($n - 1) / 2] } else { ($sorted[$n / 2 - 1] + $sorted[$n / 2]) / 2 }
+    $min = $sorted[0]
+    $p90 = $sorted[[int][math]::Floor(0.9 * ($n - 1))]
+    return [pscustomobject]@{ Min = $min; Median = $median; P90 = $p90; Spread = if ($min -gt 0) { ($p90 - $min) / $min * 100 } else { 0 } }
+}
+
+# ---------------------------------------------------------------- report
+$report = [ordered]@{}
+$rowCount = 0
+$omitted = New-Object System.Collections.Generic.List[string]
+$belowResolution = 0
+
+if ($ratioMeasured) {
+    Write-Host ''
+    Write-Host ("{0,-14} {1,-9} {2,10} {3,10} {4,10} {5,8} {6,9} {7}" -f 'benchmark', 'column', 'min ms', 'median ms', 'p90 ms', 'p90/min', 'W/t', 'verdict')
+    Write-Host ('-' * 96)
+}
+
+foreach ($bench in $benchmarks) {
+    $anyRow = $false
+    foreach ($column in $columns) {
+        if (-not $ratioMeasured) { continue }
+        $st = Get-Stats $samples["$($bench.Name)/$column"].ToArray()
+        if ($null -eq $st) { continue }
+        $anyRow = $true
+        $workRatio = if ($floors[$column] -gt 0) { Get-MikoXlangRatio -Numerator $st.Median -Denominator $floors[$column] -What "W/t" } else { $null }
+        $wt = if ($workRatio -and $workRatio.Kind -eq 'Ok') { $workRatio.Value } else { 0 }
+
+        $resolution = Test-MikoXlangResolution -MedianMs $st.Median -Label "$column/$($bench.Name)"
+        if (-not $resolution.Ok) { $belowResolution++; Add-Failure $resolution.Reason }
+
+        $verdict = ''
+        if ($workRatio -and $workRatio.Kind -eq 'Degenerate') {
+            Add-Failure ($workRatio.Reason)
+            $verdict = 'DEGENERATE'
+        } elseif ($wt -lt $WorkloadFloorMultiple) {
+            $verdict = 'NO-RATIO'
+            $omitted.Add("$($bench.Name)/$column (W/t = $([math]::Round($wt,1))x < $WorkloadFloorMultiple)")
+        } else {
+            $verdict = 'ratio'
+            $rowCount++
+        }
+
+        $note = if ($footnotes.ContainsKey("$($bench.Name)/$column")) { ' *' } else { '' }
+        Write-Host ("{0,-14} {1,-9} {2,10:N1} {3,10:N1} {4,10:N1} {5,7:N1}% {6,8:N1}x {7}{8}" -f `
+                $bench.Name, $column, $st.Min, $st.Median, $st.P90, $st.Spread, $wt, $verdict, $note)
+
+        $report["$($bench.Name)/$column"] = [ordered]@{
+            minMs = [math]::Round($st.Min, 2); medianMs = [math]::Round($st.Median, 2)
+            p90Ms = [math]::Round($st.P90, 2); spreadPct = [math]::Round($st.Spread, 1)
+            floorMedian = $floors[$column]; workRatio = [math]::Round($wt, 2)
+            verdict = $verdict
+            footnote = if ($footnotes.ContainsKey("$($bench.Name)/$column")) { $footnotes["$($bench.Name)/$column"] } else { '' }
+        }
+    }
+    if ($anyRow) { Write-Host '' }
+}
+
+if ($exitFailures.Count -gt 0) {
+    foreach ($failure in $exitFailures) { Add-Failure $failure }
+}
+
+# ---------------------------------------------------------------- summary
+#
+# Both counts, always. A table that quietly shrank is read as "that is how big it
+# always was" - the same defect as a green that covers less than its name.
+#
+# @() around each count. A single filtered benchmark is not an array, and .Count on a
+# scalar is the wrong question: measured with -Only int_loop, `$benchmarks.Count`
+# returned the hashtable's own key count (3: Name, Args, High) instead of 1, so the
+# summary printed "5/15" for a five-cell run. Same shape as the T81 guard bug - a
+# count that looked like a number and was counting something else.
+$totalCells = @($benchmarks).Count * @($columns).Count
+Write-Host ''
+if ($ratioMeasured) {
+    $distinctBenchmarks = ($report.Keys | ForEach-Object { ($_ -split '/')[0] } | Sort-Object -Unique).Count
+    $benchmarksWithRatio = @($report.Keys | Where-Object { $report[$_].verdict -eq 'ratio' } | ForEach-Object { ($_ -split '/')[0] } | Sort-Object -Unique).Count
+    Write-Host ("xlang: {0}/{1} (bench, column) pairs passed H3 -> {2} rows carry a ratio, across {3} of {4} benchmarks" -f `
+            $rowCount, $totalCells, $rowCount, $benchmarksWithRatio, $distinctBenchmarks)
+    if ($omitted.Count -gt 0) {
+        Write-Host ("xlang: {0}/{1} pairs FAILED H3 -> omitted from the ratio table (listed below, not silently dropped)" -f `
+                $omitted.Count, $totalCells)
+        foreach ($o in $omitted) { Write-Host "       omitted: $o" }
+    }
+    if ($belowResolution -gt 0) {
+        Write-Host ("xlang: {0} measurement(s) were BELOW-RESOLUTION" -f $belowResolution)
+    }
+    Write-Host ("xlang: tolerance +/-{0}% for {1} rounds (from {2})" -f $tolerance, $Rounds, $toleranceSource)
+    $footnoteLines = $footnotes.Keys | Where-Object { $report.Contains($_) } | Sort-Object
+    foreach ($key in $footnoteLines) { Write-Host ("xlang:   * {0}: {1}" -f $key, $footnotes[$key]) }
+} else {
+    Write-Host 'xlang: NOT MEASURED: cross-language ratios were skipped (-SkipRatios)'
+    Write-Host '       a pass below does NOT mean any ratio was in range; the comparison never ran'
+}
+
+if ($Json) {
+    $path = Join-Path $outRoot 'readings.json'
+    [ordered]@{
+        platform = $floorData.platform; recordedAt = (Get-Date).ToString('o')
+        rounds = $Rounds; warmup = $Warmup; tolerancePct = $tolerance
+        scaleRatios = $scaleRatios; samples = $report
+    } | ConvertTo-Json -Depth 6 | Set-Content -Path $path -Encoding utf8
+    Write-Host "bench-xlang: wrote $path"
+}
+
+Write-Host ''
+if ($failures.Count -gt 0) {
+    Write-Host "bench-xlang: $($failures.Count) assertion failure(s)"
+    exit 1
+}
+if (-not $ratioMeasured) {
+    Write-Host 'xlang: pass (with ratios NOT MEASURED - see above)'
+    if ($RequireRatio) {
+        Write-Host 'bench-xlang: -RequireRatio was given, so a run that measured no ratios is a failure'
+        exit 78
+    }
+    exit 0
+}
+Write-Host 'xlang: pass'
+exit 0

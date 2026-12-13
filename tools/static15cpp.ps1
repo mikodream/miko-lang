@@ -13,6 +13,16 @@ if (-not $cpp) {
     # on exactly one machine. Resolved like every other harness now, and suffix-aware so
     # it also works on Unix. Still not wired into CI: it is a by-hand probe for reading
     # how the C++ front end words a diagnostic.
+    #
+    # KNOWN GAP, left in place deliberately (T81 review): this candidate list is missing
+    # build/Release/miko[.exe], the Visual Studio layout that type-matrix, difftest,
+    # stdlib-diff and bootstrap were all fixed to include. It is not fixed here because
+    # this script produces no cross-engine verdict - it prints one compiler's diagnostics
+    # for a human to read, so a fallback to dist/ shows up as diagnostics worded by the
+    # wrong front end in the output the reader is looking at, not as a score that looks
+    # like evidence. If this script ever starts asserting something (comparing engines,
+    # counting passes, gating CI), it must switch to tools/lib/miko-compiler-find.ps1
+    # first: at that moment the missing layout becomes T81 again.
     $cpp = Resolve-MikoExecutable -Candidates @(
         (Join-Path $root "build-vs-llvm/Release/miko$((Get-MikoExeSuffix))"),
         (Join-Path $root "build-vs-llvm/miko$((Get-MikoExeSuffix))"),

@@ -14,6 +14,11 @@ fn main() {
     let s = read_file("benchmarks/str_scan.txt");
     let total: i64 = 0;
     let scan: i64 = 0;
+    // 20 scans keeps this under 5 ms, which is process startup. That is deliberate
+    // for T1: the property asserted is that time does not grow with string length,
+    // and a difference cancels startup. It is NOT a char_at throughput benchmark -
+    // 400000 calls contribute ~0.3 ms, below this machine's run-to-run noise.
+    // For that, see benchmarks/xlang/str_scan.miko, which takes scans as an argument.
     while scan < 20 {
         let i: i64 = 0;
         let n = len(s);

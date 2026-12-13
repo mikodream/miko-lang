@@ -1,0 +1,45 @@
+// vec_growth - append n elements to a dynamic array, then traverse it once.
+//
+//   out/vec_growth.exe <n>
+//
+// Measures one thing: the amortised cost of a push while the buffer doubles.
+// The traversal pass afterwards is what stops the compiler from discarding the
+// pushes, and it also means the reported total depends on every element having
+// actually been stored.
+//
+// This is the only benchmark that touches the growth policy. Two facts make it
+// worth keeping even though the ratio is noisy:
+//
+//   - docs/PERF_FINDINGS.md F5 records that a vec's element buffer is plain
+//     malloc memory the collector neither scans nor frees, so a dropped vec
+//     leaks its last buffer. That is a lifetime question, not a speed question,
+//     and this benchmark does not claim to measure it.
+//   - `vec` is unavailable in the self-hosted backend (P0-STD-003, a documented
+//     capability boundary), so this benchmark is cpp-llvm only on the Miko side.
+//
+// capacity starts small (vec_new gives no reserve) so the doubling actually
+// happens; reserving up front would remove the thing being measured.
+fn main() {
+    let n: i64 = 200000;
+    if arg_count() >= 1 {
+        n = str_to_i64(arg_at(0));
+    }
+
+    let xs: vec<i64> = vec_new();
+    let i: i64 = 0;
+    while i < n {
+        vec_push(xs, i);
+        i = i + 1;
+    }
+
+    let total: i64 = 0;
+    let j: i64 = 0;
+    let k: i64 = len(xs);
+    while j < k {
+        total = total + xs[j];
+        j = j + 1;
+    }
+
+    print(k);
+    print(total);
+}

@@ -1,0 +1,44 @@
+// int_loop - 64-bit accumulation over a counted loop.
+//
+//   out/int_loop.exe <n>
+//
+// Measures one thing: the cost of a 64-bit add and an increment, per iteration,
+// with nothing else in the loop.
+//
+// EVERY accumulator and loop variable here is explicitly i64. That is not style.
+// `let sum = 0` infers i32 (measured: `--debug-types` prints `let sum: i32`), so a
+// sum past 2^31 wraps silently with no diagnostic. See docs/BENCH_CROSSLANG_PLAN.md
+// §1.5 - the inference rule itself is a frontend defect (T77), and this file only
+// avoids it.
+//
+// The answer is printed so the loop cannot be removed, and so a run that did the
+// wrong number of iterations is visible rather than merely slow.
+// The body is a multiply-accumulate with a modular reduction, not `sum += i`.
+//
+// That is deliberate and it was measured, not guessed. A plain `sum += i` over a
+// runtime bound is a recognisable integer reduction: LLVM replaces it with the
+// closed form n(n-1)/2 and the loop disappears. Measured on this host with the
+// plain version at 15M vs 60M iterations, the 4x-scale ratio was 0.90 on the Miko
+// column and 0.92 on the clang column - four times the work, the same time. gcc and
+// Go kept the loop (2.19 and 2.23), so the plain version would have compared a real
+// loop against a constant.
+//
+// The modular reduction has no closed form, so the work survives at every
+// optimisation level. It is also what real integer kernels look like: checksums,
+// hash mixing and PRNGs all have this shape. The multiplier and modulus are
+// compile-time constants, which is the honest form of the question "how fast is a
+// 64-bit multiply-add chain".
+fn main() {
+    let n: i64 = 100000000;
+    if arg_count() >= 1 {
+        n = str_to_i64(arg_at(0));
+    }
+
+    let sum: i64 = 1;
+    let i: i64 = 0;
+    while i < n {
+        sum = (sum * 3 + i) % 1000000007;
+        i = i + 1;
+    }
+    print(sum);
+}

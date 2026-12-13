@@ -154,3 +154,170 @@ every time the workload doubles. With it on, memory is flat.
 What it guards: `tools/bench.ps1` asserts `peak(4M) <= 2 x peak(500k)`. That is a
 ratio, not a duration, so a slow or loaded machine cannot make it fail - and it is
 the assertion that goes red if the collector ever stops collecting.
+
+## Cross-language benchmarks (`benchmarks/xlang/`)
+
+Nine programs, each measuring one thing, built in five columns: Miko (`--opt 2`),
+Go, Rust (`-C opt-level=2`, **not** the release default of 3), and C by both gcc and
+clang at `-O2`. One C source per benchmark, two compilers, two columns - because on
+this host the same C source at the same optimisation level differed by 64% between
+gcc and clang.
+
+Run them:
+
+```
+pwsh -NoProfile -File tools/build-xlang.ps1 -RepoRoot .     # build + H0 verify
+pwsh -NoProfile -File tools/floor-xlang.ps1   -RepoRoot . -Json
+pwsh -NoProfile -File tools/bench-xlang.ps1   -RepoRoot . -Rounds 9
+```
+
+`-Rounds 3 -CiTier` is the CI tier: fewer rounds, and a correspondingly wider ledger
+tolerance. The two tolerances are not the same number and must not become one - see
+"How a row earns its place" below.
+
+### What these numbers do not say
+
+- **They do not say "Miko is faster than X".** The ratio depends on the shape: the
+  same Miko scored 0.24x against Go on `array_walk` and 1.08x on `int_loop`. Any
+  claim of the form "Miko is N times faster/slower" has to name the benchmark.
+- **`array_walk` vs Go is a compiler difference, not a language one.** Go does not
+  vectorise this indexed loop at this shape while clang vectorises the C and Miko
+  columns. The cell carries a footnote for that reason and must not be quoted as
+  "Miko is 4x faster at array traversal".
+- **They do not transfer across machines.** Only ratios measured in the same
+  interleaved round, on the same machine, at the same optimisation level are
+  comparable. A different machine is a different conclusion.
+- **They do not measure memory.** Only time. `vec_growth`'s growth cost and
+  `str_build`'s unreclaimed buffer (F5) are not in this table.
+- **"Same tier" is not "fair".** Go has no optimisation knob; Rust's release default
+  is 3 and we use 2; gcc and clang differ by 64% on identical C. Fairness here means
+  "the tier is written down and asserted", not "the two sides are equivalent".
+- **They are microbenchmarks.** Nine programs covering nine language mechanisms say
+  almost nothing about a real application.
+
+### `str_build` and `str_scan`: a located defect, not a measurement error
+
+These two are **6-8x slower than the comparators**, and that is a property of Miko
+rather than of the benchmark. The mechanism has been measured both as time and as IR:
+
+| same 72 million byte visits | time | what the IR shows |
+|---|---|---|
+| array `a[j]` | 19.5 ms | inline `getelementptr` + `load` |
+| string `char_at(s, j)` | 130.4 ms | `call i32 @miko_char_at` - a cross-module call |
+
+Every per-character access is a function call where C, Go and Rust inline an address
+computation. Turning off gcc's vectoriser changes gcc by 59% and Miko is still 3.5x
+slower than *that*, so vectorisation is not the explanation. This is tracked as
+**T82** and belongs to the runtime, not to this directory.
+
+Read the two rows as **"this is a known language-level performance defect"**, not as
+"the benchmark is broken". The distinction matters: an earlier version of `loop.miko`
+looked like a broken benchmark when it was actually a silent i32 wraparound, and
+fixing the benchmark would have left the defect in place for users.
+
+### How a row earns its place
+
+A ratio is only reported for a benchmark x column pair whose median is at least **10x
+that column's own startup floor**, measured in the same session. Below that the number
+is mostly the loader. The floor comes from a committed `floor` program per column,
+never a hard-coded constant.
+
+The summary always prints both counts, and lists what was omitted:
+
+```
+xlang: 45/45 (bench, column) pairs passed H3 -> 45 rows carry a ratio, across 9 of 9 benchmarks
+xlang: 12/45 pairs FAILED H3 -> omitted from the ratio table (listed below, not silently dropped)
+       omitted: foo/miko (W/t = 3.1x < 10)
+```
+
+A table that quietly shrank would be read as "that is how big it always was".
+
+Tolerances are per round count, because the reported median moves more between runs
+when it is built from fewer samples. Measured with `tools/xlang-run-to-run.ps1` (4
+sweeps per count, spread of the per-sweep median over all 45 pairs):
+
+| rounds | run-to-run p90 | worst observed | tolerance |
+|---|---|---|---|
+| 3 (CI) | 30.3% | 61.9% | **65%** |
+| 9 (local) | 3.0% | 5.7% | **10%** |
+
+The tolerance is `max(1.5 x p90, worst observed)` rounded up to the next 5. The
+`worst observed` term is not decoration: deriving the tolerance from the p90 alone
+gave 5% at 9 rounds against a worst spread of 5.7%, which is a gate that is red by
+design on one benchmark. A threshold that does not cover the worst case it has
+already measured is a threshold that fails on the next run.
+
+The within-run p90/min spread is a different quantity and was the wrong input for
+this. At 3 rounds it measured *narrower* than at 9 (median 1.4% vs 10.4%), because
+with three samples the 90th percentile is essentially the maximum of three while with
+nine it is the eighth of nine, which has more chances to catch a slow run. Within-run
+spread answers "how noisy was this run"; a tolerance has to answer "how much will
+today's number differ from yesterday's".
+
+Using the 9-round tolerance on a 3-round run would fail ordinary variance; using the
+3-round tolerance on a 9-round run would hide a real regression.
+
+### The assertions, and how they were shown to fail
+
+Machine-independent assertions gate; absolute milliseconds only go to a ledger.
+
+| | assertion | what it catches |
+|---|---|---|
+| H0 | every artifact exists, is non-empty, and runs before any timer | a binary that was never built, timed as "the fastest ever measured" |
+| H1 | every implementation prints the same lines | a type or semantics difference between engines |
+| H2' | 4x the work must cost >= 2.0x the time | work removed by the optimiser |
+| H3 | ratio only when median >= 10x that column's floor | process startup read as throughput |
+| H4 | the build used the declared optimisation level | a table about a tier nobody ships |
+| - | `BELOW-RESOLUTION` | a median within three digits of the timer tick |
+
+Each was watched failing: `tools/xlang-negative-controls.ps1` breaks one thing at a
+time and requires the matching assertion to notice. Two of the nine benchmarks in this
+directory were rewritten because H2' caught them measuring nothing - `int_loop` had its
+`sum += i` folded into `n(n-1)/2` (4x the work, 0.90x the time), and `str_build` had a
+constant payload that let the compiler delete the loop (1.05x for 4x the work).
+
+### Two files called `str_scan`, and what each is for
+
+There are two, and they are not interchangeable. This has already misled one
+reviewer, so it is written down here.
+
+| file | scale | what it is for |
+|---|---|---|
+| `benchmarks/str_scan.miko` | **20 scans, hard-coded** | the T1 relative-regression line in `tools/bench.ps1`: *time must not grow with string length*. Raising the input from 10k to 40k leaves the time flat, and that difference cancels process startup. |
+| `benchmarks/xlang/str_scan.miko` | **scans and file from argv** | the cross-language ratio. Nothing is asserted unless the workload clears the floor first. |
+
+**`benchmarks/str_scan.miko` is not a `char_at` throughput benchmark.** At 20 scans it
+runs in **5.86 ms against a 5.08 ms empty program** - 1.15x, i.e. process startup. Its
+400 000 `char_at` calls contribute about 0.3 ms, which is below this machine's
+run-to-run noise. That is why T1 uses it for a *relative* property (flat across input
+sizes) and never quotes it as a speed.
+
+### A benchmark's scale is part of its conclusion
+
+The same file, at different doses, is judged differently by the workload-floor
+assertion (H3: a ratio is only reported when median >= 10x that column's startup
+floor). Measured on this machine, `benchmarks/xlang/str_scan.miko`, Miko column:
+
+| scans | median | W/t | H3 verdict |
+|---|---|---|---|
+| 20 | 4.94 ms | **1.0x** | `NO-RATIO` |
+| 200 | 7.02 ms | **1.5x** | `NO-RATIO` |
+| 2 000 | 34.34 ms | **7.3x** | `NO-RATIO` |
+| **28 000** | **411.58 ms** | **87.3x** | **ratio reported** |
+
+At 20 scans this benchmark would have reported a ratio that is really the difference
+between four languages' process start-up. At 28 000 it reports the cost of a character
+visit. **The dose is not a detail; it is the difference between a measurement and a
+misreading.**
+
+The dose was chosen by the assertion, not by taste: raise the scale until the
+**worst** column clears 10x, not the average one. All five columns at the sizes in use:
+
+| benchmark | scale | miko | go | rust | c-gcc | c-clang |
+|---|---|---|---|---|---|---|
+| `str_scan` | 28 000 scans | 87x | 22x | 21x | **16x** | 17x |
+| `str_build` | 16 000 000 pieces | 122x | **13x** | 15x | 16x | 17x |
+
+`str_build`'s linearity was checked separately: 16M / 32M / 64M pieces cost
+577 / 1183 / 2640 ms, about 2.1x per doubling, so the work is real and grows with the
+input rather than being folded away.

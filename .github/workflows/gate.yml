@@ -85,11 +85,34 @@ jobs:
           choco install mingw --yes --no-progress
           "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
+      # The cross-language benchmark compares Miko against Go, Rust and C. Without the
+      # first two installed, miko_bench_xlang_compare exits 78 (ENV_UNREADY) and turns
+      # into a failure rather than a green - which is the right behaviour, but it means
+      # the comparators have to be present for the perf label to pass at all.
+      #
+      # Pinned rather than "latest": a benchmark number is only comparable to another
+      # number from the same compiler, so an unpinned toolchain would invalidate every
+      # ledger baseline on the day a new release shipped.
+      #
+      # Go's optimisation level is not adjustable, so the version is the entire
+      # specification of how it compiled. Rust is pinned and built at -C opt-level=2
+      # (NOT the release default of 3) so it matches Miko's -O2.
+      - name: Install Go and Rust for the cross-language benchmarks
+        shell: pwsh
+        run: |
+          choco install golang --version=1.25.6 --yes --no-progress
+          choco install rust-ms --version=1.98.0 --yes --no-progress
+          "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          go version
+          rustc --version
+
       - name: Report toolchain
         run: |
           clang --version
           gcc --version
           cmake --version
+          go version
+          rustc --version
 
       - name: Runtime resource lifecycle
         shell: pwsh

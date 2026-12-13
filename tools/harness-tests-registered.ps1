@@ -65,8 +65,8 @@ if (-not $BuildDir -or -not (Test-Path $BuildDir)) {
 # point: registration is a fact worth re-stating whenever it changes.
 $labels = [ordered]@{
     'packaging'        = 4
-    'harness-selftest' = 18
-    'perf'             = 2
+    'harness-selftest' = 20
+    'perf'             = 5
     'bootstrap-c'      = 18
     'fast'             = 18
 }
@@ -119,3 +119,5 @@ if ($failures.Count -gt 0) {
 
 Write-Host 'harness-tests-registered: both labels are populated'
 exit 0
+
+

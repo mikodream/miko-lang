@@ -1,0 +1,30 @@
+// call_overhead - non-recursive function calls, back to back.
+//
+//   out/call_overhead.exe <n>
+//
+// Measures one thing: what a call and a return cost, per call, when there is no
+// recursion and no stack growth. `fib` is the recursive counterpart and mixes two
+// costs (call protocol + stack depth); this one is only the first.
+//
+// The argument varies per iteration on purpose. With a constant argument, clang
+// at -O2 evaluates the call once and hoists it out of the loop - measured on this
+// host: `while k < N { r = r + fib(32); }` cost the same at N=1 and N=16. That was
+// the finding that made every benchmark in this set carry a scaling self-check.
+fn step(x: i64): i64 {
+    return x * 3 + 1;
+}
+
+fn main() {
+    let n: i64 = 20000000;
+    if arg_count() >= 1 {
+        n = str_to_i64(arg_at(0));
+    }
+
+    let acc: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        acc = step(acc % 1000 + i % 7);
+        i = i + 1;
+    }
+    print(acc);
+}

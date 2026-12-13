@@ -1,0 +1,44 @@
+// fib - recursive Fibonacci, with the depth supplied at run time.
+//
+//   out/fib.exe <n> <rounds>
+//
+// Measures one thing: the cost of a recursive call and the stack frame that comes
+// with it. The work per call is trivially small, so the ratio is dominated by the
+// call protocol - which is exactly the point.
+//
+// `n` MUST come from the command line. With a literal depth, -O2 evaluates the
+// whole call once and lifts it out of the loop: measured on this host,
+// `while k < N { r = r + fib(32); k = k + 1; }` took 11.2 / 9.8 / 10.0 / 9.0 ms at
+// N = 1 / 4 / 8 / 16 - sixteen times the iterations, no change in time. Reading n
+// from argv keeps the call dependent on something the optimiser cannot see.
+//
+// `rounds` then multiplies the work so the total stays well above process startup,
+// which is what makes the ratio meaningful at all (see the workload floor in
+// docs/BENCH_CROSSLANG_PLAN.md §3.4).
+fn fib(n: i64): i64 {
+    if n <= 1 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+    let n: i64 = 30;
+    let rounds: i64 = 1;
+    if arg_count() >= 1 {
+        n = str_to_i64(arg_at(0));
+    }
+    if arg_count() >= 2 {
+        rounds = str_to_i64(arg_at(1));
+    }
+
+    let total: i64 = 0;
+    let r: i64 = 0;
+    while r < rounds {
+        // n varies slightly per round so the call is not loop-invariant even
+        // when `rounds` is large.
+        total = total + fib(n + (r % 2));
+        r = r + 1;
+    }
+    print(total);
+}

@@ -1,0 +1,12 @@
+// floor - the startup floor. Prints one constant and exits.
+//
+// Everything the cross-language table reports is divided by this, because a
+// benchmark whose wall time is a few multiples of process startup is measuring the
+// loader, not the language. See docs/BENCH_CROSSLANG_PLAN.md 3.4.
+//
+// It exists as a committed benchmark rather than a constant in the harness for the
+// same reason gc_churn does: a floor measured on a different day, in a different
+// shell, or from a stale binary is not this machine's floor.
+fn main() {
+    print(0);
+}
