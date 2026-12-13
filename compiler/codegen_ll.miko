@@ -303,8 +303,46 @@ fn is_radix_body_char(ch: char): bool {
     return false;
 }
 
+// Whether a numeric token is a float literal, decided by its SPELLING.
+//
+// T115: the 0x/0b prefix has to be excluded before anything else is looked at. A hex
+// literal draws its digits from 0-9a-fA-F, so 'e' and 'E' are DIGITS there, not an
+// exponent marker. This function treated them as exponents, and the consequence was not a
+// wrong value - it was unparseable IR:
+//
+//     f(0x4E2D)  ->  call i64 @program__f(double 0x4.0E2D)
+//     clang: expected ',' in argument list
+//
+// `0x4.0E2D` is not a number LLVM can read. It is `float_literal_text` splicing ".0" in
+// front of the 'E' it believed started an exponent, into a token that was never decimal.
+// 0xCAFE became 0xCAF.0E - the split lands at the 'E' wherever it is, so a trailing 'E'
+// leaves the exponent empty. And 0xE became 0x.0E, with no integer part at all, which no
+// arithmetic produces.
+//
+// The values that broke are the mnemonic ones: 0xDEAD, 0xBEEF, 0xCAFE, 0xFEFF, 0x4E2D.
+// Hex is also the standard spelling for a Unicode code point, so this is the spelling a
+// program writing UTF-8 reaches for first.
+//
+// Nothing caught it because tests/diff/14_num_literals.miko contains exactly one hex
+// literal, 0xFF, which has no E. A single sample cannot cover a character class.
+//
+// Position-sensitivity, measured: `let x: i64 = 0xDEAD;` was CORRECT and `f(0xDEAD)` was
+// wrong. That is not this function's doing - the literal types itself here the same way in
+// both positions - it is that a declaration's type is written down and a call argument's
+// is not, so the bad tag only survived to codegen on the argument path. Fixing the tag
+// fixes both.
 fn is_float_literal(tok: string): bool {
     let n = len(tok);
+    // A radix prefix means every digit after it is a digit. 0b has none of '.', 'e' or
+    // 'E'; 0x may have all three, and none of them means what decimal notation means.
+    if n > 2 {
+        if char_at(tok, 0) == '0' && (char_at(tok, 1) == 'x' || char_at(tok, 1) == 'X') {
+            return false;
+        }
+        if char_at(tok, 0) == '0' && (char_at(tok, 1) == 'b' || char_at(tok, 1) == 'B') {
+            return false;
+        }
+    }
     let i: i64 = 0;
     while i < n {
         let c = char_at(tok, i);
