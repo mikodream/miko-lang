@@ -1,0 +1,28 @@
+// The negation of an f64 must be a negation, not an integer subtraction.
+//
+// Before T86 the self-hosted backend sent `sub i64 0, %double` for this program.
+// `parse_unary` had a branch for i32 and one for char, both added by T80, and
+// everything else fell through to an integer path that never looked at the type.
+// clang refused the result:
+//
+//   math.ll:217:23: error: '%t51' defined with type 'double' but expected 'i64'
+//
+// which is how the defect was found: it stopped stdlib/core/math.miko, whose
+// abs_f64 is `return -value;`.
+//
+// The two other engines were always right, so they carried the value assertion while
+// self was declared out of the .expected marker. That is not a skip: difftest raises
+// UNEXPECTED-PASS when an omitted engine satisfies a case, so the declaration had to be
+// updated once self was fixed rather than being quietly right. It has been updated -
+// self now passes and the marker names all three engines.
+//
+// What this case asserts and what it does not: it pins the VALUE -1.5. It does not
+// pin the instruction, and -1.5 cannot tell the two candidate implementations apart,
+// because `fneg` and `fsub 0.0, x` agree on every input except negative zero. That
+// one input is covered by 106_f64_negative_zero, which is the reason that case
+// exists: a criterion both implementations satisfy is not a criterion.
+fn main() {
+    let x: f64 = 1.5;
+    let y: f64 = -x;
+    print(y);
+}

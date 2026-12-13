@@ -1,0 +1,3 @@
+[backends=interp,cpp-llvm,self-llvm]
+-0
+-inf

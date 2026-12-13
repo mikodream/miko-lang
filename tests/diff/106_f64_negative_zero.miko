@@ -1,0 +1,35 @@
+// Negative zero: the ONE input that tells `fneg` apart from `fsub 0.0, x`.
+//
+// This case exists because 105 cannot do this job. For every value except negative
+// zero, `fneg x` and `fsub 0.0, x` agree, so a 105 that asserts -1.5 passes under
+// either implementation. A criterion that both candidate implementations satisfy is
+// not a criterion, and that is what would have happened if the instruction-level
+// requirement ("must be fneg") had no case behind it.
+//
+// What actually separates them: IEEE 754 makes same-sign subtraction produce +0.0,
+// while fneg flips the sign bit. Measured by hand on LLVM before the fix:
+//
+//   fneg(+0.0)          -> -0
+//   fsub(0.0, +0.0)     -> +0
+//
+// And a Miko program can see that difference, twice over:
+//
+//   print(-0.0)         prints -0
+//   1.0 / -0.0          is -inf, against +inf for +0.0
+//
+// so `fsub` would not be "a different spelling of the same thing" - it would be a
+// wrong value. That is why the plan's criterion says fneg and forbids fsub
+// (docs/T86_PLAN_F64_UNARY_MINUS.md section 4).
+//
+// Both values below are what the interpreter and the C++ backend already print, so
+// they are not a preference: they are the answer two engines agree on. self is
+// declared out until it produces them too.
+//
+// -0 as text: the runtime prints a double with %g, which renders negative zero as
+// "-0". Do not "fix" this expectation to 0.
+fn main() {
+    let a: f64 = 0.0;
+    let b: f64 = -a;
+    print(b);
+    print(1.0 / b);
+}

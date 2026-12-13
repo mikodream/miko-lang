@@ -3234,6 +3234,50 @@ fn parse_unary(state: GenState, toks: string, pos: i64): TokResult {
             let s: GenState = st_emit(t.state, t.name + " = sub i32 0, " + operand.value);
             return TokResult { state: s, pos: operand.pos, value: t.name, ty: "char" };
         }
+        // T86: a floating operand is negated by `fneg`, and only after this branch
+        // existed did the bug become visible that it was missing.
+        //
+        // Before it, f64 fell through to the integer path below - `coerce_i64` passes a
+        // double through unchanged (it does not know the type), and the emission then
+        // asked for `sub i64 0, %double`, which is not IR. clang said so:
+        //
+        //   math.ll:217:23: error: '%t51' defined with type 'double' but expected 'i64'
+        //
+        // The test is `is_float_ty`, not `operand.ty == "f64"`, and that distinction is
+        // the difference between fixing half the cases and none of the interesting ones.
+        // This backend carries TWO spellings for the same type: a float literal and an
+        // expression result tag themselves `"f64"`, while a variable declared `: f64`
+        // takes its tag from `ir_type_for`, which returns the IR spelling `"double"`.
+        // Measured with the narrow test in place: `let x = 1.5; print(-x);` emitted
+        // `fneg double` while `let x: f64 = 1.5; print(-x);` still emitted
+        // `sub i64 0, %double` - the variable form, which is the one in math.miko, kept
+        // failing. `is_float_ty` (line 2134) already accepts both spellings, so it is
+        // the predicate that matches the type system as it actually is.
+        //
+        // `is_float_ty` covers f64 only, deliberately: f32 has the same defect and
+        // reproduces today (`sub i64 0, %float`), but fixing it needs `is_float_ty` and
+        // the surrounding float machinery widened too, which is a larger change than
+        // this one. Also not fixed here: the fallback below assumes every remaining type
+        // is an integer. That needs its own task with an enumeration of candidates, not
+        // another branch at this site.
+        //
+        // `fneg` rather than `sub double 0.0, %x`, and the difference is observable:
+        // negating +0.0 with fsub gives +0.0 while fneg gives -0.0, because IEEE 754
+        // makes same-sign subtraction positive. A Miko program can tell them apart -
+        // `print(-0.0)` prints -0, and `1.0 / -0.0` is -inf against +inf - so fsub
+        // would be a wrong value on all three engines, not merely a different spelling.
+        // The C++ backend uses fneg for the same reason (NativeCompiler.cpp:1626).
+        //
+        // The returned type is the operand's, and that is what makes the second symptom
+        // go away by itself: the store into an f64 slot used to see a value tagged i64
+        // and emit `sitofp i64 ... to double` to convert it back. With a float tag the
+        // float-to-float path in coerce_value is taken and no conversion is emitted. The
+        // tag was the cause; the sitofp was its consequence.
+        if is_float_ty(operand.ty) {
+            let t: NameResult = st_new_temp(operand.state);
+            let s: GenState = st_emit(t.state, t.name + " = fneg double " + operand.value);
+            return TokResult { state: s, pos: operand.pos, value: t.name, ty: operand.ty };
+        }
         let wide: TokResult = coerce_i64(operand.state, operand.value, operand.ty);
         let t: NameResult = st_new_temp(wide.state);
         let s: GenState = st_emit(t.state, t.name + " = sub i64 0, " + wide.value);
