@@ -4583,12 +4583,55 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
     return out12;
 }
 
+// The name declared by the first `ExternFunction` node in `tree`, or "" when the
+// program declares none.
+//
+// Used only to name the refused declaration in the diagnostic. The name is read with
+// the same prefix rule collect_funcs uses, so the message and the table cannot
+// disagree about which declaration was seen.
+fn first_extern_name(tree: string): string {
+    let i: i64 = 0;
+    let n = len(tree);
+    let prefix = "ExternFunction ";
+    let plen = len(prefix);
+    while i < n {
+        let line = line_at(tree, i);
+        if starts_with_at(line, 0, prefix) {
+            let rest = substring(line, plen, len(line) - plen);
+            // `name @line` - the position suffix is not part of the name.
+            let at = find_char(rest, 0, ' ');
+            if at < len(rest) {
+                return substring(rest, 0, at);
+            }
+            return rest;
+        }
+        i = next_line_index(tree, i);
+    }
+    return "";
+}
+
 pub fn generate_ir(tree_input: string, source_path: string): string {
+    // An extern declaration stops here, loudly.
+    //
+    // Refusing explicitly rather than ignoring it is the whole point. If this backend
+    // skipped an `ExternFunction` node, a program that calls `malloc` would produce
+    // IR whose symbol has no definition anywhere - and the failure would arrive from
+    // clang or the linker, naming a mangled symbol the user never wrote. That is the
+    // T100 shape: the compiler accepts the program and something downstream reports a
+    // different problem, or nothing does.
+    //
+    // It is also what keeps this stage's red nameable: the declaration and its type
+    // checking can be accepted while the lowering is refused, and a reader who sees
+    // this message knows which of the two is missing.
+    let ext_name = first_extern_name(tree_input);
+    if ext_name != "" {
+        eprint("codegen_ll: 'extern fn " + ext_name + "' is declared but this backend cannot lower extern declarations yet (T88 stage 3)");
+        exit(1);
+    }
     let enums = collect_enums(tree_input);
     let tree = rewrite_enum_types(tree_input, enums);
     let structs_table = collect_structs(tree);
     let funcs = collect_funcs(tree, structs_table);
-
     let state = GenState {
         out: "",
         globals: ir_runtime_decls(structs_table),

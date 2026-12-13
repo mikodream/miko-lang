@@ -98,8 +98,19 @@ std::unique_ptr<Program> Parser::parseProgram() {
                 }
                 continue;
             }
+            if (check(TokenKind::KwPub) && peek().kind == TokenKind::KwExtern) {
+                advance();
+                if (auto declaration = parseExternFunction(true)) {
+                    functions.push_back(std::move(declaration));
+                }
+                continue;
+            }
             if (auto function = parseFunction()) {
                 functions.push_back(std::move(function));
+            }
+        } else if (check(TokenKind::KwExtern)) {
+            if (auto declaration = parseExternFunction()) {
+                functions.push_back(std::move(declaration));
             }
         } else {
             const Token offending = current();
@@ -473,8 +484,63 @@ std::unique_ptr<FunctionDecl> Parser::parseFunction() {
     return node;
 }
 
-Parameter Parser::parseParameter() {
-    const Token& name = consume(TokenKind::Identifier, "expected parameter name");
+// `extern fn name(params): ret;`
+//
+// A declaration with no body and a required return type. The `;` is required and a
+// `{` is refused: a declaration that also has a body is a contradiction, and
+// accepting it would make the two forms mean the same thing while behaving
+// differently once codegen has an opinion about which one it is.
+//
+// The node is a FunctionDecl with isExtern set, so the type checker's existing
+// signature handling applies to it unchanged - arity and argument types are checked
+// against the declared parameters exactly as for a definition. What it must NOT do
+// is reach the code generator as a definition; that refusal is explicit there.
+std::unique_ptr<FunctionDecl> Parser::parseExternFunction(bool isPublic) {
+    const Token& externToken = consume(TokenKind::KwExtern, "expected 'extern'");
+    SourceLocation location = externToken.location;
+    consume(TokenKind::KwFn, "expected 'fn' after 'extern'");
+    const Token& name = consume(TokenKind::Identifier, "expected function name");
+    consume(TokenKind::LeftParen, "expected '(' after function name");
+
+    std::vector<Parameter> parameters;
+    if (!check(TokenKind::RightParen)) {
+        do {
+            parameters.push_back(parseParameter());
+        } while (match(TokenKind::Comma));
+    }
+    if (!check(TokenKind::RightParen)) {
+        synchronize(SyncContext::Arguments);
+    }
+    consume(TokenKind::RightParen, "expected ')' after parameter list");
+
+    if (check(TokenKind::LeftBrace)) {
+        report(DiagnosticCode::ParseExpectedDeclaration, current(),
+               "an extern declaration has no body");
+        auto emptyBody = std::make_unique<BlockStmt>(std::vector<StmtPtr>{});
+        auto node = makeLocatedNode<FunctionDecl>(location, name.lexeme, std::move(parameters),
+                                                  std::string(), std::move(emptyBody), isPublic);
+        node->setExtern(true);
+        return node;
+    }
+
+    std::string returnType;
+    if (match(TokenKind::Colon) || match(TokenKind::Arrow)) {
+        returnType = parseTypeName();
+    } else {
+        report(DiagnosticCode::ParseExpectedDeclaration, current(),
+               "an extern declaration needs a return type");
+    }
+
+    consume(TokenKind::Semicolon, "expected ';' after extern declaration");
+
+    auto emptyBody = std::make_unique<BlockStmt>(std::vector<StmtPtr>{});
+    auto node = makeLocatedNode<FunctionDecl>(location, name.lexeme, std::move(parameters),
+                                              std::move(returnType), std::move(emptyBody), isPublic);
+    node->setExtern(true);
+    return node;
+}
+
+Parameter Parser::parseParameter() {    const Token& name = consume(TokenKind::Identifier, "expected parameter name");
     consume(TokenKind::Colon, "expected ':' after parameter name");
     return Parameter(name.lexeme, parseTypeName());
 }

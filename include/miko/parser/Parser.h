@@ -62,6 +62,11 @@ private:
     std::unique_ptr<StructDecl> parseStruct(bool isPublic = false);
     std::unique_ptr<EnumDecl> parseEnum(bool isPublic = false);
     std::unique_ptr<FunctionDecl> parseFunction();
+    // `extern fn name(params): ret;` - a declaration with no body. Separate from
+    // parseFunction because the two differ in what terminates them: a definition is
+    // followed by a block, a declaration by a semicolon, and sharing one path would
+    // mean the body parse decides which form it is after the fact.
+    std::unique_ptr<FunctionDecl> parseExternFunction(bool isPublic = false);
     Parameter parseParameter();
     std::unique_ptr<BlockStmt> parseBlock();
     // Parses the branch after `else`. `else if` is a nested if wrapped in a

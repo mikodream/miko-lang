@@ -670,6 +670,19 @@ private:
 
     void defineFunctions(const Program& program) {
         for (const auto& functionPtr : program.functions()) {
+            // An extern declaration has no body to define. Refused here rather than
+            // skipped: skipping emitted `define ... @malloc() { ret }` - an empty
+            // definition of a libc function, which links and then does nothing. The
+            // program would call it and get whatever the empty body returns, with no
+            // diagnostic anywhere. That is the same shape as T100 and T110: the
+            // compiler accepts, the artifact is wrong, and nothing says so.
+            //
+            // This keeps the stage's red nameable too: the declaration and its type
+            // checking are accepted, and this message says which part is missing.
+            if (functionPtr->isExtern()) {
+                throw std::runtime_error("'extern fn " + functionPtr->name()
+                    + "' is declared but this backend cannot lower extern declarations yet (T88 stage 3)");
+            }
             defineFunction(*functionPtr);
         }
     }

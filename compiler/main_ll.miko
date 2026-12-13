@@ -1096,7 +1096,18 @@ fn nr_param_counts(tree: string): string {
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
-        if imp_starts(line, "Function ") {
+        // Arity is a separate table from tc_fn_table, and it needs the extern form
+        // too - otherwise `str_len(p, p)` against `extern fn str_len(s: ptr): i64;`
+        // passed the arity pass with no word said, because the name was not in this
+        // table at all. Name resolution and argument typing each had their own table
+        // and each had to be taught; that is three tables for one declaration.
+        if imp_starts(line, "ExternFunction ") {
+            if current != "" {
+                table = table + current + "|" + digits_of(count) + "\n";
+            }
+            current = const_line_name(line, 15);
+            count = 0;
+        } else if imp_starts(line, "Function ") {
             if current != "" {
                 table = table + current + "|" + digits_of(count) + "\n";
             }
@@ -1148,6 +1159,17 @@ fn check_name_resolution(tree: string): string {
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
+        // An extern declaration is a callable name in this pass, exactly like a
+        // definition. Without this line `str_len(p)` was reported as "unknown
+        // function 'str_len'" - the declaration parsed, the type table could have
+        // carried it, and name resolution refused it before either mattered.
+        //
+        // Both prefixes are listed rather than one combined test because they are 15
+        // and 9 characters long; a shared branch would have to re-measure which one
+        // matched to find where the name starts.
+        if imp_starts(line, "ExternFunction ") {
+            globals = globals + const_line_name(line, 15) + "\n";
+        }
         if imp_starts(line, "Function ") {
             globals = globals + const_line_name(line, 9) + "\n";
         }
@@ -1656,7 +1678,22 @@ fn tc_fn_table(tree: string): string {
     let n = len(tree);
     while i < n {
         let line = imp_line_at(tree, i);
-        if imp_starts(line, "Function ") {
+        // `ExternFunction` is matched by its own prefix, before `Function `, and it
+        // enters the same table under the same shape. That is what makes a call to an
+        // extern name type-check exactly like a call to a local one - arity and
+        // argument types are checked against the declared signature rather than the
+        // call being reported as "unknown function".
+        //
+        // The two prefixes cannot be confused: `imp_starts` compares the leading bytes,
+        // and "ExternFunction " does not begin with "Function ".
+        if imp_starts(line, "ExternFunction ") {
+            if current != "" {
+                out = out + current + "|" + ret + "|" + params + "\n";
+            }
+            current = const_line_name(line, 15);
+            ret = "void";
+            params = "";
+        } else if imp_starts(line, "Function ") {
             if current != "" {
                 out = out + current + "|" + ret + "|" + params + "\n";
             }

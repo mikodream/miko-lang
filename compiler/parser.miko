@@ -509,6 +509,57 @@ fn parse_function(stream: string, index: i64, is_pub: bool): ParseResult {
     return ParseResult { next: body2.next, text: out + body2.text };
 }
 
+// `extern fn name(params): ret;` - a declaration with no body and a required
+// return type.
+//
+// A separate node kind, `ExternFunction`, not `Function` with a flag. That is the
+// same decision as the `miko_ptr` tag in codegen and for the same reason: the
+// existing passes test `Function ` by prefix, and a bodyless declaration reaching
+// them would be treated as a function whose block is empty - which is exactly the
+// shape that let an unterminated string literal compile (T110). A different name
+// means every pass that has not been taught about extern declarations simply does
+// not see them, and the ones that must see them ask by name.
+//
+// The trailing `;` is required and the body is refused. `extern fn f(): i64 { }`
+// parses as far as the type, sees `{`, and reports it: a declaration that also has
+// a body is a contradiction, not a convenience.
+fn parse_extern_function(stream: string, index: i64, is_pub: bool): ParseResult {
+    let kw: Cursor = expect_kind(stream, index, "KwExtern");
+    let fn_kw: Cursor = expect_kind(stream, kw.next, "KwFn");
+    let name: Cursor = expect_kind(stream, fn_kw.next, "Identifier");
+    let lparen: Cursor = expect_kind(stream, name.next, "LeftParen");
+    let params: ParseResult = parse_params(stream, lparen.next);
+    let rparen: Cursor = expect_kind(stream, params.next, "RightParen");
+    let cursor: Cursor = read_cursor(stream, rparen.next);
+    let out = ast.line1("ExternFunction " + name.text + pos_suffix(name.line)) + params.text;
+
+    if is_pub {
+        out = ast.line1("Pub") + out;
+    }
+
+    if cursor.kind == "LeftBrace" {
+        print("parse error: an extern declaration has no body");
+        return ParseResult { next: cursor.next, text: out };
+    }
+    if cursor.kind != "Colon" {
+        print("parse error: an extern declaration needs a return type");
+        return ParseResult { next: cursor.index, text: out };
+    }
+    let ty: ParseResult = collect_expr(stream, cursor.next, "LeftBrace", "Semicolon", "EndOfFile");
+    let semi: Cursor = read_cursor(stream, ty.next);
+    if semi.kind == "LeftBrace" {
+        print("parse error: an extern declaration has no body");
+        return ParseResult { next: semi.next, text: out };
+    }
+    let after: Cursor = semi;
+    if semi.kind == "Semicolon" {
+        after = read_cursor(stream, semi.next);
+    } else {
+        print("parse error: an extern declaration ends with ';'");
+    }
+    return ParseResult { next: after.index, text: out + ast.line2("ReturnType " + ty.text) };
+}
+
 fn parse_struct_decl(stream: string, index: i64): ParseResult {
     let kw: Cursor = expect_kind(stream, index, "KwStruct");
     let name: Cursor = expect_kind(stream, kw.next, "Identifier");
@@ -641,6 +692,18 @@ pub fn parse_program(stream: string): string {
                 cursor = read_cursor(stream, item_enum2.next);
                 continue;
             }
+            if next.kind == "KwExtern" {
+                let item_ext: ParseResult = parse_extern_function(stream, next.index, true);
+                out = append_str(out, item_ext.text);
+                cursor = read_cursor(stream, item_ext.next);
+                continue;
+            }
+        }
+        if cursor.kind == "KwExtern" {
+            let item_ext2: ParseResult = parse_extern_function(stream, cursor.index, false);
+            out = append_str(out, item_ext2.text);
+            cursor = read_cursor(stream, item_ext2.next);
+            continue;
         }
         if cursor.kind == "KwFn" {
             let item4: ParseResult = parse_function(stream, cursor.index, false);

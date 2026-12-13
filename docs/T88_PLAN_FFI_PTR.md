@@ -1125,3 +1125,92 @@ gen1 == gen2 == gen3 == 7d4aff1974013719   79/79 cases each
 ### 9.8 阶段 2 未开始
 
 按 Lead 指示，`extern fn` 不在本次交付里。阶段 1 的改动全在类型层与 codegen 的类型标签上，**没有动 parser、没有动 AST**，所以阶段 2 的红可以单独命名。
+
+---
+
+## 10. 阶段 2 实现记录（2026-12-14）
+
+**状态：已实现，待验收。** 阶段 3（`extern` 的 codegen）未开始。
+
+### 10.1 碰撞扫描（Lead 要求）
+
+`extern` 这个词在 `compiler/` 里**没有任何节点类型**，也没有任何按裸文本判断函数名/返回类型的地方会被它撞上：
+
+| 搜索 | 结果 |
+|---|---|
+| `ExternFunction` 在 `compiler/*.miko` | 改动前 **0 命中**（本阶段新增） |
+| `imp_starts(line, "Function ")` 的调用点 | 13 处，全部是**前缀精确匹配**，`"ExternFunction "` 不以 `"Function "` 开头，不会误命中 |
+| `contains_text` 一类的子串判断 | **0 处** |
+| cpp 侧 `FunctionDecl` 是否有 extern 标志 | **没有**，本阶段新增 `isExtern_` |
+
+**为什么用 `ExternFunction` 而不是给 `Function` 加标志**：与 `miko_ptr` 标签同一个理由——**既有 pass 按 `Function ` 前缀判断，一个无体的声明被当成"空函数体"处理，正是 T110 的形态**。换一个名字，没被教过的 pass 就看不见它，需要看见的按名字来问。
+
+### 10.2 一个声明，三张表——每张都要单独教
+
+这是本阶段最值得记的一件事。`extern fn str_len(s: ptr): i64;` 要能被调用，必须同时进三张表，而它们分散在三处、**互不知道对方存在**：
+
+| 表 | 位置 | 用途 | 漏了会怎样 |
+|---|---|---|---|
+| `globals`（名字解析） | `check_name_resolution` (L1145) | 名字能不能解析 | `unknown function 'str_len'` |
+| `nr_param_counts`（arity） | L1092 | 实参个数 | **静默通过**——名字不在表里，arity 就不检查 |
+| `tc_fn_table`（类型） | L1650 | 参数/返回类型 | `unknown function`（与第一张表重叠） |
+
+**实测发现的顺序正好暴露了这件事**：先补 `tc_fn_table`，调用报 `unknown function`；再补 `globals`，类型检查通过但 arity 不响；最后补 `nr_param_counts`，arity 才报 `function 'str_len' expects 1 argument(s), got 2`。
+
+**中间那一步是最危险的**：`str_len(p, p)` 对一个单参声明**编译通过**，没有任何诊断。**arity 表的失败方式是静默的，因为它对不认识的名字什么都不做。**
+
+### 10.3 codegen 明确拒绝（Lead 特别要求）
+
+两个后端都在 emit 之前拒绝，且**在 `defineFunctions`/`generate_ir` 的入口**，不是靠"没人调用它"：
+
+| 后端 | 位置 | 报文 |
+|---|---|---|
+| self | `codegen_ll.generate_ir` 开头，经 `first_extern_name` | `codegen_ll: 'extern fn malloc' is declared but this backend cannot lower extern declarations yet (T88 stage 3)` |
+| cpp | `NativeCompiler::defineFunctions` | `'extern fn malloc' is declared but this backend cannot lower extern declarations yet (T88 stage 3)` |
+
+**为什么必须显式拒绝，实测证据**：补拒绝之前，cpp 对一个 `extern fn malloc` 声明**生成了 `define ... @malloc()` 空函数**，链接通过，程序调它拿到空体的返回值——**一个 libc 函数被静默重定义成空函数，无任何诊断**。那正是 T100/T110 的同一族。
+
+### 10.4 判据（三引擎，每格注明获取方式）
+
+| 判据 | interp | cpp | self |
+|---|---|---|---|
+| **声明被接受并进表**<br>`extern fn malloc(n: i64): ptr;` | `--run` exit 0，无 codegen 可拒 | `--compile --emit-ir` exit 1，**报文是 stage-3 拒绝**（说明解析+类型已通过） | `--emit-ir` exit 1，同左；`.ast` 里是 `ExternFunction malloc @1` |
+| **调用按签名检查**<br>`str_len(42)` | exit 1（解释器执行体，见 §10.6） | exit 1，stage-3 拒绝 | `error: argument 1 of 'str_len': expected 'ptr', got 'i32'` |
+| **arity 按签名检查**<br>`str_len(p, p)` | — | `function 'str_len' expects 1 argument(s), got 2` | 同左，逐字一致 |
+| **必须仍红 1**<br>`extern fn f(x: i64): i64 { }` | exit 1 `expected ';' after extern declaration, got LeftBrace` | 同左 | exit 1 `parse error: an extern declaration has no body` |
+| **必须仍红 2**<br>`fn main() { extern fn g(): i64; }` | exit 1 `expected expression, got KwExtern` | 同左 | exit 1 `unknown function 'g'` |
+
+**每一格都记录了退出码与 IR 是否写出**（§4.5）：上面所有 exit=1 的行，`Test-Path <prefix>.ll` 全部为 `False`。
+
+**关于"今天不可能绿"的说明**：`extern` 改动前在**两个前端都是 `expected declaration` / `unexpected top-level token KwExtern`**（实测）。所以"声明被接受"这一条**今天绿不了**，符合 Lead 的准入要求。
+
+### 10.5 一处判据没响，因此改了三张表里的第三张
+
+第一次跑矩阵时 arity 那格 **没响**：`str_len(p, p)` 对单参声明编译通过。原因见 §10.2 的中间一步。**这不是判据写错，是判据抓到了实现缺口**——如果一个判据在实现漏了东西时不响，那它才没用。
+
+### 10.6 已知：解释器对 extern 调用的报文不准（**不属于本阶段**）
+
+```
+$ miko e_call.miko --run
+error: value is not integer-compatible        exit 1
+```
+
+**它拒绝了（exit 1，两种独立方法复核：直接 `&` 调用 与 `Start-Process`）**，没有静默错值，所以符合"宁可拒绝"的底线。但**报文说的是别的事**：解释器试图执行那个空的声明体，于是把"没有返回值"描述成"不是整数兼容"。
+
+**不在阶段 2 修**，理由：阶段 2 的交付是"声明 + 检查"，执行语义属于解释器的活，与 `extern` 的 lowering（阶段 3）不是同一件事。**同时它不影响任何判据**——五条判据里解释器那两格都不是"必须给出正确值"的格子。**登记在此，待阶段 3 或单独立项。**
+
+### 10.7 定点与门禁
+
+| 门禁 | 读数 |
+|---|---|
+| `difftest` ×3 | **133 pass / 2 known / 0 fail**（135 用例），三次一致 |
+| `type-matrix` | **17 / 17** |
+| `bootstrap -Generations 3` | `gen1 == gen2 == bcba2d2b525fb004`，79/79 × 3 |
+| 台账两条 | 仍 `known` |
+| `runtime/` | **零改动** |
+
+**关于 `43_vec_string_across_gc` 的 flake**：本轮在跑的过程中撞到过两次 `DIFF`。**已证明与本阶段无关**，方法不是推断：把阶段 2 的源码 stash 掉、只用阶段 1 的提交重建，**用例 43 的 IR 与阶段 2 逐字节相同**（`9372DE4494B52BF709B71C1E`，14612 字节）。源码里也不含 `extern`。隔离重跑 10 次 **0 次失败**。这与 `docs/T84_2_DIFFTEST_BASELINE_IS_NOT_STABLE.md` 记录的机制一致。
+
+### 10.8 阶段 3 未开始
+
+`extern` 的 codegen（绕过 mangling、发 `declare` 而非 `define`、`codegen_c.map_type` 加 `ptr → void*`）不在本次交付里。**阶段 2 的三张表已经就位**，阶段 3 只需要在 emit 处把 stage-3 的拒绝替换成真正的 lowering，判据的红仍然可单独命名。
