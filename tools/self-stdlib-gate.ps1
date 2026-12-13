@@ -84,7 +84,7 @@ $env:TEMP = $OutDir
 # person cannot tell whether the state is intended.
 $expectations = @(
     @{ Module = 'io';          Expect = 'environment';  Why = 'no vec; reached linking, and the link environment lacks the C headers (stdio.h). Expected to reach `success` when run under tools/run-in-vs-env.ps1.' }
-    @{ Module = 'math';        Expect = 'self-codegen'; Why = 'no vec; the backend emits `sub i64 0, %double` for `-x` on an f64. Reproduces as `let x: f64 = 1.5; let y: f64 = -x;`. cpp and interp both print -1.5, so this is self-only.' }
+    @{ Module = 'math';        Expect = 'environment';  Why = 'no vec; reached linking, and the link environment lacks the C headers (stdio.h). Expected to reach `success` when run under tools/run-in-vs-env.ps1. Was `self-codegen` until T86: the backend emitted `sub i64 0, %double` for `-x` on an f64, and clang refused the IR at math.ll:217:23. T86 made that line `fneg double`, so this module now gets past code generation - which is what moving from self-codegen to environment means. It is the same state io is in, for the same reason.' }
     @{ Module = 'string';      Expect = 'tier-b-vec';   Why = 'vec<string>, 8 sites; P0-STD-003 tier B - a gap that tier B work closes.' }
     @{ Module = 'collections'; Expect = 'tier-b-vec';   Why = 'vec<string> x8 and vec<i64> x1, both reached through a vec<string> return type; P0-STD-003 tier B.' }
 )
