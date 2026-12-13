@@ -57,6 +57,21 @@ pub fn int_literal_digits(text: string): string {
     let i: i64 = 0;
     if char_at(text, 0) == '-' {
         i = 1;
+        // The tree renders a negative literal with a blank between the sign and the
+        // digits - `- 2147483649`, never `-2147483649` - because it separates every
+        // token when it prints. So the sign is never adjacent to the digits, and
+        // before this loop every negative literal returned "" here. "" means "cannot
+        // decide", which the range check honours by staying silent, so the whole
+        // negative half of the value range was never checked: `let x: i32 = 2147483649;`
+        // was refused while `let x: i32 = -2147483649;` was accepted.
+        //
+        // Only blanks are skipped, and only right after the sign. `-a` and `-(1 + 2)`
+        // still return "" because the next character is not a digit, so "cannot
+        // decide" keeps meaning what it says for every shape that is genuinely not a
+        // plain decimal literal.
+        while i < n && is_space(char_at(text, i)) {
+            i = i + 1;
+        }
     }
     if i >= n {
         return "";
@@ -158,7 +173,22 @@ pub fn literal_range_error(value_text: string, want: string): string {
     if !magnitude_exceeds(digits, magnitude_limit(want, negative)) {
         return "";
     }
-    return "integer literal " + t + " does not fit in '" + want + "' (legal range " + legal_range_text(want) + ")";
+    // The message names the value the way a reader writes it, not the way the tree
+    // renders it. `t` comes from the tree, where a negative literal is spelled
+    // `- 2147483649` because every token is space-separated; the C++ Sema prints the
+    // parsed number instead, so it says `-2147483649`. Printing `t` verbatim made the
+    // same program produce two different messages depending on which engine refused
+    // it - "one defect should not read as two different defects", which is the
+    // promise this function's own header makes.
+    //
+    // Rebuilt from the parts that are already canonical here: the sign, and the
+    // digits with separators and leading zeros removed. That is the same text
+    // `std::to_string(value)` produces on the other side.
+    let shown = digits;
+    if negative {
+        shown = "-" + digits;
+    }
+    return "integer literal " + shown + " does not fit in '" + want + "' (legal range " + legal_range_text(want) + ")";
 }
 
 // The type an integer literal has on its own, with no destination to tell it

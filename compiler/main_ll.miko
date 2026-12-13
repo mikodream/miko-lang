@@ -1453,12 +1453,39 @@ fn tc_bad_condition(have: string): bool {
 // integer, so `let digit: i64 = '7'` and `digit = c - '0'` are fine, while
 // `let back: char = 65` is rejected. Encoding the same direction keeps working
 // programs working and still catches the mistakes that matter.
+//
+// Numeric-to-numeric is NOT unconditional. It used to be - `if tc_is_numeric(have)
+// && tc_is_numeric(want) { return true; }` - which says every number fits every
+// other number's slot, and that made i64 -> i32 narrowing invisible to this front
+// end. Measured before this changed: `let a: i64 = 1; let b: i32 = a;` was refused
+// by both the interpreter ("cannot initialize variable 'b' of type 'i32' with
+// 'i64'") and the C++ backend, and accepted here, for four different positions
+// (initialiser, call argument, assignment, return). A program the other two
+// engines refuse must not compile: `dist/miko.exe` is what gets published.
+//
+// Only the direction that LOSES information is refused. Widening still passes,
+// because every value of the narrower type has a counterpart in the wider one:
+//   i32 -> i64 / f32 / f64      widening, allowed
+//   i64 -> f64                  widening, allowed
+//   f32 -> f64                  widening, allowed
+//   char -> i32 / i64 / f32 / f64   a character is an integer, allowed
+//   i64 -> i32                  NARROWING, refused here
+//   f64 -> f32 / f64 -> i32 / f64 -> i64 / f32 -> i32   narrowing, NOT covered yet
+//
+// The last line is deliberate and is not an oversight: T55's subject is the
+// integer width, and those four directions were not measured. A rule written from
+// assumption is exactly what this check is being fixed for, so they keep their
+// previous behaviour until someone measures them.
 fn tc_compatible(have: string, want: string): bool {
     if have == "" || want == "" {
         return true;
     }
     if have == want {
         return true;
+    }
+    // Narrowing is refused before the permissive branch below can accept it.
+    if have == "i64" && want == "i32" {
+        return false;
     }
     if tc_is_numeric(have) && tc_is_numeric(want) {
         return true;
@@ -1467,6 +1494,61 @@ fn tc_compatible(have: string, want: string): bool {
         return true;
     }
     return false;
+}
+
+// Whether `text` is an array literal - `[ a , b ]`, the tree's rendering.
+fn tc_is_array_literal(text: string): bool {
+    let t = trim_line(text);
+    return len(t) > 0 && char_at(t, 0) == '[';
+}
+
+// The message for an array literal element that cannot hold its value, or "".
+//
+// Array elements were the last position with no value check at all: `let a: [i32; 2]
+// = [1, 2147483648];` compiled here and printed -2147483648, while both the
+// interpreter and the C++ backend refused it ("cannot initialize array 'a' with
+// element type 'i64', expected 'i32'"). The declaration states i32 for the ELEMENT,
+// and a value written into that element that does not fit i32 is the same defect as
+// `let x: i32 = 2147483648;` - it just sits one level down, where nothing looked.
+//
+// Elements are split the same way the rest of this file splits lists, so a nested
+// array or a call with commas cannot be torn in half by a comma that belongs to it.
+fn tc_check_array_elements(text: string, want: string, elem_type: string, structs: string, fns: string): string {
+    let t = trim_line(text);
+    let n = len(t);
+    let close = paired_close_in(t, 0);
+    if close <= 0 || close > n {
+        return "";
+    }
+    let inner = substring(t, 1, close - 1);
+    let items = tc_split_top(inner, ',');
+    let count = tc_list_count(items);
+    let k: i64 = 0;
+    while k < count {
+        let item = trim_line(tc_list_at(items, k));
+        if item != "" {
+            let range_error = types.literal_range_error(item, elem_type);
+            if range_error != "" {
+                return range_error;
+            }
+        }
+        k = k + 1;
+    }
+    return "";
+}
+
+// The element type of a declared array type, or "" when `want` is not one.
+//
+// The tree renders the declared type as `[ i32 ; 2 ]`, so the element is the text
+// before the `;`. tc_declared_type already answers the element type for a declared
+// array - it is the same helper the rest of the checker uses - so it is reused
+// rather than re-parsed here.
+fn tc_array_elem_type(want: string): string {
+    let t = trim_line(want);
+    if len(t) == 0 || char_at(t, 0) != '[' {
+        return "";
+    }
+    return tc_declared_type(t);
 }
 
 fn tc_indent_at(tree: string, index: i64): i64 {
@@ -1704,12 +1786,23 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
         return "char";
     }
     if ch == '-' || tc_is_digit(ch) {
-        let j: i64 = i + 1;
+        // A sign is followed by a blank in the tree's rendering (`- 2147483648`), so
+        // the digit scan has to step over it before it starts counting. It did not,
+        // and `number_end` therefore stayed at `i + 1` - the slice handed to
+        // literal_type was a lone `-`, which is not a decimal literal, so the answer
+        // came back as the caller's fallback "i64". That is how `let x: i32 =
+        // -2147483648;` was typed i64 while the same magnitude without a sign was
+        // typed i64 for the right reason.
+        let start: i64 = i + 1;
+        if ch == '-' {
+            start = tc_skip_space(text, i + 1);
+        }
+        let j: i64 = start;
         let is_float = false;
         // `number_end` tracks where the digits actually stop. The loop below sets `j = n`
         // to leave, which is a convenient way out but destroys the end position - and the
         // end position is what a literal's value has to be read from.
-        let number_end: i64 = i + 1;
+        let number_end: i64 = start;
         while j < n {
             let c = char_at(text, j);
             if c == '.' {
@@ -1884,6 +1977,31 @@ fn tc_type_of(text: string, locals: string, structs: string, fns: string): strin
     let bang = tc_find_top_op(text, "!");
     if bang < len(text) {
         return "bool";
+    }
+    // A LEADING minus is a unary sign, not subtraction. tc_find_top_op scans from
+    // index 0, so `- 2147483648` was split at its own sign: the left operand came
+    // out empty, the recursion typed ` 2147483648`, and the sign was dropped. The
+    // magnitude does not fit an i32 while the value does, so the type arrived as
+    // i64 for a literal the language says is i32 - and once tc_compatible refused
+    // narrowing, `let x: i32 = -2147483648;` was refused for a reason that has
+    // nothing to do with the value.
+    //
+    // Handled here rather than in the atom typer because this is where the sign is
+    // lost: the atom typer never sees it. The whole text goes to tc_atom_type,
+    // whose digit scanner keeps the sign and therefore asks literal_type (which
+    // types by value, sign included) about `- 2147483648` as one number.
+    //
+    // Only when the minus is the FIRST non-blank character and is not part of `->`
+    // or a decrement. `a - b` still splits below, because its minus is not leading.
+    let first = tc_skip_space(text, 0);
+    if first < len(text) && char_at(text, first) == '-' {
+        let after = tc_skip_space(text, first + 1);
+        if after < len(text) {
+            let next = char_at(text, after);
+            if tc_is_digit(next) {
+                return tc_atom_type(text, locals, structs, fns);
+            }
+        }
     }
     let arith = tc_find_top_op(text, "+-*/%");
     if arith < len(text) {
@@ -2692,6 +2810,21 @@ fn check_types(tree: string): string {
                 if range_error != "" {
                     return at_node(range_error, tree, i);
                 }
+                // An array literal writes into its ELEMENTS, not into the array, so
+                // the destination type for each one is the element type. Without
+                // this, `let a: [i32; 2] = [1, 2147483648];` had no value check at
+                // all: the range check above was handed `[ 1 , 2147483648 ]`, which
+                // is not a decimal literal, so it stayed silent - and the payload's
+                // type was read as the array's, never the element's.
+                if tc_is_array_literal(tc_payload(value_text)) {
+                    let elem = tc_array_elem_type(type_text);
+                    if elem != "" {
+                        let elem_error = tc_check_array_elements(tc_payload(value_text), want, elem, structs, fns);
+                        if elem_error != "" {
+                            return at_node(elem_error, tree, i);
+                        }
+                    }
+                }
                 let have = tc_type_of(tc_payload(value_text), locals, structs, fns);
                 if !tc_compatible(have, want) {
                     return at_node("cannot initialize variable '" + name + "' of type '" + want + "' with '" + have + "'", tree, i);
@@ -2742,7 +2875,15 @@ fn check_types(tree: string): string {
         }
 
         if imp_starts(line, "Assign ") {
-            let name = const_line_name(line, 7);
+            let target = const_line_name(line, 7);
+            // The Assign node carries the whole target: `a [ 1 ]` for an element,
+            // `a . x` for a field, `a` for a plain binding. The symbol table is keyed
+            // by the BASE name, so looking up the full target found nothing and the
+            // type check was skipped entirely - which is why `a[1] = 2147483648;`
+            // stayed accepted. The base name is also what assign_target_base already
+            // strips for the const check, so the same idea is reused rather than
+            // re-derived.
+            let name = assign_target_base(target);
             let j: i64 = imp_next_line(tree, i);
             // The `Expr lhs = rhs` payload is a sibling of the Assign node, not a
             // child: both sit at the same depth, so `>` would skip it.
@@ -2752,11 +2893,38 @@ fn check_types(tree: string): string {
                     let text = trim_line(substring(child, 5, len(child) - 5));
                     let eq = find_char_in(text, 0, '=');
                     if eq < len(text) {
-                        let want = tc_lookup_local(locals, name);
+                        let lhs = trim_line(substring(text, 0, eq));
                         let rhs = trim_line(substring(text, eq + 1, len(text) - eq - 1));
+                        let declared = tc_lookup_local(locals, name);
+                        // `a [ 1 ] = v` writes into the ELEMENT. The symbol table
+                        // already holds the element type for an array binding -
+                        // tc_declared_type reduces `[ i32 ; 2 ]` to `i32` when the
+                        // Let branch records it - so the destination type is right
+                        // either way. What was missing is that the target was looked
+                        // up by its FULL text (`a [ 1 ]`), which is not a
+                        // symbol-table key, so the check was skipped entirely.
+                        // Measured before this: `a[1] = 2147483648;` compiled and
+                        // printed -2147483648 while both other engines refused it.
+                        //
+                        // Only the wording differs between the two shapes, and it has
+                        // to match the C++ front end's: it says "cannot assign ... to
+                        // array element" for `a[1] = v` and "... to variable" for
+                        // `a = v`. One defect should not read as two defects.
+                        let is_element = find_char_in(lhs, 0, '[') < len(lhs);
                         let have = tc_type_of(rhs, locals, structs, fns);
-                        if want != "" && !tc_compatible(have, want) {
-                            return at_node("cannot assign '" + have + "' to variable '" + name + "' of type '" + want + "'", tree, i);
+                        if declared != "" && !tc_compatible(have, declared) {
+                            // A value that does not fit is reported as a range error,
+                            // not a type error, because that is what the other two
+                            // engines say and this is the same check the declaration
+                            // position already performs.
+                            let range_error = types.literal_range_error(rhs, declared);
+                            if range_error != "" {
+                                return at_node(range_error, tree, i);
+                            }
+                            if is_element {
+                                return at_node("cannot assign '" + have + "' to array element of type '" + declared + "'", tree, i);
+                            }
+                            return at_node("cannot assign '" + have + "' to variable '" + name + "' of type '" + declared + "'", tree, i);
                         }
                     }
                 }

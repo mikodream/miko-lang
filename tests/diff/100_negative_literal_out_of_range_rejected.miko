@@ -1,0 +1,33 @@
+// The NEGATIVE half of the value range. 87 is the positive half and stays as it is.
+//
+// Why a negative literal needs its own case rather than a second line in 87:
+//
+//   A signed literal is two nodes - a unary minus over a positive literal - in both
+//   front ends, and in the self-hosted front end the sign and the digits reach the
+//   range check as ONE STRING that the tree rendered with a blank between them:
+//   `- 2147483649`. The digit scanner accepted `-2...` and rejected `- 2...`, so it
+//   returned its "cannot decide" answer for every negative literal, and "cannot
+//   decide" means the range check stays silent. Measured before the fix:
+//
+//     let x: i32 =  2147483649;   self reject   <- positive half was checked
+//     let x: i32 = -2147483649;   self success  <- negative half was never checked
+//
+//   Same magnitude, same destination type, opposite verdicts. One case cannot hold
+//   both halves: the positive one keeps passing whether or not the sign is handled,
+//   so a red in it would never mean "the negative half is open".
+//
+// The value is chosen to be out of range by exactly one, so that the acceptance
+// boundary is unambiguous in both directions:
+//
+//   -2147483648   must stay ACCEPTED  (68 pins it)
+//   -2147483649   must stay REJECTED  (this case)
+//
+// What this case cannot see: the wording. difftest compares stdout, and a refused
+// program produces none. The message is required to name the value as a reader
+// writes it - `-2147483649`, not the tree's `- 2147483649` - because the C++ Sema
+// prints the parsed number and one defect must not read as two defects. That is
+// checked by reading the output, not here.
+fn main() {
+    let x: i32 = -2147483649;
+    print(x);
+}
