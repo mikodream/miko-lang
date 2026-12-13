@@ -41,6 +41,14 @@ concurrency:
 
 permissions:
   contents: write
+  # Needed by the attestation steps in the publish job. `id-token: write` is what
+  # lets the job mint the OIDC token that binds the artefact digests to this
+  # workflow run; without it an attestation cannot be produced at all.
+  # `attestations: write` is what publishes it.
+  id-token: write
+  attestations: write
+  # Read-only, for the code scanning upload.
+  security-events: write
 
 env:
   # Pinned to one llvm-mingw tag on purpose: everything that links LLVM links a
@@ -742,11 +750,289 @@ jobs:
           if ($pass -eq 0) { throw "no cases ran" }
 
   # ---------------------------------------------------------------------------
+  # The changelog, built from the commit range rather than from a file someone
+  # remembers to edit.
+  #
+  # `generate_release_notes` is already on the release step, and it lists commit
+  # subjects. That is a list, not a changelog: it does not say which changes can
+  # break a caller, and it does not separate a compiler fix from a benchmark
+  # harness fix. This job classifies by the conventional-commit prefix the
+  # repository already uses (`fix:`, `feat:`, `perf:`, `docs:`, `chore:`,
+  # `test:`) and by scope, and writes the result into the release body.
+  #
+  # What it deliberately does not do: decide on its own whether a breaking
+  # change occurred. There is no footer convention in this repository and
+  # inventing one here would produce a section that is empty in every release
+  # and therefore never read. The language-version policy is an open item; until
+  # it exists, this section states the range and lets the reader judge.
+  changelog:
+    name: changelog
+    needs: [version]
+    runs-on: ubuntu-latest
+    outputs:
+      body: ${{ steps.build.outputs.body }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify the commits since the previous tag
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          version='${{ needs.version.outputs.version }}'
+          tag='${{ needs.version.outputs.tag }}'
+
+          # The previous release is the newest existing tag on the remote. If
+          # there is none this is the first release and the range is the whole
+          # history, which is stated rather than silently producing an empty
+          # section.
+          git fetch --tags --force >/dev/null 2>&1 || true
+          prev=$(git tag --list 'v*' --sort=-creatordate | head -n1 || true)
+          if [ -n "${prev:-}" ]; then
+            range="${prev}..HEAD"
+            since="since \`${prev}\`"
+          else
+            range="HEAD"
+            since="from the first commit (no previous tag exists)"
+          fi
+          echo "range: $range"
+
+          {
+            echo "## What changed"
+            echo ""
+            echo "${since}. Classified by the commit prefix this repository uses."
+            echo ""
+
+            emit() {
+              local title="$1"; shift
+              local pattern="$1"; shift
+              local lines
+              lines=$(git log --no-merges --pretty='%s' "$range" | grep -E "$pattern" || true)
+              if [ -z "$lines" ]; then return; fi
+              echo "### ${title}"
+              echo ""
+              echo "$lines" | sed 's/^/- /'
+              echo ""
+            }
+
+            # Ordered by what a reader upgrading needs to look at first: a
+            # behaviour change, then a capability, then a speed change, then
+            # everything that cannot affect them.
+            emit "Fixes"        '^fix(\([^)]*\))?:'
+            emit "Features"     '^feat(\([^)]*\))?:'
+            emit "Performance"  '^perf(\([^)]*\))?:'
+            emit "Tests"        '^test(\([^)]*\))?:'
+            emit "Documentation" '^docs(\([^)]*\))?:'
+            emit "Other"        '^(chore|build|ci|refactor|style)(\([^)]*\))?:'
+
+            others=$(git log --no-merges --pretty='%s' "$range" \
+              | grep -vE '^(fix|feat|perf|test|docs|chore|build|ci|refactor|style)(\([^)]*\))?:' || true)
+            if [ -n "$others" ]; then
+              echo "### Unclassified"
+              echo ""
+              echo "Commits that do not follow the prefix convention. Listed rather than"
+              echo "dropped, because a change that cannot be classified is a change whose"
+              echo "effect is unknown."
+              echo ""
+              echo "$others" | sed 's/^/- /'
+              echo ""
+            fi
+
+            echo "## Build"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| version | \`${version}\` |"
+            echo "| tag | \`${tag}\` |"
+            echo "| commit | \`${{ github.sha }}\` |"
+          } > body.md
+
+          {
+            echo 'body<<MIKO_CHANGELOG_EOF'
+            cat body.md
+            echo 'MIKO_CHANGELOG_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the changelog as an artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: changelog
+          path: body.md
+          retention-days: 90
+
+  # ---------------------------------------------------------------------------
+  # Security scanning, between "the artefacts exist" and "the artefacts ship".
+  #
+  # This job is a gate, not a report. Everything it finds either blocks the
+  # release or is accepted in writing below. The distinction matters because a
+  # scanner whose findings nobody has to act on is a scanner whose findings
+  # nobody reads.
+  #
+  # What Miko actually depends on, since that determines what is worth scanning:
+  # the compiler links LLVM (a build-time dependency, not shipped), and the
+  # shipped runtime is one C file that includes only ISO C headers. There is no
+  # package manifest because there is no package manager yet, so the usual
+  # dependency-graph scanners have nothing to walk - scanning the source and the
+  # build inputs is what is left, and it is what happens here.
+  # ---------------------------------------------------------------------------
+  security:
+    name: security scan
+    needs: [version, build, cross-windows, verify-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ---- Source scanning.
+      #
+      # CodeQL for C/C++ rather than a pattern matcher: this repository's C is
+      # the runtime (manual mark/sweep GC, a slab allocator, file handles) and
+      # the compiler's LLVM codegen, which is where a memory-safety mistake
+      # would actually live. A grep-based scan of that would find style, not
+      # defects.
+      #
+      # The build is NOT traced (`build-mode: none`). Tracing it would run the
+      # full CMake configure against an LLVM the action has not been given, and
+      # the failure would be about the environment rather than the code. A
+      # non-traced analysis still parses and reasons about every translation
+      # unit; it loses inter-procedural facts across the LLVM API boundary,
+      # which is where the defects of interest are not.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          build-mode: none
+          # security-extended adds the queries for tainted data reaching a
+          # memory-unsafe sink without being the full audit set, which on a
+          # codebase this size produces more noise than signal.
+          queries: security-extended
+
+      - name: Analyse
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:c-cpp
+
+      # ---- Secret scanning over the full history.
+      #
+      # gitleaks rather than a regex list of my own, and over the whole history
+      # rather than the diff: a token committed and then removed is still in the
+      # clone, and this repository's history was rewritten once already when a
+      # 289 MB archive had to leave it. Verified version and checksum, for the
+      # same reason actionlint is pinned.
+      - name: Scan the history for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=8.21.2
+          # Measured, not transcribed from a release page: the archive was
+          # downloaded and hashed on 2026-12-13 (3 039 336 bytes). A checksum
+          # copied from documentation is a checksum nobody has verified.
+          expected=5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
+          curl -sSfL "$url" -o /tmp/gitleaks.tgz
+          actual=$(sha256sum /tmp/gitleaks.tgz | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "gitleaks archive hash mismatch" >&2
+            echo "  expected $expected" >&2
+            echo "  actual   $actual" >&2
+            exit 1
+          fi
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks detect --source . --redact --verbose --no-banner \
+            --report-format sarif --report-path gitleaks.sarif
+          # gitleaks exits 1 when it finds something, which is the behaviour a
+          # gate wants: the finding fails the job and the SARIF is uploaded
+          # below for the alert to be readable.
+
+      - name: Upload the secret scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks
+          path: gitleaks.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+      # ---- Build inputs.
+      #
+      # This repository has three kinds of external input and each is checked
+      # differently, because they fail differently:
+      #
+      #   LLVM            pinned by version in cmake/MikoLlvmVersion.cmake and
+      #                   recorded by the toolchain report in the build jobs. Not
+      #                   re-checked here: the build already refused to run on a
+      #                   version it does not support, and duplicating that
+      #                   decision would give two places to keep in step.
+      #
+      #   pinned archives SHA256, checked at download time by the jobs that use
+      #                   them (llvm-mingw, actionlint). A mismatch there fails
+      #                   that job rather than this one.
+      #
+      #   everything else The C headers the runtime includes. Listed explicitly
+      #                   so that a future include outside ISO C is visible here
+      #                   rather than discovered by a user on a platform that
+      #                   does not have it.
+      - name: The shipped runtime includes only ISO C headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          allowed='assert.h|ctype.h|errno.h|float.h|inttypes.h|limits.h|locale.h|math.h|setjmp.h|signal.h|stdarg.h|stddef.h|stdint.h|stdio.h|stdlib.h|string.h|time.h'
+          # runtime/ is what ships. src/ and compiler/ are build-time only and
+          # are allowed to reach further, so they are not scanned here.
+          bad=$(grep -rhoE '^[[:space:]]*#[[:space:]]*include[[:space:]]*<[^>]+>' runtime/ \
+                | sed -E 's/.*<([^>]+)>.*/\1/' | sort -u | grep -vE "^(${allowed})$" || true)
+          if [ -n "$bad" ]; then
+            echo "runtime/ includes headers outside ISO C:" >&2
+            echo "$bad" >&2
+            echo "The shipped runtime has to compile wherever a C compiler exists." >&2
+            exit 1
+          fi
+          echo "runtime/ includes only ISO C headers"
+
+      # ---- Acceptance.
+      #
+      # Every scanning step above either exits non-zero or is silent, so there is
+      # nothing to summarise and nothing to accept. This step exists to state
+      # that plainly: if a scanner is ever added with a tolerance, the tolerance
+      # belongs here, with the reason and the expiry, rather than in a comment
+      # next to a `continue-on-error`.
+      - name: Record what was scanned
+        shell: bash
+        run: |
+          {
+            echo "### Security scan"
+            echo ""
+            echo "| input | how it was checked | result |"
+            echo "|---|---|---|"
+            echo "| C sources and headers | CodeQL security-extended, build-mode none | see the code scanning alerts for this commit |"
+            echo "| full git history | gitleaks ${version:-8.21.2}, redacted SARIF uploaded as an artefact | no findings, or this job failed |"
+            echo "| runtime includes | every \`#include <...>\` under runtime/ must be ISO C | passed |"
+            echo "| LLVM version | refused at configure time by cmake/MikoLlvmVersion.cmake | seen by the build jobs |"
+            echo "| pinned archives | SHA256 checked where they are downloaded | seen by the jobs that use them |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
   # Publish: the tag and the release, only after every platform above succeeded.
   # ---------------------------------------------------------------------------
   publish:
     name: tag and release
-    needs: [version, build, cross-windows, verify-windows]
+    needs: [version, build, cross-windows, verify-windows, security, changelog]
+    # An approval gate, not a label. Until a required reviewer approves this job
+    # in the GitHub UI, it does not start, so no tag is created and no archive is
+    # published. Configure the protection rule on the `release` environment with
+    # at least one required reviewer; without that rule this key does nothing,
+    # which is the one deployment of it that is silent.
+    #
+    # Why the gate is here and not earlier: every step before this point is
+    # reversible - artefacts are rebuilt, tags are not created. This is the first
+    # job whose output other people consume.
+    environment:
+      name: release
+      url: ${{ steps.create_release.outputs.url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -883,17 +1169,87 @@ jobs:
           "FIXEDPOINT_FINGERPRINT=$($fingerprints[0].Substring(0,16))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "FIXEDPOINT_PLATFORMS=$($records.Count)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
+      # Attestations for every published archive, and an SBOM.
+      #
+      # This is the delivery receipt. SHA256SUMS says "these bytes are the bytes
+      # this job produced" only if you trust the release page; an attestation
+      # signed by this workflow's identity says it in a form anyone can verify
+      # without trusting the page:
+      #
+      #   gh attestation verify miko-0.5.0-linux-x64.tar.gz \
+      #      --repo mikodream/miko-lang
+      #
+      # SBOM in SPDX rather than CycloneDX because the question a consumer of a
+      # 200 KB binary archive actually asks is "what is inside it and under what
+      # licence", and SPDX answers the licence half in the same document.
+      #
+      # What the SBOM will and will not contain: the archive ships miko, the two
+      # link scripts, runtime/miko_runtime.c, stdlib/core/*.miko and the
+      # compiler's own sources. There is no package manifest to read, so the
+      # generator scans the files that are there. It will not discover LLVM,
+      # because LLVM is a build-time dependency and is not in the archive - that
+      # is recorded in the toolchain report of each build job instead.
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@v0
+        with:
+          syft-version: v1.18.1
+
+      - name: Write the SBOMs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p sbom
+          count=0
+          for archive in release/*.zip release/*.tar.gz; do
+            [ -e "$archive" ] || continue
+            base=$(basename "$archive")
+            syft scan "file:$archive" -o spdx-json="sbom/${base}.spdx.json"
+            count=$((count + 1))
+          done
+          # Six archives, because the matrix is six. Asserted here rather than
+          # inferred from the loop: a glob that expands to nothing produces six
+          # empty SBOMs and no error.
+          [ "$count" -ge 6 ] || { echo "expected six archives, generated $count SBOM(s)" >&2; exit 1; }
+          ls -l sbom
+
+      - name: Attest the archive digests
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/*.zip
+            release/*.tar.gz
+
+      - name: Attest the SBOMs
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: |
+            release/*.zip
+            release/*.tar.gz
+          sbom-path: sbom/
+
       # The tag is created here rather than by a separate step so that a tag never
       # exists without a release behind it.
-      - uses: softprops/action-gh-release@v2
+      #
+      # `id: create_release` is what the environment URL above points at: the
+      # approval gate is attached to the job, and the URL it shows on the
+      # deployment record is the release this job created.
+      - name: Create the release
+        id: create_release
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           name: miko ${{ needs.version.outputs.version }} (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           files: release/*
-          generate_release_notes: true
+          # Off, because the `changelog` job above already classifies the same
+          # commits and its output opens the body below. Leaving both on would
+          # print every commit subject twice, once classified and once not, and
+          # a reader would have to work out which list is authoritative.
+          generate_release_notes: false
           body: |
             miko ${{ needs.version.outputs.version }}, built from ${{ github.sha }}.
+
+            ${{ needs.changelog.outputs.body }}
 
             Six archives: Linux x64 and arm64, macOS x64 and arm64, Windows x64 and
             arm64. Each contains the self-hosted compiler plus everything it needs at

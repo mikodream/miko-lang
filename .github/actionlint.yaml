@@ -1,0 +1,24 @@
+# actionlint configuration.
+#
+# Two runner labels used by release.yml are newer than actionlint's built-in
+# list, so it reports them as unknown:
+#
+#   macos-15-intel    the x86_64 macOS runner. macos-13, which this file used
+#                     before, was retired; macos-15-intel is its replacement and
+#                     is what the matrix has been running on.
+#   windows-11-arm    the Windows on ARM runner used to verify the arm64
+#                     Windows build natively instead of trusting the cross-link.
+#
+# Listing them here is a statement that they exist, not a suppression of a
+# finding. The alternative - downgrading the runners to labels the linter knows -
+# would change what CI proves in order to make a linter quiet, which is the wrong
+# direction.
+#
+# If either label is later renamed or retired, the job fails with "no runner
+# matched" and this file needs the same edit. That is intentional: a custom label
+# that silently disappears is a job that never runs.
+
+self-hosted-runner:
+  labels:
+    - macos-15-intel
+    - windows-11-arm

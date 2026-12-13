@@ -1,0 +1,338 @@
+# main.yml - the full check a push to main has to pass, with its output kept.
+#
+# Why this exists next to gate.yml, when gate already builds and tests every push.
+#
+# gate.yml answers "is this commit green". It reports that answer in a log that
+# expires, and it keeps artefacts only when it fails - which is right for a pull
+# request, where the interesting artefact is the evidence of a failure.
+#
+# A push to main is a different claim. It says "this is the state of the project",
+# and the artefacts that back that claim are the ones a later reader needs when a
+# regression is found three weeks on: the compiler this commit produced, the IR it
+# generated, and the fixed-point record it converged to. Keeping only failures to
+# hand means the artefacts for a green commit are thrown away and nobody can
+# compare against them.
+#
+# So this file keeps the same checks and adds retention. It does not reimplement
+# them: every build and test step is copied from gate.yml rather than rewritten
+# through a shared workflow_call, because the two lanes pin different things -
+# this one uploads, that one leaves artefacts on failure - and a shared action
+# would have to branch on which caller it is. A condition inside one file is
+# easier to read than two files that each pass a flag.
+
+name: main
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One run per commit. A force-push supersedes the previous state of main, so the
+# older run's artefacts describe a state that is no longer main.
+concurrency:
+  group: main-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---------------------------------------------------------------------
+      # Static checks first. They are cheap, and a failure here means the later
+      # steps would be measuring something other than what was committed.
+      # ---------------------------------------------------------------------
+      - name: Require LF in Miko sources
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\check-line-endings.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "tracked .miko sources contain CRLF" }
+
+      # The workflows themselves are code, and a broken one fails silently until
+      # the next push. actionlint parses the YAML, checks the expression syntax,
+      # and knows which contexts are available in which position - none of which
+      # a human reading a diff reliably notices.
+      #
+      # Pinned by version and by checksum: a linter that changes under us turns a
+      # green commit red for a reason that is not about the commit.
+      - name: Lint the workflows
+        shell: pwsh
+        run: |
+          $version = '1.7.7'
+          # Measured: the archive was downloaded and hashed on 2026-12-13
+          # (2 229 473 bytes). A checksum taken from a release page is a
+          # checksum nobody has checked.
+          $expected = '7f12f1801bca3d480d67aaf7774f4c2a6359a3ca8eebe382c95c10c9704aa731'
+          $zip = Join-Path $env:RUNNER_TEMP 'actionlint.zip'
+          $url = "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_windows_amd64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "actionlint archive hash mismatch: $actual" }
+          Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'actionlint') -Force
+          $exe = Join-Path $env:RUNNER_TEMP 'actionlint\actionlint.exe'
+          # -shellcheck is deliberately absent: these workflows are PowerShell, and
+          # the shellcheck rules actionlint would apply are about bash.
+          $output = & $exe -color 2>&1 | Out-String
+          Write-Host $output
+          if ($LASTEXITCODE -ne 0) { throw "actionlint reported problems in .github/workflows" }
+
+      # A tracked file that the build needs but that was never added is the defect
+      # this catches. It happened: runtime/miko_runtime.c, compiler/codegen_ll.miko
+      # and both gate scripts were untracked for weeks while CMakeLists and BUILD.md
+      # referenced them, so a clone could not build.
+      - name: Every path the build references is tracked
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\check-tracked-inputs.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "a build input is missing from version control" }
+
+      # ---------------------------------------------------------------------
+      # Toolchain. Same pins as gate.yml, for the same measured reasons - see the
+      # long comments there about why the release archive rather than the
+      # installer, and why 22.1.8 rather than 23.x.
+      # ---------------------------------------------------------------------
+      - name: Cache LLVM (Windows)
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\llvm
+          key: llvm-22.1.8-windows-amd64-v1
+
+      - name: Install LLVM 22.1.8 from the release archive (Windows)
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.tar.xz'
+          $archive = Join-Path $env:RUNNER_TEMP "llvm.tar.xz"
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          # The archive contains a single top-level LLVM-22.1.8-win64 directory.
+          New-Item -ItemType Directory -Force -Path C:\llvm | Out-Null
+          tar -xJf $archive -C C:\llvm --strip-components=1
+          if (-not (Test-Path 'C:\llvm\lib\cmake\llvm\LLVMConfig.cmake')) {
+            throw "LLVMConfig.cmake missing from the extracted archive"
+          }
+
+      - name: Locate LLVM and MinGW (Windows)
+        shell: pwsh
+        run: |
+          $found = $null
+          foreach ($candidate in @('C:\llvm\lib\cmake\llvm', "$env:ProgramFiles\LLVM\lib\cmake\llvm")) {
+            if (Test-Path (Join-Path $candidate 'LLVMConfig.cmake')) { $found = $candidate; break }
+          }
+          if (-not $found) { throw "no LLVMConfig.cmake found" }
+          "LLVM_DIR=$found" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "C:\llvm\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Report toolchain
+        shell: pwsh
+        run: |
+          Write-Host "=== cmake ==="; cmake --version | Select-Object -First 1
+          Write-Host "=== clang ==="; clang --version | Select-Object -First 1
+          Write-Host "=== gcc ===";  gcc --version   | Select-Object -First 1
+          Write-Host "=== llvm-config ==="; & (Join-Path (Split-Path $env:LLVM_DIR -Parent) '..\bin\llvm-config.exe') --version
+
+      # ---------------------------------------------------------------------
+      # Build. Two stages, because the third engine is the compiler this commit
+      # produces rather than a binary from somewhere else.
+      # ---------------------------------------------------------------------
+      - name: Configure
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) { $vswhere = "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe" }
+          if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found - no Visual Studio on this runner" }
+          $generator = $null
+          foreach ($candidate in @(
+            @{ Major = 18; Name = "Visual Studio 18 2026" },
+            @{ Major = 17; Name = "Visual Studio 17 2022" }
+          )) {
+            $range = "[$($candidate.Major).0,$($candidate.Major + 1).0)"
+            $found = & $vswhere -latest -products * -version $range -property installationPath 2>$null
+            if ($found -and -not $generator) { $generator = $candidate.Name }
+          }
+          if (-not $generator) { throw "no Visual Studio with a C++ toolset found" }
+          Write-Host "using generator: $generator"
+          cmake -S . -B build-vs-llvm -G $generator -A x64 -DMIKO_ENABLE_LLVM=ON
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+
+      - name: Build the C++ compiler
+        run: cmake --build build-vs-llvm --config Release --target miko
+
+      - name: Build the self-hosted compiler
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\rebuild-stage0.ps1 -Force
+          if ($LASTEXITCODE -ne 0) { throw "stage 0 rebuild failed" }
+
+      # ---------------------------------------------------------------------
+      # Tests. The order is by how much a failure would invalidate the rest:
+      # a disagreement between engines makes every later reading suspect, so it
+      # runs before the narrower assertions.
+      # ---------------------------------------------------------------------
+      - name: Differential test across all three engines
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\difftest.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "difftest failed: $LASTEXITCODE case(s) disagreed" }
+
+      - name: Static errors carry file:line:col and a caret
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\static15.ps1 .
+          if ($LASTEXITCODE -ne 0) { throw "static error diagnostics are incomplete" }
+
+      - name: Type rules agree across C++ and self-hosted frontends
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\type-matrix.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "the two front ends disagree about a type rule" }
+
+      - name: Standard library agreement
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\stdlib-diff.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "stdlib lanes disagree" }
+
+      # What the self-hosted backend makes of each stdlib module. Recorded as a
+      # state, not a pass: two modules are refused by design, and a gate that only
+      # asked "did it compile" would call that a failure every run and be ignored.
+      - name: Standard library on the self-hosted backend
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\self-stdlib-gate.ps1 -RepoRoot . -Compiler (Join-Path $PWD 'dist\miko.exe')
+          if ($LASTEXITCODE -ne 0) { throw "a stdlib module moved out of its declared state" }
+
+      - name: Bootstrap the self-hosted compiler
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\bootstrap.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap did not converge" }
+
+      - name: Debug information reaches the IR and the executable
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\dwarfcheck.ps1 -RepoRoot .
+          if ($LASTEXITCODE -ne 0) { throw "debug information is missing" }
+
+      - name: Packaging, harness self-tests and performance invariants
+        shell: pwsh
+        run: |
+          $labels = @('packaging', 'harness-selftest', 'perf')
+          $failed = @()
+          foreach ($label in $labels) {
+            Write-Host "=== ctest -C Release -L $label ==="
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $output = ctest -C Release -L $label --output-on-failure 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $watch.Stop()
+            Write-Host $output
+            Write-Host ("=== {0}: exit {1} in {2:N1}s ===" -f $label, $code, $watch.Elapsed.TotalSeconds)
+            if ($code -ne 0) { $failed += "$label ($code)" }
+          }
+          if ($failed.Count -gt 0) { throw "ctest labels failed: $($failed -join ', ')" }
+
+      # ---------------------------------------------------------------------
+      # Artefacts, kept whether the run passed or failed.
+      #
+      # This is the difference from gate.yml. A green run's compiler and IR are
+      # the baseline the next regression is measured against; throwing them away
+      # because nothing went wrong removes exactly the thing needed later.
+      # ---------------------------------------------------------------------
+      - name: Collect the artefacts
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'artefacts'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          # The compiler this commit produced, in both stages. The C++ one is
+          # ~36 MB and the self-hosted one ~1 MB; both are kept because a
+          # regression can live in either and "rebuild it yourself" is not
+          # available once the commit is old.
+          foreach ($pair in @(
+            @{ From = 'build-vs-llvm\Release\miko.exe'; To = 'miko-stage0.exe' },
+            @{ From = 'dist\miko.exe';                    To = 'miko-self.exe' }
+          )) {
+            if (Test-Path $pair.From) { Copy-Item $pair.From (Join-Path $out $pair.To) -Force }
+          }
+
+          # The fixed-point record for this commit. It is the only file that says
+          # which sources produced which compiler, and it is what makes "verdict
+          # current" checkable after the fact.
+          if (Test-Path 'tools\fixedpoint-ledger.json') {
+            Copy-Item 'tools\fixedpoint-ledger.json' $out -Force
+          }
+          if (Test-Path 'dist\miko.buildinfo') { Copy-Item 'dist\miko.buildinfo' $out -Force }
+
+          # IR for a fixed, small set of programs. Not the whole suite: difftest
+          # already compares behaviour, and the point of keeping IR is to have a
+          # byte-level record of code generation for programs that exercise
+          # distinct features, so a change in output can be diffed rather than
+          # rediscovered.
+          $irDir = Join-Path $out 'ir'
+          New-Item -ItemType Directory -Force -Path $irDir | Out-Null
+          $samples = @(
+            'tests\diff\02_arith.miko',
+            'tests\diff\08_strings.miko',
+            'tests\diff\12_structs.miko',
+            'tests\diff\17_floats.miko',
+            'tests\diff\95_let_without_initialiser_keeps_its_type.miko',
+            'tests\diff\96_struct_array_element_is_a_copy.miko'
+          )
+          foreach ($sample in $samples) {
+            if (-not (Test-Path $sample)) { continue }
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($sample)
+            $prefix = Join-Path $irDir $name
+            $null = & (Join-Path $PWD 'build-vs-llvm\Release\miko.exe') $sample --compile --emit-ir -o "$prefix.ll" 2>&1
+          }
+
+          # Test logs, so a later reader can see what was asserted rather than
+          # only that it passed.
+          if (Test-Path 'Testing') { Copy-Item 'Testing' $out -Recurse -Force }
+
+          Get-ChildItem $out -Recurse -File | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.FullName.Substring($out.Length + 1)
+          } | Out-File -Encoding utf8 (Join-Path $out 'SHA256SUMS.txt')
+
+          Write-Host ("collected {0} files into {1}" -f (Get-ChildItem $out -Recurse -File).Count, $out)
+
+      # 14 days rather than the 90-day default: these are per-commit snapshots,
+      # and anything older than the last two weeks of main is reproducible from
+      # the commit itself. Keeping every one for a quarter costs storage for
+      # artefacts nobody opens.
+      - name: Upload the artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-${{ github.sha }}
+          path: ${{ runner.temp }}/artefacts
+          retention-days: 14
+          if-no-files-found: warn
+
+      # A summary on the run page, so "what did this commit produce" is answerable
+      # without downloading anything.
+      - name: Summarise
+        if: always()
+        shell: pwsh
+        run: |
+          $version = if (Test-Path 'dist\miko.buildinfo') { (Get-Content 'dist\miko.buildinfo' -Raw).Trim() } else { 'unavailable' }
+          $fp = if (Test-Path 'tools\fixedpoint-ledger.json') {
+            $ledger = Get-Content 'tools\fixedpoint-ledger.json' -Raw | ConvertFrom-Json
+            $entry = $ledger.entries.PSObject.Properties | Select-Object -Last 1
+            if ($entry) { $entry.Name.Split('/')[0] } else { 'unavailable' }
+          } else { 'unavailable' }
+          @"
+          ### main @ ${{ github.sha }}
+
+          | | |
+          |---|---|
+          | buildinfo | ``$version`` |
+          | source fingerprint | ``$fp`` |
+          | artefact | ``main-${{ github.sha }}`` (14 days) |
+          "@ | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY

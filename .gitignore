@@ -94,3 +94,6 @@ desktop.ini
 # IDE local configuration and hand-written scratch files, not part of the project.
 .openidea/
 猜数字游戏.miko
+
+# Locally downloaded linter, fetched by CI with a pinned checksum instead.
+tools/actionlint/
