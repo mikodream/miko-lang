@@ -209,6 +209,25 @@ void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan);
 void miko_gc_scan_vec(void* object, MikoGcMarkFn mark);
 void miko_gc_mark(void* object);
 
+/* Vec allocation for a backend whose IR calls nothing but miko_* functions.
+ *
+ * The layout is the same one miko_gc_scan_vec reads: { i64 length, i64 capacity, ptr data },
+ * 16 + sizeof(void*) bytes. These two are the only memory operations a backend needs to
+ * implement vec without declaring malloc or realloc itself.
+ *
+ * miko_vec_new returns a zeroed header from malloc, NOT from the collector. Tier A (elements
+ * that hold no managed pointers) has nothing to mark, and a malloc'd header is invisible to
+ * the collector and therefore never wrongly collected; putting tier A's header in the
+ * collector instead makes it collectible, which is a use-after-free waiting for a stack scan
+ * to miss it. The C++ backend makes the same split, at NativeCompiler.cpp:1438-1456. The cost
+ * is that this header is never freed - the F5 leak in docs/PERF_FINDINGS.md.
+ *
+ * miko_vec_reserve applies the growth the CALLER decided. new_capacity is the target capacity,
+ * not a minimum, so the doubling rule stays in the code generator where the current capacity
+ * is known; elem_size is the element stride and is only ever multiplied, never inspected. */
+void* miko_vec_new(long long header_bytes);
+void* miko_vec_reserve(void* header, long long new_capacity, long long elem_size);
+
 /* The collector follows pointers held inside heap objects, not only those it finds on thread
  * stacks: a container header allocated through miko_gc_alloc_object() carries a scan callback,
  * and marking consults it. Reachability therefore has more than one source, and a tool that wants

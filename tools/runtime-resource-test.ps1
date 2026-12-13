@@ -110,6 +110,19 @@ $tests = @(
     # SelfContained: this test #includes runtime/miko_runtime.c so it can call the static function,
     # so it must be compiled on its own or every symbol is defined twice.
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_resize.c'); SelfContained = $true }
+    # The two runtime entry points a backend needs to implement a vec without calling malloc:
+    # miko_vec_new and miko_vec_reserve. Small enough that a field written at the wrong offset
+    # would still allocate and still reserve, so the test reads the header by offset rather
+    # than through the runtime's own struct - a struct change must not move the assertion with
+    # it.
+    #
+    # It also asserts that a header from miko_vec_new is NOT on the collector's list. That is
+    # the property that makes tier A safe (nothing to mark, so nothing must be collected), and
+    # without the assertion a future change routing it through miko_gc_alloc_object would pass
+    # every other check while introducing a use-after-free.
+    #
+    # SelfContained because it needs the collector's internals to ask that question.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_vec_alloc.c'); SelfContained = $true }
 )
 if ($RegistryPath) {
     if (-not (Test-Path -LiteralPath $RegistryPath)) { throw "runtime-resource: no registry at $RegistryPath" }

@@ -1843,6 +1843,87 @@ void miko_gc_scan_vec(void* object, MikoGcMarkFn mark) {
     }
 }
 
+/* ---- vec allocation, for a backend that cannot call malloc -------------------------------
+ *
+ * The self-hosted backend emits IR whose only callees are miko_* functions; it has never
+ * declared malloc, realloc or any other libc entry point, and that property is worth keeping -
+ * it is what lets the generated IR be linked against the runtime alone. So the two memory
+ * operations a vec needs live here, next to miko_gc_scan_vec, which is the reader of the same
+ * layout.
+ *
+ * The layout is { i64 length, i64 capacity, ptr data }, and it is the runtime's to define. The
+ * C++ backend does not define it either - NativeCompiler.cpp writes the same three fields
+ * because miko_gc_scan_vec reads them at +0 and +16. A backend that chose a different layout
+ * would produce a binary that could not use this runtime. */
+
+/* A fresh vec header: three zeroed fields, no element buffer.
+ *
+ * malloc, NOT miko_gc_alloc_object, and the difference is deliberate rather than an oversight.
+ * The C++ backend makes the same split in NativeCompiler.cpp:1438-1456 - a vec whose elements
+ * hold managed pointers is allocated by the collector so its elements can be marked, and a
+ * vec whose elements do not is allocated with malloc because there is nothing to mark. The
+ * asymmetry looks like a bug and is the opposite: a malloc'd header is invisible to the
+ * collector and therefore never collected, which is exactly wrong for tier B (43_vec_string_
+ * across_gc is what happens when the elements need marking and the collector cannot reach
+ * them) and exactly harmless for tier A, where no element needs keeping alive.
+ *
+ * Measured: a header allocated through miko_gc_alloc_object(bytes, NULL) and held only by a
+ * local is collected on every run of a 400000-allocation churn - so making tier A match tier B
+ * would introduce a use-after-free into a tier that does not have one today.
+ *
+ * The known cost, recorded rather than hidden: this header is never freed. It is the same
+ * leak documented as F5 in docs/PERF_FINDINGS.md - a vec's buffers live outside the collector
+ * and nothing releases them. Tier A's header joins that set. Reclaiming it needs the element
+ * count to be visible to the collector, which is the F5/T16b problem, not this one.
+ *
+ * `header_bytes` is a parameter rather than a constant of 24 because the header is
+ * 16 + sizeof(void*): 24 on a 64-bit target, 12 on a 32-bit one. Writing the number here would
+ * repeat the mistake T46 records - MIKO_HEADER_SIZE arrived as 2294 copies of a literal 16 -
+ * and a backend compiling for another target would silently allocate the wrong size. */
+void* miko_vec_new(long long header_bytes) {
+    if (header_bytes <= 0) return NULL;
+    void* header = malloc((size_t)header_bytes);
+    if (header == NULL) return NULL;
+    memset(header, 0, (size_t)header_bytes);
+    return header;
+}
+
+/* Grow (or shrink) the element buffer to hold new_capacity elements of elem_size bytes each.
+ *
+ * Two numbers rather than one, and the split is the point: the GROWTH POLICY lives in the
+ * compiler, which is the only place that knows the vec's current capacity and can decide
+ * "double it, or start at 4". This function is the MECHANISM - one realloc - and it does not
+ * decide anything. Handing it `needed` instead of `new_capacity` would force it to compute a
+ * capacity of its own, and then the policy would exist in two places: in the generated IR and
+ * here. That is the "second contract" shape this project has recorded often enough to stop
+ * doing it.
+ *
+ * `elem_size` is the element stride, not the element count and not a description of the
+ * layout: this function never looks inside an element. A vec is a header plus an opaque buffer
+ * of new_capacity * elem_size bytes as far as it is concerned, which is what keeps it working
+ * for every element type without knowing any of them.
+ *
+ * Returns the header, which the caller must store back - realloc may move it. NULL means the
+ * allocation failed and the old buffer is still valid. */
+void* miko_vec_reserve(void* header, long long new_capacity, long long elem_size) {
+    if (header == NULL) return NULL;
+    if (new_capacity < 0 || elem_size <= 0) return header;
+    char* data = NULL;
+    memcpy(&data, (char*)header + 16, sizeof(data));
+    size_t bytes = (size_t)new_capacity * (size_t)elem_size;
+    char* grown = (char*)realloc(data, bytes);
+    if (grown == NULL && bytes > 0) {
+        /* The old buffer is untouched, so the vec is still usable at its old capacity. The
+         * caller sees the unchanged header and can decide what to do; silently dropping the
+         * vec would turn an out-of-memory condition into a wrong answer. */
+        return header;
+    }
+    memcpy((char*)header + 16, &grown, sizeof(grown));
+    long long capacity = new_capacity;
+    memcpy((char*)header + 8, &capacity, sizeof(capacity));
+    return header;
+}
+
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
     miko_gc_step();
     /* Was calloc. The payload is still zeroed because the vec header is three words that the code
