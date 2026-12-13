@@ -57,6 +57,24 @@ $tests = @(
     # before running had them the other way round.
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c') }
     @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c'); Env = @{ MIKO_GC_STRESS = '1' } }
+    # The same source with a live set held, which is the axis the two runs above cannot see. At
+    # live == 0 the adaptive threshold max(2*live, floor) evaluates to the floor, so a collector
+    # whose threshold follows the live set and one whose threshold is constant are the SAME
+    # function there - indistinguishable by construction, not by luck.
+    #
+    # This entry exists because three defects in runtime/miko_runtime.c were verified only
+    # against live-set-free workloads and all three read as healthy: MIKO_GC_STRESS stopped
+    # meaning "collect on every allocation" once the live set was non-zero, the address index and
+    # the hash-set fallback disagreed about a vec header, and docs/PERF_FINDINGS.md F1 reported
+    # the adaptive threshold as missing when it had been present since e0b1b262. (That last one
+    # was a documentation error, not a code regression - the code never lost it.) So this is not
+    # a third shape of the same test; it is the only entry in this list that can see the
+    # live-set axis at all.
+    #
+    # hold = 100000 sits above the crossover at live = 4 MB, where 2*live clears the 8 MB floor.
+    # Below it the two collectors agree and the assertion passes for both. Measured here:
+    # adaptive 4 collections, fixed-threshold negative control 13, stable over three runs each.
+    @{ Path = (Join-Path $RepoRoot 'tests/runtime_gc_cost_split.c'); Env = @{ MIKO_GC_COST_SPLIT_HOLD = '100000' } }
     # A structural assertion rather than a timing one: every block must be hashed once per
     # collection, so rehash work per insert must stay at 1.05. This is the gate that catches a
     # lookup grown into instead of reserved, and unlike a timing it does not move with the machine.
