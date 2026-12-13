@@ -117,14 +117,14 @@ stdlib 团队的依赖图给出的量化面：运行时 **160 定义 / 69 static
 
 | # | 任务 | 团队 | 为什么在这个位置 | 状态 |
 |---|---|---|---|---|
-| **T100** | **self 静默丢弃 `Invalid` 记号**：`& $ @ \| ^ ~ ? ` " \` 十个字节给出逐字节相同的 IR，`a & b` 编译成 `false` | frontend | **T88 的准入条件**。根因：`append_char_token` 把字符换成固定文本 `<char>`，而 `<` `>` 是运算符，占位符被重新词法化成比较链 | **本轮：开发中** |
-| **T88** | **`ptr` 类型（先）→ `extern fn` 声明 → extern codegen** | frontend | 写运行时的**唯一闸门**。阶段已倒序：`extern` 没有 `ptr` 连一个真实签名都表达不了 | **T100 之后** |
-| **T89** | self 后端 `vec<T>` codegen（P0-STD-003 C 档 A） | runtime | stdlib 62 个导出里 **20 个**被 `vec` 卡死；没有 vec 就写不了 Miko 版运行时 | **本轮：S1 完成 → S2** |
-| **T103** | **self 缺 `vec_push`/`vec_set`/`vec_reserve` 的实参类型检查**（cpp 三条，self 零条） | runtime | T89 S1 移除错误理由后暴露：`vec_type_error` 一直"用错理由碰巧判对"。`nr_is_vec_api` 只抑制 `unknown function` | **本轮：S1 内完成** |
-| **T93** | self 对**大程序**发出的 DWARF 被 clang 整段丢弃 | runtime | 383 define 全带 `!dbg`，**54 个函数体零位置**；clang 报 12 条（= 其中可内联的）。`dwarfcheck` 断言正确但 fixture 不触发 | **待（T89 之后）** |
-| **T86b** | `f32` 一元负号发非法 IR（`sub i64 0, %float`） | runtime | 与已修的 T86 同源，今天可复现 | **待** |
-
-### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
+| **T100** | self 静默丢弃 `Invalid` 记号：十个字节给出逐字节相同的 IR，`a & b` 编译成 `false` | frontend | **✅ 完成 `2e31c8f`** | **已发布** |
+| **T88** | **`ptr` 类型（✅ Stage 1 `ebd3d42`）→ `extern fn` 声明（进行中）→ extern codegen** | frontend | 写运行时的唯一闸门 | **Stage 2 进行中** |
+| **T4c** | `commonType` 同类型短路先于非数值拒绝 —— **咬过两次**（`enum`、`ptr`），第二次让一张评审表出现错格 | frontend | **T88 之后第一项** |
+| **T89** | self 后端 `vec<T>` codegen（Stage A 八操作 + 修好自举回归） | runtime | stdlib 62 导出里 20 个被 `vec` 卡死 | **S1–S3 完成，待提交** |
+| **T111** | **`--self` 产物里「被调用但无 `define` 也无 `declare`」的模块局部符号数必须为 0** | runtime | 本轮实测：修复前精确指出 `codegen_ll__tc_vec_elem_type` 一个符号；30 秒，不需链接、不需 SDK | **新，工具已交付** |
+| **T93** | self 对**大程序**发出的 DWARF 被 clang 整段丢弃 | runtime | 383 define 全带 `!dbg`，**55 个函数体零位置**（原 54，S1 新增 1 且团队自己报告） | **T89 之后** |
+| **T110** | **未闭合字符串报告 `success`、写 `.ll`、退出 0** | frontend | 与 T100 同族，从另一条路逃出空失败通道。比 T100 更糟：它宣布坏产物为成功 | **T88 之后** |
+| **T86b** | `f32` 一元负号发非法 IR（`sub i64 0, %float`） | runtime | 与已修的 T86 同源 | 待 |
 
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
