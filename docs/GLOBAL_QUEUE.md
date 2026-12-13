@@ -125,6 +125,10 @@ stdlib 团队的依赖图给出的量化面：运行时 **160 定义 / 69 static
 | **T110** | **`vec_pop`/`vec_get` 结果类型缺失**：`let s: string = vec_pop(v)` 在 `vec<i32>` 上 self 接受、cpp 拒绝 | runtime | 与 T109 同族，一起做 | **S4** |
 | **T108** | **`f64` 数组下标在 self 被接受**（`%t5` defined with type double but expected i64），cpp 拒绝 | frontend | `check_types` 的下标分支问的是 `tc_is_numeric`；与 T4c 同族，归 frontend | **T4c 之后** |
 | **T111** | **`--self` 产物里「被调用但无 `define` 也无 `declare`」的模块局部符号数必须为 0** | runtime | 本轮实测：修复前精确指出 `codegen_ll__tc_vec_elem_type` 一个符号；30 秒，不需链接、不需 SDK | **新，工具已交付** |
+| **T115** | **含 `E`/`e` 的十六进制字面量在三个位置都被发成浮点常量**，`clang -c` 全部拒绝 | runtime | 根因：`is_float_literal` 逐字符扫 `.`/`e`/`E` 不看进制前缀；`0xE` → `0x.0E` | **进行中** |
+| **T116** | **`f().field` 在 `--run` 接受、`--compile` 拒绝**（`cannot access field on non-struct value`）；self 编译但发非法 IR | frontend | `collections.map_lookup(m,"k").value` 同样；从未被覆盖因为所有人都自然写 `let v = f(); v.field` | 待 |
+| **T117** | **cpp 在长二元表达式链上栈溢出，无诊断**（`exit -1073741571`）；五形状共用；self 不崩 | frontend | 根因 `Sema::inferExpr` 对左深 AST 递归，约 14 KB/帧 | **方案中** |
+| **T111** | **`--self` 产物里「被调用但无 `define` 也无 `declare`」的模块局部符号数必须为 0** | runtime | 本轮实测：修复前精确指出 `codegen_ll__tc_vec_elem_type` 一个符号；30 秒，不需链接、不需 SDK | **新，工具已交付** |
 | **T93** | self 对**大程序**发出的 DWARF 被 clang 整段丢弃 | runtime | 383 define 全带 `!dbg`，**55 个函数体零位置**（原 54，S1 新增 1 且团队自己报告） | **T89 之后** |
 | **T112** | **未闭合字符串报告 `success`、写 `.ll`、退出 0** | frontend | 与 T100 同族，从另一条路逃出空失败通道。比 T100 更糟：它宣布坏产物为成功 | **T88 之后** |
 | **T86b** | `f32` 一元负号发非法 IR（`sub i64 0, %float`） | runtime | 与已修的 T86 同源 | 待 |
