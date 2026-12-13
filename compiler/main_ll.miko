@@ -2373,6 +2373,32 @@ fn tc_type_holds_pointer(type_text: string, structs: string): bool {
     return false;
 }
 
+// The declared type as the checker should compare it, or "" when it makes no sense.
+//
+// CONTRACT, and it has been misread four times:
+//
+//   For a container this returns the WHOLE type - `[ i32 ; 2 ]` and `vec < string >` both
+//   come back as themselves, not as their element. The element type is a different question
+//   and has its own answer: tc_array_elem_type for an array, tc_vec_elem_type for a vec.
+//
+// The array arm below is the one place this still departs from that, and it is deliberate
+// rather than an oversight: an array and its element have been conflated throughout this
+// checker since before vec existed, so `[ i32 ; 2 ]` answers `i32` there and callers rely on
+// it. Changing that is a separate job with its own blast radius. A vec is NOT conflated,
+// because `vec<i64>` and `i64` are different types and treating them as one produced the
+// four refusals that looked like type mismatches:
+//
+//   declaration check   a parameter `vec<i64>` reported as `i64`, so every call site
+//                       disagreed with its callee ("argument 1 of 'first': expected
+//                       'vec < i64 >', got 'i64'")
+//   locals              a parameter recorded as the word `vec`, so a subscript on it had no
+//                       element type to fall back to and `v[0]` kept typing as the whole vec
+//   cur_ret             a function returning vec<string> reported "returns 'vec' but
+//                       'return' supplies 'vec < string >'" - one type, two spellings
+//   codegen_ll          a vec return type called an unknown type
+//
+// Three of those are fixed by keeping the type as written at the call site. If you are here
+// to add a fourth reduction, the answer is probably tc_vec_elem_type instead.
 fn tc_declared_type(type_text: string): string {
     let t = trim_line(type_text);
     if t == "" {
