@@ -1,0 +1,12 @@
+// T110's negative: `vec_pop` on a `vec<i32>` does not yield a string.
+//
+// This is the case that could not be written before the fix, because the self backend
+// accepted the program and produced IR that clang then rejected. A `.reject` case asserts
+// the front end refuses it - which is a stronger claim than "the compiler fails somewhere",
+// and it is the claim the interpreter and the C++ backend already satisfied.
+fn main() {
+    let v: vec<i32> = vec_new();
+    vec_push(v, 7);
+    let s: string = vec_pop(v);
+    print(s);
+}

@@ -1,0 +1,8 @@
+// T109, second name: `vec_get` is not a language API on any engine either.
+//
+// The documented spelling is `v[i]`. Same history as 254.
+fn main() {
+    let v: vec<i64> = vec_new();
+    vec_push(v, 7);
+    print(vec_get(v, 0));
+}

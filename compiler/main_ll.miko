@@ -1360,10 +1360,23 @@ fn nr_module_name(tree: string, i: i64, path: string): string {
 // `vec_*` are documented in README 5.8 but the LLVM backend has no runtime for
 // them and says so. Rejecting them here as unknown names would replace that
 // accurate diagnostic with a misleading one, so they are left to the backend.
+//
+// T109: `vec_len` and `vec_get` were in this list and are NOT language API.
+// docs/T109_T110_VEC_API_TRUTH_TABLE.md has the measurement: the interpreter and the
+// C++ backend both answer `unknown function 'vec_len'`, and they are right - the
+// documented spelling is `len(v)` and `v[i]`.
+//
+// Keeping them here was not a harmless extra name. self ACCEPTED them and then emitted
+// `call @program__vec_len` with no definition anywhere, so the program linked-failed
+// with `use of undefined value`. A name that only one engine knows, which does not work
+// on that engine either, is worse than a rejection: it neither runs nor says why.
+// Removing them lets self report the same sentence the other two do.
+//
+// `vec_pop` stays - it exists on all three engines. Its RESULT TYPE is a separate
+// defect (T110) and is fixed in tc_type_of, not here.
 fn nr_is_vec_api(name: string): bool {
     return name == "vec_new" || name == "vec_push" || name == "vec_pop"
-        || name == "vec_get" || name == "vec_set" || name == "vec_len"
-        || name == "vec_clear" || name == "vec_reserve";
+        || name == "vec_set" || name == "vec_clear" || name == "vec_reserve";
 }
 
 // One `name|count` line per declared function.
@@ -2128,6 +2141,38 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
     }
     let j: i64 = tc_skip_space(text, i + len(word));
     if j < n && char_at(text, j) == '(' {
+        // T110: `vec_pop(v)` yields the ELEMENT type of v, and so does `vec_get(v, i)`
+        // would if it existed - it does not, and T109 removed it. This is here because
+        // tc_fn_ret knows only user functions: tc_fn_table scans `Function` nodes and a
+        // builtin has none, so every builtin call typed as "" and "" is compatible with
+        // everything.
+        //
+        // The consequence was not "vec_pop does not work" - it does - but that a WRONG
+        // program was accepted. `let s: string = vec_pop(v_i32)` passed this checker,
+        // reached codegen, and failed there as `'%t38' defined with type 'i32' but
+        // expected 'ptr'`. The interpreter and the C++ backend both refuse it with
+        // "cannot initialize variable 's' of type 'string' with 'i32'".
+        //
+        // Only `vec_pop` needs this. The other vec builtins return void, and a void
+        // result has no type to bind in the first place.
+        if word == "vec_pop" {
+            let arg_start = tc_skip_space(text, j + 1);
+            // The first argument ends at the matching ')' or at a top-level ','. vec_pop
+            // takes exactly one, so either terminator gives the whole argument; using
+            // tc_match_paren first keeps a nested call (`vec_pop(f(x))`) from being cut
+            // at the inner parenthesis.
+            let close_at = tc_match_paren(text, j);
+            if close_at >= n {
+                return "";
+            }
+            let arg = substring(text, arg_start, close_at - arg_start);
+            let arg_ty = tc_type_of(arg, locals, structs, fns);
+            let elem = types.vec_elem_type(arg_ty);
+            if elem != "" {
+                return elem;
+            }
+            return "";
+        }
         return tc_fn_ret(fns, word);
     }
     let current = tc_lookup_local(locals, word);

@@ -1,0 +1,15 @@
+// T109: `vec_len` is not a language API on any engine.
+//
+// docs/T109_T110_VEC_API_TRUTH_TABLE.md has the measurement. The documented spelling is
+// `len(v)`; `vec_len` was in nr_is_vec_api, which meant the self backend ACCEPTED it and
+// then emitted `call @program__vec_len` with no definition, so the program failed to link
+// with `use of undefined value`. A name only one engine knows, which does not work on that
+// engine either, is worse than a rejection.
+//
+// This case could not exist before the fix: self compiled it, and difftest would have seen
+// a link failure rather than a rejection.
+fn main() {
+    let v: vec<i64> = vec_new();
+    vec_push(v, 1);
+    print(vec_len(v));
+}
