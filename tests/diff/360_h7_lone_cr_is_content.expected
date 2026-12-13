@@ -1,0 +1,9 @@
+[backends=interp,cpp-llvm,self-llvm]
+A1_lone_cr_count=1
+A2_lone_cr_text_eq=true|len=3
+A3_middle_byte=13
+A4_trailing_cr_text_eq_a=true
+A5_cr_only_count=1|text_len=0
+A6_crlf_count=2|first_eq_a=true
+A7_two_lone_cr_count=1
+C1_lf_only_count=2

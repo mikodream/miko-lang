@@ -180,6 +180,18 @@ split 出全部行   13097 ms
 
 **行尾空白会被 `trim_end` 掉**，这顺带覆盖了 H7 的 `\r` 建议（Windows 文件的行直接是干净的）。代价写清楚：内容本身以空格结尾的行会丢掉那些空格。要逐字节保留字段的，用 `split`。
 
+**单独的 `\r` 是内容，不是行终止符（T113）。** `\n` 终止一行；`\r` 只在**紧挨 `\n` 前或字符串末尾**时才被去掉（`trim_end`），出现在中间的 `\r` 留在文本里。所以：
+
+```
+line_count("a\rb")        == 1        "a\rb" 是一行，内容含那个 \r
+line_at("a\rb", 0).text   == "a\rb"   len 3
+line_count("a\r\nb")      == 2        两个终止符照常
+line_at("a\r", 0).text    == "a"      末尾的 \r 被去掉
+line_count("\r")          == 1        一行，内容为空
+```
+
+**这与 Go 的 `bufio.Scanner` 一致；.NET 的 `StringReader.ReadLine` 会把孤立的 `\r` 当终止符**（旧 Mac 约定），那是对"reader 面对三种行尾规格"的另一种取舍。两者都不是 bug，Miko 选两个终止符（`\n` / `\r\n`）这一边，并且由 `tests/diff/360` 钉住。
+
 **三引擎可用**（`vec`-free，这是选这个形状的全部理由）。守护：`tests/diff/352`（三引擎，语义）+ `353`（两引擎，收集的逃生舱）。
 
 **若 T89 关掉 `vec` tier B**，可以在不改 `line_at` 的前提下纯增量加一个 `lines(): vec<string>`。迭代器不必被推翻——这是现在选它的安全性质。
