@@ -1,0 +1,17 @@
+[backends=interp,cpp-llvm,self-llvm]
+A1_byte_of_zhong=228
+A2_alpha_of_byte=false
+A3_cp_of_zhong=20013
+A4_cp_of_e_acute=233
+A5_cp_of_emoji=128512
+A6_cp_of_cyrillic_a=1072
+A7_alpha_of_codepoint_still_ascii_only=false
+A8_alpha_of_ascii_via_codepoint=true
+A9_walk_count=2|sum=20133
+A10_walk_agrees_with_utf8_char_count=true
+A11_oor=-1|neg=-1
+A12_empty=-1
+C1_ascii_digit=true
+C2_ascii_upper=true
+C3_ascii_lower=true
+C4_cp_of_ascii=65

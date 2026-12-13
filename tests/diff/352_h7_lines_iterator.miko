@@ -1,0 +1,140 @@
+// T108: line_at / line_count are an ITERATOR, not a vec<string>, and their counting
+// rule agrees with bufio.Scanner, str.splitlines() and .NET ReadLine.
+//
+// THE EXPECTED VALUES IN THE .expected FILE DID NOT COME FROM THIS IMPLEMENTATION.
+// They came from three independent oracles, and that distinction is the whole point:
+// a case whose expectations were read off the code under test asserts only that the
+// code still agrees with itself. Discipline 54 says three Miko engines agreeing is not
+// evidence of correctness - these columns are the evidence.
+//
+// (The provenance note lives here rather than in the .expected file because difftest
+// compares that file byte-for-byte against stdout and has no comment syntax. Measured:
+// a "#" line in .expected makes every backend report DIFF wanting the comment text.)
+//
+//   input              line_at/line_count   Go bufio.Scanner   Python splitlines   .NET ReadLine
+//   "a\nb\nc"                 3                    3                  3                3
+//   "a\nb\nc\n"               3                    3                  3                3
+//   ""                        0                    0                  0                0
+//   "only"                    1                    1                  1                1
+//   "a\n\nb"                  3                    3                  3                3
+//   "a\r\nb\r\nc"             3                    3                  3                3
+//   "a\r\nb\r\nc\r\n"         3                    3                  3                3
+//   "\n"                      1                    1                  1                1
+//
+// THE SCOPE OF THAT AGREEMENT, WHICH THE TABLE ABOVE DOES NOT SHOW. An oracle claim has
+// three parts - the oracle, the input set, and what the input set EXCLUDES - and stating
+// two of three is a preference rather than evidence. What those eight inputs do not
+// contain, measured afterwards (T118 audit):
+//
+//   * A LONE \r. "a\rb" is 1 line to Miko and to Go, but 2 to .NET ReadLine, which
+//     treats a bare \r as a terminator (the pre-OS-X Mac convention). So "all three
+//     oracles agree" was true of these eight inputs and is NOT true of line semantics
+//     in general. tests/diff/360 pins the chosen side.
+//   * A LINE OVER 65535 BYTES. Go's bufio.Scanner gives up above its token limit and
+//     returns 0 - not an error, unless the caller checks Err(). Measured at the exact
+//     boundary: len 65535 -> 1 line, err nil; len 65536 -> 0 lines, "token too long".
+//     Miko returns 1 for all of them. Here Miko is right and the oracle gave up, and a
+//     Scanner that returns 0 on defeat is indistinguishable from one that counted zero
+//     lines. So the Go column is an oracle for inputs whose longest line is <= 65535
+//     bytes, and above that it is not an oracle at all.
+//
+// Neither exclusion changes the counting rule in this case; both change what the
+// agreement above is evidence FOR. Written down so nobody re-derives a claim whose
+// scope was never stated.
+// THE DEFECT THIS REPLACES. Building lines() on split(text, "\n") gives 4 for
+// "a\nb\nc\n" and 1 for "". A trailing newline TERMINATES the last line; it does not
+// start an empty one. Option 1 in T108 would have shipped that, with a tier-B note
+// attached as though portability were the problem.
+//
+// CALIBRATION, in the form this project uses:
+//   * C rows are the NO-DISCRIMINATION cells: single-line inputs with no trailing
+//     newline. A split-based implementation and this iterator agree on every one of
+//     them, so they separate nothing and are regression guards only.
+//   * A2/A3 are the RIGHT-NUMBER-WRONG-BEHAVIOUR cells: every individual line reads
+//     correctly while the COUNT was what split got wrong. A case that asserted per-line
+//     content and never counted would be fully green and would prove nothing.
+//
+// vec-free by construction, which is why this declares all three engines: the whole
+// reason for the iterator shape is that it works on the self backend too.
+import core.string as string;
+
+fn row(tag: string, v: string): string {
+    return tag + "|[" + v + "]|len=" + to_string_i64(len(v));
+}
+
+fn main() {
+    // --- The discriminating cells: the two inputs split gets wrong -----------------
+    // A1: a 3-line file ending in a newline is 3 lines, not 4.
+    // A1
+    print("A1_trailing_nl_count=" + to_string_i64(string.line_count("a\nb\nc\n")));
+    // A2: an empty file has no lines, not one empty line.
+    // A2
+    print("A2_empty_count=" + to_string_i64(string.line_count("")));
+    // A3: and the same rule with CRLF endings - a Windows file ending in \r\n is 3.
+    // A3
+    print("A3_crlf_trailing_count=" + to_string_i64(string.line_count("a\r\nb\r\nc\r\n")));
+
+    // --- Content: the \r and the \n are both removed -------------------------------
+    // A4-A6: walking a CRLF file yields clean text with no \r anywhere.
+    // A4
+    let crlf: string = "a\r\nb\r\nc";
+    let at: i64 = 0;
+    let i: i64 = 0;
+    let going: bool = true;
+    while going {
+        let v = string.line_at(crlf, at);
+        if v.done {
+            going = false;
+        } else {
+            print(row("A4_line" + to_string_i64(i), v.text));
+            i = i + 1;
+            at = v.next;
+        }
+    }
+    // A5: the count from that walk must equal line_count. If line_at and line_count
+    // disagreed, one of them has the wrong termination rule.
+    // A5
+    print("A5_walk_count=" + to_string_i64(i) + "|line_count=" + to_string_i64(string.line_count(crlf)));
+
+    // --- The last line with no trailing newline is still a line -------------------
+    // A6: "only" has no newline at all, and must yield exactly one line.
+    // A6
+    let only = string.line_at("only", 0);
+    print(row("A6_only", only.text) + "|done=" + to_string_bool(only.done) + "|next=" + to_string_i64(only.next));
+    // A7: and the call after it must be done.
+    // A7
+    let afterOnly = string.line_at("only", only.next);
+    print("A7_after_only_done=" + to_string_bool(afterOnly.done) + "|text_len=" + to_string_i64(len(afterOnly.text)));
+
+    // --- Blank line in the middle is a line ---------------------------------------
+    // A9: "a\n\nb" is three lines, the middle one empty. A rule that dropped empties
+    // would say 2 and would disagree with all three oracles.
+    // A9
+    let blank = string.line_at("a\n\nb", 2);
+    print(row("A9_mid_blank", blank.text) + "|done=" + to_string_bool(blank.done));
+
+    // --- Bounds -------------------------------------------------------------------
+    // A10: negative and past-the-end are both the done view, not an error and not a
+    // silent empty line that a walk would mistake for a real one.
+    // A10
+    let neg = string.line_at("ab", -1);
+    let past = string.line_at("ab", 99);
+    let atEnd = string.line_at("ab", 2);
+    print("A10_neg_done=" + to_string_bool(neg.done)
+        + "|past_done=" + to_string_bool(past.done)
+        + "|at_end_done=" + to_string_bool(atEnd.done));
+
+    // --- C rows: no discrimination, regression guards only ------------------------
+    // These are identical under a split-based implementation and this one. They are the
+    // cells that LOOK like evidence and are not, which is why they are labelled C.
+    // C1
+    print("C1_simple_count=" + to_string_i64(string.line_count("a\nb\nc")));
+    // C2
+    print("C2_only_count=" + to_string_i64(string.line_count("only")));
+    // C3
+    print("C3_blank_mid_count=" + to_string_i64(string.line_count("a\n\nb")));
+    // C4: a walk over an LF-only file gives the same text either way.
+    // C4
+    let lf = string.line_at("a\nb", 0);
+    print(row("C4_lf_first", lf.text));
+}

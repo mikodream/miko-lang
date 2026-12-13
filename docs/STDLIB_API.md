@@ -22,7 +22,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | 能力 | interp | cpp-llvm | self-llvm | 说明 |
 |---|---|---|---|---|
 | `core.math` 全部函数 | ✓ | ✓ | ✓ | interp 有值断言（`examples-gate` 跑 `std_math`）；**cpp/self 只有"能编译"**，见下节 |
-| `core.string` 标量函数（20/22） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译" |
+| `core.string` 标量函数（23/25） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译"。**分母 25 是 `string.miko` 的 `pub fn` 实数**（含 `split`/`join` 两个 vec 函数，故标量是 23）；旧文本写 20/22 是过期读数 |
 | `core.string.pad_start` / `pad_end` | ✓ | ✓ | ✓ | **`width` 的单位是码点，不是字节**。三引擎**值断言**在 `tests/diff/97`（判别）+ `98`（ASCII 对照）+ `99`（不变量），**逐字节比对**，不是只断言能编译。单位语义见下方「单位表」 |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
 | `core.collections` 全部函数（18） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
@@ -54,7 +54,182 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | **`pad_start(s, width, pad)` / `pad_end(s, width, pad)`** | **码点** | `width=6` 时补到 6 个码点（8 字节） | 同左 | **`width` 是码点数，不是字节数** |
 | **`trim(s)` / `trim_start(s)` / `trim_end(s)`** | **码点**（分类单位） | 两端剥到第一个非空白 | 同左 | 剪的是**码点**；空格集合是 Unicode `White_Space`。见 §"`is_space_char` 的语义变更" |
 | **`is_space_char(cp)`** | **码点**（参数语义，H3 起） | — | — | **参数是码点，不是字节。`char_at` 的返回值不能直接传进来** |
+| `code_point(s, at)` / `code_point_advance(s, at)` | **入参字节 / 出参码点 或 字节** | — | — | H5 起。`at` 与 `char_at` 同为**字节**索引；`code_point` 出码点，`code_point_advance` 出下一个**字节**索引。见 §"分类的单位" |
 | `split` / `join` / `replace` / `index_of` 等 | 字节（只做整串匹配，不切割字符） | — | — | 多字节序列要么整体匹配要么整体不匹配，对 UTF-8 透明 |
+
+### `split` 不吸收 `\r`，`trim_end` 吸收（H7）
+
+**`split` 是对的。** 它按你给的分隔符切，LF 输入结果正确，给 `"\r\n"` 也正确。**它不处理行尾约定** —— 那是另一件事。逐行读要用 `line_at`（T108，见下节）。
+
+Windows 文本按 `"\n"` 切，每个字段尾部留一个 `\r`（实测，interp/cpp 一致）：
+
+```
+len(split("a\r\nb", "\n")[0])  == 2     等价于 "a\r"
+split("a\r\nb", "\n")[0] == "a"          false
+split("a\r\nb", "\n")[0] == "a\r"        true
+char_at(split("a\r\nb","\n")[0], 1) == 13   true   ← \r 是真实字节
+```
+
+**吸收它的是 `trim_end`，因为 `\r` 属于 `White_Space`**（H3 的码点集合包含 U+000D）：
+
+```
+trim_end(split("a\r\nb", "\n")[0]) == "a"      true
+```
+
+所以读 Windows 文本文件的标准写法是：
+
+```miko
+let parts: vec<string> = split(text, "\n");
+let line: string = trim_end(parts[i]);      // 吸收 \r
+```
+
+或者直接按真实分隔符切：`split(text, "\r\n")` —— 两个字段都干净，不需要 trim。
+
+**两个必须知道的后果：**
+
+1. **`trim_end` 剥的是全部尾部 `White_Space`，不只是 `\r`。** 所以字段 `"a "` 会变成 `"a"` —— 那空格是内容，不是行尾。若要保留内容空白，用 `split(text, "\r\n")` 而不是 `trim_end`。`tests/diff/350` 的 A8 行把这条钉住。
+2. **逐行读**用 `line_at` / `line_count`（T108，下节），它们**三引擎可用**（不返回 `vec`）。返回 `vec<string>` 的 `lines()` 会继承 tier-B 边界，所以没有做——建在 `split` 上的版本还会数错行尾换行（见下节实测）。若将来 `vec` tier B 关闭，可以纯增量补一个 `lines()`。
+
+**为什么这不是缺陷而是边界**：`split` 的契约是"按给定分隔符切"。要求它同时吸收 `\r` 会让它无法按需保留行尾 —— 那才是丢能力。这一条由 `tests/diff/350_h7_split_cr_absorbed` 守护（`[backends=interp,cpp-llvm]`，vec 返回值）。
+
+### 分类的单位：`code_point` / `code_point_advance`（H5）
+
+**`char_at` 是字节索引，所以"逐字符分类"按构造就是错的。**
+
+```
+char_at("中", 0)            == 228      ← 0xE4，首字节
+is_alpha_char(228)          == false    ← 而且永远是 false
+code_point("中", 0)         == 20013    ← U+4E2D，真正的码点
+```
+
+**没有任何字节值能表达 CJK 字母**，所以这不是"集合太窄"——补多少字节范围都修不好。错的是**实参的单位**。修法是给调用方正确的单位，而不是改分类函数的判据。
+
+新增两个函数（**纯增量**，不改任何现有签名）：
+
+| 函数 | 返回 | 说明 |
+|---|---|---|
+| `code_point(s, at)` | `i64` | `at` 处字符的码点；`at` 越界或为负返回 **`-1`** |
+| `code_point_advance(s, at)` | `i64` | 下一个字符的**字节索引**，用于逐字符遍历 |
+
+```miko
+let i: i64 = 0;
+while i < len(s) {
+    let cp = code_point(s, i);        // 这个字符的码点
+    i = code_point_advance(s, i);     // 跳到下一个字符
+}
+```
+
+**`at` 的单位是字节，和 `char_at` 一致** —— 所以它和用户已经会的 API 组合得起来。它**不是**字符下标：UTF-8 字符串没有 O(1) 的字符下标，这个函数也不假装有。
+
+**`-1` 是哨兵值**，与 `utf8_char_count` 对"无定义答案"返回 `-1` 是同一个约定（一个约定，不是一个模块两套）。顺带的好处：忘了做越界检查的调用方会拿到一个任何码点都产生不了的值，而 `0` 会被读成 U+0000 悄悄混过去。
+
+**它不拒绝畸形 UTF-8。** 底层解码器（`code_point_at`）就是 `reverse` 和 `pad_*` 用的那个，故意只做结构检查：overlong、代理区、超 U+10FFFF 都不检测，所以畸形序列会给出某个数字而不是报错。这与 `is_valid_utf8` 声明的边界相同（`tests/diff/55` 钉着）。要区分就先调 `is_valid_utf8`。
+
+**为什么没有暴露 `code_point_at` / `code_point_step` 那一对**：`code_point_at(text, start, step)` 要求调用方先调 `code_point_step` 拿 `step`，于是公开一个**其接口假设调用方已经调用过一个私有函数**的函数。而且 `step` 是"这个字符占几个字节"，只在遍历内部有意义。所以：私有那对留着给 `trim` 用，公开面只给 `code_point` 与 `code_point_advance`。若将来确实需要字节级控制，正确的形状是 `code_point_advance`（返回下一个索引），而不是重新导出 `code_point_step`。
+
+### 逐行读：`line_at` 是**迭代器**，不是 `vec<string>`（T108）
+
+```miko
+struct LineView {
+    text: string,   // 这一行，已去掉行尾的 \r 与 \n
+    next: i64,      // 下一行起始的字节偏移；作为下一次的 `at`
+    done: bool,     // 没有更多行时为 true
+}
+pub fn line_at(text: string, at: i64): LineView
+pub fn line_count(text: string): i64
+```
+
+```miko
+let at: i64 = 0;
+let going: bool = true;
+while going {
+    let v = line_at(text, at);
+    if v.done { going = false; } else {
+        use(v.text);
+        at = v.next;
+    }
+}
+```
+
+**为什么不是 `lines() -> vec<string>`。** 两条理由,第一条是正确性,第二条才是可用性。
+
+**① 建在 `split(text, "\n")` 上的 `lines()` 会数错。**
+
+```
+输入               split 建法   line_count   Go bufio.Scanner   Python splitlines
+"a\nb\nc"             3            3              3                  3
+"a\nb\nc\n"           4            3              3                  3     ← 错
+""                    1            0              0                  0     ← 错
+```
+
+**行尾换行符"结束"最后一行，不会"开始"一个空行。** 一个以换行结尾的 3 行文件是 3 行，不是 4；空文件是 0 行，不是 1。这不是 Miko 的约定问题——Go 的 `bufio.Scanner`、Python 的 `str.splitlines()`、.NET 的 `StringReader.ReadLine` 三个独立实现全部给出 3/3/0。**这三个外部参照是 `tests/diff/352` 期望值的来源，不是从被测实现上读下来的。**
+
+**② 急式（eager）建法要为"你不会读的行"付费。** 实测 1 MB / 20 万行，只要第一行：
+
+```
+迭代器读第一行      1 ms
+迭代器读前十行      4 ms
+split 出全部行   13097 ms
+```
+
+常见用法是读文件头（第一行、前 N 行、扫到某行为止），所以迭代器在主流用例上反而更快。
+
+**`at` 是字节偏移，不是行号——这是刻意的。** 行号必须从头数起，那正是上面 13097 ms 的急式代价。代价是**没有随机访问**：`line_at` 是 O(从字符串开头到 at 的距离)，没有 `lines[i]`。需要随机访问的调用方自己收集一次（九行代码，见 `tests/diff/353`）——**只有调用方知道自己目标引擎有没有 `vec`**，所以这个决定属于调用点，不属于库。
+
+**`line_count` 为什么单独有**：计数是迭代器唯一天然别扭的操作（要遍历一遍），也恰好是 `split` 建法错得最明显的地方。它的规则只有一句：**以换行结尾的文件，行数等于换行符个数；否则多一行。**
+
+**行尾空白会被 `trim_end` 掉**，这顺带覆盖了 H7 的 `\r` 建议（Windows 文件的行直接是干净的）。代价写清楚：内容本身以空格结尾的行会丢掉那些空格。要逐字节保留字段的，用 `split`。
+
+**单独的 `\r` 是内容，不是行终止符（T113）。** `\n` 终止一行；`\r` 只在**紧挨 `\n` 前或字符串末尾**时才被去掉（`trim_end`），出现在中间的 `\r` 留在文本里。所以：
+
+```
+line_count("a\rb")        == 1        "a\rb" 是一行，内容含那个 \r
+line_at("a\rb", 0).text   == "a\rb"   len 3
+line_count("a\r\nb")      == 2        两个终止符照常
+line_at("a\r", 0).text    == "a"      末尾的 \r 被去掉
+line_count("\r")          == 1        一行，内容为空
+```
+
+**这与 Go 的 `bufio.Scanner` 一致；.NET 的 `StringReader.ReadLine` 会把孤立的 `\r` 当终止符**（旧 Mac 约定），那是对"reader 面对三种行尾规格"的另一种取舍。两者都不是 bug，Miko 选两个终止符（`\n` / `\r\n`）这一边，并且由 `tests/diff/360` 钉住。
+
+**三引擎可用**（`vec`-free，这是选这个形状的全部理由）。守护：`tests/diff/352`（三引擎，语义）+ `353`（两引擎，收集的逃生舱）。
+
+**若 T89 关掉 `vec` tier B**，可以在不改 `line_at` 的前提下纯增量加一个 `lines(): vec<string>`。迭代器不必被推翻——这是现在选它的安全性质。
+
+**`is_alpha_char` / `is_digit_char` 的单位没有变，这是决定不是遗漏。** 码点感知后 `is_alpha_char(233)`（é）**仍然是 `false`**，也就是错得一样，却看起来像修过了。用原地改单位换一次 H3 那样的 API 断裂、而不换来任何正确性，是最差的交易。所以 ASCII-only 保持不变，`code_point` 提供工具，真正的字母表要等 T107（`to_string_code_point`）与它之后的表工作。
+
+### 两个 ASCII-only 分类函数到底答什么（T110）
+
+**每个一句话，读到就明白，不会误读：**
+
+> **`is_digit_char(code)`**：当且仅当 `code` 是十个 ASCII 数字 `0`–`9`（48–57）之一时为真，**仅此**。它回答的是"`str_to_i64` 会不会把这个字符当数字"，不是"这个字符在 Unicode 里是不是数字"。
+>
+> **`is_alpha_char(code)`**：当且仅当 `code` 是 52 个 ASCII 字母 `A`–`Z` / `a`–`z`（65–90、97–122）之一时为真，**仅此**。对 `_`、对任何带重音的字母、对任何非拉丁文字都是 `false`。
+
+**两个函数都收 `code: i64`，但 `is_digit_char` / `is_alpha_char` 收的是字节，`is_space_char` 收的是码点。** 名字没有任何提示。H5 起的正确写法是先 `code_point(s, i)` 再分类。
+
+**`is_alpha_char` 与编译器自己的 `is_alpha` 对 `_` 的答案相反——这是本项目里两处同名不同义。**
+
+```
+string.is_alpha_char(95)            == false   // '_' 不是字母
+compiler/lexer.miko:58 is_alpha('_') == true   // '_' 是标识符起始字符
+```
+
+两个都不是 bug：词法器分的是"标识符字符"（`_` 属于），stdlib 分的是"字母"（不属于）。**但名字没告诉调用方这是两个问题。** 所以：**验证标识符请用编译器那条规则，别用 `is_alpha_char`**（它不含 `_`，也不含非 ASCII 标识符字符）：
+
+```miko
+fn is_ident_start(cp: i64): bool {
+    return (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95;
+}
+```
+
+**`is_digit_char` 的窄是正当的，因为它的消费者也窄。** 实测 `str_to_i64` 拒收阿拉伯-印度数字（`١٢٣`）与全角数字（`１２３`），接受前导空格与 `+`/`-`，拒收尾随空格、十六进制、下划线。所以对 `١` 返回 `false` 是**对"能不能解析"这个问题的正确答案**；把它放宽会让 `if is_digit_char(cp) { str_to_i64(...) }` 走进一个必然抛错的分支。**一个因为消费者窄而窄的分类函数不是缺陷。**
+
+**字母侧没有等价物，也不该现在有。** 一个正确的字母分类器要 **677** 个区间（BMP 48 973 个字母 380 段 + 星形平面 92 055 个字母 297 段；T110 更正了 T106 那个未实测的"几千"）。它现在做不成一张表——Miko 没有模块级数组字面量，`vec` 在自举后端不可用——所以 677 个区间只能是 677 行手写 `if`。**T107（`to_string_code_point`）正好改变这一点：表可以由工具生成成源码。** 星形平面按裁定**计入表的定义**（92 055 / 140 000 个字母、297 / 677 段），实现阶段若因体积砍掉要在评审里看得见，而不是悄悄缩范围。
+
+**`digit_value(cp)` 裁定为不加。** 它现在没有消费者（T92 的依赖图会把它记成无调用者），等 Unicode 数字解析器真被需要时随之一起出现。
+
+守护：`tests/diff/351_h5_classify_units`（`[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言）。
 
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
 
@@ -141,20 +316,25 @@ U+3000           (12288)      IDEOGRAPHIC SPACE
 
 | 引擎 | 值断言覆盖 | 证据来源 | 该来源实际断言了什么 |
 |---|---|---|---|
-| `interp` | **52 / 59** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
+| `interp` | **52 / 62** | `tests/diff` + `tests/stdlib` interp 列 + `examples-gate --run` | 输出逐字节相等 |
 | `cpp-llvm` | 少得多 | 仅 `tests/diff` 中声明 cpp 的用例 | 输出相等；`examples-gate` 与 `tests/stdlib` 只证明能编译，**不计入** |
 | `self-llvm` | 最少 | 同上 | 同上；`vec` 一系整体不可用 |
 
-按"被**真实调用**过"统计 59 个导出函数（只算调用，不算注释里提到的名字；来源 = `tests/diff` + `tests/stdlib` + `examples`，2026-11-30 读数）：
+按"被**真实调用**过"统计导出函数（只算调用，不算注释里提到的名字）。来源 = `tests/diff` + `tests/stdlib` + `examples` + `packages`，**2026-12-14 由 `tools/stdlib-depmap.ps1` 重算**（旧文本的 `52/59` 与 `7` 是 2026-11-30 读数，分母已过期）：
 
 ```
-有真实调用：52 / 59
-无真实调用： 7 / 59
+导出函数总数：62          （collections 18 + io 3 + math 16 + string 25）
+有真实调用  ：56 / 62
+无真实调用  ： 6 / 62
   collections.int_map_has、collections.int_map_remove、collections.map_keys
-  io.eprint_line、math.is_odd_i64、string.is_space_char、string.string_eq
+  io.eprint_line、string.is_space_char、string.string_eq
 ```
 
-**这 7 个函数的 ✓ 没有任何执行支撑。**
+**这 6 个函数的 ✓ 没有任何执行支撑。**
+
+**与旧读数的一处差异，记在这里以免有人以为是回归**：旧表列了 7 个，其中 `math.is_odd_i64` 现在**有**调用方 —— `tests/diff/62_gcd_lcm_at_min.miko:68`（`math.is_odd_i64(-3)`）。它是那次读数之后新增的，所以数量从 7 降到 6，不是扫描方法的差别。
+
+**这组数的权威来源已改为生成物**：`docs/stdlib_dependency_map.json`（由 `tools/stdlib-depmap.ps1` 生成，`-Check` 守漂移）。本段是从它渲染的，改动大小写或增删调用方后重跑工具即可，不要手改上面的数字。
 
 **为什么 `examples-gate` 只算 interp**：它的 `Invoke-Example` 是 `--run`（interp 值断言），`Test-Compiles` 是 `--compile --emit-ir`（cpp 只编译）。**两条路测的不是同一件事，而它们共用同一个"通过"字样** —— 这正是本节要把证据来源和"它实际断言了什么"分开写的原因。
 
@@ -272,7 +452,69 @@ output equality across all three engines is difftest's job, not this harness's.
 
 该目录留下的用例因此都必须是**编译期或模块结构**的主张：`symbols=`/`absent=` 的模块裁剪（4 条 `prune_*`）、import 机制（`import_string`、`import_unused`）、类型错误（`len_i64`，`kind=fail` 在两个引擎上失败机制不同但都只主张"过不去"）、以及 `vec` 的"类型可用"。
 
-值正确性的用例已经按这条规则搬到 `tests/diff`：`47_stringmap_across_gc`、`48_std_string_case`、`49_std_string_upper`（后两条原先在 `tests/stdlib`，注释里写着"asserts on the values"，而那个目录从来没验过它们的值）。
+值正确性的用例已经按这条规则搬到 `tests/diff`：`47_stringmap_across_gc`、`48_std_string_case`、`49_std_string_upper`（后两条原先在 `tests/stdlib`，注释里写着"asserts on the values"，而那个目录从来没人验过它们的值）。
+
+---
+
+## 依赖图：一个函数"碰到什么 C"（T92）
+
+本文档上面的矩阵回答的是**某个能力在某个引擎上能不能用**。它不回答另一个问题，而那个问题决定了 `runtime/miko_runtime.c` 能不能删：
+
+> **如果 C 运行时明天消失，哪些 stdlib 函数还有定义？**
+
+答案是生成物，不是手写表：**`docs/stdlib_dependency_map.json`**，由 `tools/stdlib-depmap.ps1` 生成，`-Check` 守漂移。本节是从它渲染的；改 stdlib 或改后端之后重跑工具，不要手改下面的数字。
+
+### 为什么必须是生成的
+
+Miko 里 **编译器** 决定 `+`（string）走 `miko_str_concat`、`%` 走一条除零守卫并发出 `miko_runtime_fail`、`v[i]` 带越界检查。**这些在 `stdlib/core/*.miko` 里都不是内建调用**，源码扫描看不见。实测（负对照 NC3）：`math` 模块源码里**零个内建**，但 16 个函数里有 5 个碰到 C（`gcd_i64`、`lcm_i64`、`pow_i64`、`is_even_i64`、`is_odd_i64`）。一张按内建名 grep 出来的表会把整个 `math` 判成纯的，并且**安静地**错 5 个。
+
+### 两个引擎不同，所以不能只测一个
+
+同一个源函数在两个原生引擎上落到**不同的 C 符号**（实测）：
+
+| 函数 | cpp-llvm | self-llvm |
+|---|---|---|
+| `io.print_line` | `printf`（**libc**） | `miko_print_str`（**own-runtime**） |
+| `math.is_even_i64`（`%`） | `miko_runtime_error` | `miko_runtime_fail` |
+
+这就是为什么 JSON 的行键是 `(module, function, engine)` —— 一个 engine-free 的 C 符号列，在它没测的那个引擎上就是错的。
+
+### 本轮的读数（从 JSON 渲染）
+
+`可编译 / 传递闭包内零 C`
+
+| 模块 | 导出 | cpp-llvm | self-llvm |
+|---|---|---|---|
+| `core.string` | 25 | 25 / 3 | 23 / 3 |
+| `core.math` | 16 | 16 / 11 | 16 / 11 |
+| `core.io` | 3 | 3 / 0 | 3 / 0 |
+| `core.collections` | 18 | 18 / 4 | 0 / 0 |
+
+**18 / 62 个导出函数在 cpp 上传递闭包内零 C**（self 上 14 / 49 可达）。这 18 个是 `math` 的 11 个、`string` 的 3 个字符分类函数、以及 `collections` 的 4 个 `*_len`/`*_keys`。
+
+**`collections` 那 4 个是本文档最该被记住的一行**：它们**零 C**（`len(vec)` 内联成 `gep`+`load`，没有调用），但在 self 上**不可用**（`vec<string>` 参数，tier B）。"碰到 C" 和 "这个引擎没实现" 是两件事，合并成一列会同时说错两种东西 —— 这正是依赖图要把它们分开的原因。
+
+### 判据：什么算"纯"
+
+**一个函数在引擎 E 上传递闭包内零 C，当且仅当** E 为调用它的探针发出的 IR 中，同模块调用的传递闭包没有触达任何**在编译单元内未解析**的被调者。
+
+两条要点：
+
+* **字符串分配、打印不算纯。** `+`、`==`、`substring`、`to_string_char` 都触达 `miko_str_*`；字符串就是从运行时来的。一个自己函数体里没有调用、但**产出一个字符串**的函数，仍然依赖 C。
+* **整数字面运算算纯，除非运算符带编译器插入的守卫。** `/` 和 `%` 会发 `miko_runtime_fail`，`arr[i]` 带越界检查。
+
+这条线是 Lead 裁定的（不是本团队偏好），理由是它回答的是真问题：一个调用 `miko_str_concat` 的函数，在 C 运行时消失后**不会有定义**。把"正在被重写的运行时"当作已经可用，正是让计划看起来比实际更靠前的循环论证。
+
+**若把判据放宽到"分配/GC/守卫符号算可接受"，数字变成 27 / 62**，多出的 9 个是 `collections.map_new`（`miko_gc_alloc_object`）、`math` 的 5 个（`miko_runtime_error`）、`string.join`/`repeat`/`string_concat`（`miko_str_concat`）。这个数写在这里，因为它是决策的输入，读者应该看见它怎么动。
+
+### `own-runtime` 与 `libc`：两种不同的"不纯"
+
+范围裁定：要删的是**本仓库自己的 C/C++ 源**（`src/**/*.cpp`、`runtime/miko_runtime.c`）。libc 和 clang 是平台，发布物现实上要链接它们，自举不删它们。所以每个 C 符号带一个 `surface`：
+
+* `own-runtime` —— 所有 `miko_*`。去掉它 = **用 Miko 重写**（自举工作）。
+* `libc` —— `printf`、`malloc`、`realloc`、`free`、`sqrt/floor/ceil/round`。去掉它 = **让后端不再发它**（codegen 工作）。
+
+两者都算不纯，所以 18/62 不变；变的是**谁去修**。`io.print_line` 在 cpp 上是 libc 不纯、在 self 上是 own-runtime 不纯 —— 一个 "impure" 布尔会把同一张工单发给两个团队。
 
 ---
 

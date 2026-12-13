@@ -1,0 +1,73 @@
+// T113: a LONE \r is CONTENT, not a line boundary. Only \n terminates a line.
+//
+// The rule, stated precisely because it was never written down:
+//
+//   \n terminates a line. \r is removed only when it sits immediately before the \n or
+//   at the very end of the string (trim_end). A \r anywhere else is part of the text.
+//
+// So "a\rb" is ONE line whose content is "a\rb" - the \r stays, in the middle.
+//
+// WHY THIS CASE EXISTS. T108's evidence compared line_count against Go bufio.Scanner
+// and .NET ReadLine over eight inputs, and all three agreed. None of those eight
+// contained a lone \r, so the agreement did not cover the input where the references
+// DISAGREE:
+//
+//   input        Miko   Go Scanner   .NET ReadLine
+//   "a\rb"         1         1             2
+//   "a\n\rb"       1         1             3
+//   "\r"           1         1             0
+//
+// Miko matches Go. .NET treats a lone \r as a terminator (the pre-OS-X Mac convention).
+// The disagreement is a real choice, not a bug on either side, and the documentation
+// now says so - a reader who checks against .NET needs to know.
+//
+// A1 + A2 ARE THE PAIR THAT MATTERS. A1 alone (count == 1) would pass if \r were
+// silently converted to \n. A2 alone (text == "a\rb") would pass if the count were
+// still 2. Together they pin "one line, and the CR is inside it", which is the contract.
+//
+// A4 IS THE BOUNDARY. Without it, "never touch \r" would pass A1-A3. With it, only
+// "strip it at the end" satisfies both.
+import core.string as string;
+
+fn main() {
+    // --- A1/A2: the discriminating pair ------------------------------------------
+    // A1
+    print("A1_lone_cr_count=" + to_string_i64(string.line_count("a\rb")));
+    // A2
+    let v = string.line_at("a\rb", 0);
+    print("A2_lone_cr_text_eq=" + to_string_bool(v.text == "a\rb") + "|len=" + to_string_i64(len(v.text)));
+    // A3: the \r is genuinely inside, not reordered or dropped.
+    // A3
+    print("A3_middle_byte=" + to_string_i64(char_at(v.text, 1)));
+
+    // --- A4: the boundary - a TRAILING \r IS stripped ----------------------------
+    // NOTE the let-binding below, and the same in A6. Writing
+    // `string.line_at("a\r", 0).text == "a"` directly is rejected by the cpp backend
+    // with "cannot access field on non-struct value" under --compile, while --run
+    // (interp) accepts it and returns true. That is a pre-existing cpp defect in
+    // field-access-on-a-call-result, NOT a property of line_at: it reproduces with
+    // `collections.map_lookup(m,"k").value` too, and with a plain locally-declared
+    // struct. Reported as T116; this case binds through a `let` so it tests the
+    // \r rule rather than that defect.
+    // A4
+    let tr = string.line_at("a\r", 0);
+    print("A4_trailing_cr_text_eq_a=" + to_string_bool(tr.text == "a"));
+
+    // --- A5: the degenerate input ------------------------------------------------
+    // A5
+    let r = string.line_at("\r", 0);
+    print("A5_cr_only_count=" + to_string_i64(string.line_count("\r")) + "|text_len=" + to_string_i64(len(r.text)));
+
+    // --- A6: CRLF still terminates, so the rule did not break the common case -----
+    // A6
+    let crlf = string.line_at("a\r\nb", 0);
+    print("A6_crlf_count=" + to_string_i64(string.line_count("a\r\nb")) + "|first_eq_a=" + to_string_bool(crlf.text == "a"));
+
+    // --- A7: multiple lone CRs are still one line --------------------------------
+    // A7
+    print("A7_two_lone_cr_count=" + to_string_i64(string.line_count("a\r\rb")));
+
+    // --- C1: control - no \r at all, identical under every convention ------------
+    // C1
+    print("C1_lf_only_count=" + to_string_i64(string.line_count("a\nb")));
+}
