@@ -80,8 +80,16 @@ if ($Write) {
     }
     $built = (Get-Item -LiteralPath $Binary).LastWriteTime.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ssZ')
     $sha = (Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Read, not written down. This line used to say `version: 0.5.0` as a literal, so
+    # a version bump updated CMakeLists and left this stamp announcing the previous
+    # release - and `tools/buildinfo.ps1` asserts that every value in the stamp
+    # appears in `--version`, so the two would then disagree in a way that reads as a
+    # broken binary rather than as a stale script.
+    $version = (Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'CMakeLists.txt') -Raw |
+        Select-String -Pattern 'set\(MIKO_VERSION "([^"]+)"\)').Matches[0].Groups[1].Value
+    if (-not $version) { throw "could not read MIKO_VERSION from CMakeLists.txt" }
     $lines = @(
-        'version: 0.5.0'
+        "version: $version"
         "commit: $commit"
         "built: $built"
         "sha256: $sha"

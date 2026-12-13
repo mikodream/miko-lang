@@ -553,8 +553,19 @@ function Update-MikoStage0 {
     $stampPath = Join-Path (Split-Path -Parent $Stage0Path) 'miko.buildinfo'
     $stampBuilt = (Get-Item -LiteralPath $Stage0Path).LastWriteTime.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ssZ')
     $stage0Hash = (Get-MikoFileSha256 -Path $Stage0Path)
+    # Read from CMakeLists rather than written down here: a literal version in a build
+    # stamp is a copy that stops being true at the next bump, and tools/buildinfo.ps1
+    # asserts every stamped value appears in `--version`, so the stale copy is caught
+    # by a test that reports it as a broken binary.
+    $versionPath = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'CMakeLists.txt'
+    $version = ''
+    if (Test-Path -LiteralPath $versionPath) {
+        $m = Select-String -LiteralPath $versionPath -Pattern 'set\(MIKO_VERSION "([^"]+)"\)' | Select-Object -First 1
+        if ($m) { $version = $m.Matches[0].Groups[1].Value }
+    }
+    if (-not $version) { $version = 'unknown' }
     $stampLines = @(
-        'version: 0.5.0'
+        "version: $version"
         "commit: $stampCommit"
         "built: $stampBuilt"
         "sha256: $stage0Hash"

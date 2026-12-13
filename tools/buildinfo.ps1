@@ -53,12 +53,29 @@ if (-not (Test-Path $Binary)) {
 }
 
 if (-not $BuildInfoPath) {
-    # BUILDINFO is written at configure time into the binary directory, which is the
-    # parent of Release/ on a multi-config generator and the same directory otherwise.
+    # Two names are in use and both are legitimate, which is why both are searched.
+    #
+    #   BUILDINFO       written by CMake at configure time, into the build directory
+    #                   (the parent of Release/ on a multi-config generator). Names
+    #                   the C++ driver's provenance.
+    #
+    #   miko.buildinfo  written by tools/rebuild-stage0.ps1 beside dist/miko.exe.
+    #                   Names the self-hosted binary's provenance.
+    #
+    # Only BUILDINFO was searched before, so this assertion silently skipped the
+    # self-hosted compiler - it reported EX_CONFIG, which reads as "not configured"
+    # rather than "not checked". The version drift this test exists to catch
+    # (CMakeLists bumped, one binary updated, the other not) went uncaught on exactly
+    # the binary that used to carry a hardcoded version string.
+    #
+    # Order matters: the file beside the binary wins, then the build directory. A
+    # dist/ checkout has miko.buildinfo and no BUILDINFO, and vice versa.
     $dir = Split-Path -Parent (Resolve-Path -LiteralPath $Binary)
     foreach ($candidate in @(
             (Join-Path $dir 'BUILDINFO'),
-            (Join-Path (Split-Path -Parent $dir) 'BUILDINFO'))) {
+            (Join-Path $dir 'miko.buildinfo'),
+            (Join-Path (Split-Path -Parent $dir) 'BUILDINFO'),
+            (Join-Path (Split-Path -Parent $dir) 'miko.buildinfo'))) {
         if (Test-Path $candidate) { $BuildInfoPath = $candidate; break }
     }
 }
@@ -86,7 +103,25 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $failures = New-Object System.Collections.Generic.List[string]
+# Fields a binary cannot report about itself, and why each is not a defect in either
+# file:
+#
+#   sha256   the digest of the binary that is printing. A program cannot contain its
+#            own hash - computing it requires the bytes, which requires having been
+#            built already. It is recorded in the stamp so that a *reader* can verify
+#            the file it is holding, which is a different question from what the file
+#            says about itself.
+#
+#   built    a timestamp. Left out deliberately rather than by oversight: a binary
+#            whose --version changes when it is rebuilt cannot be compared across
+#            builds, and the reproducibility work in this repository depends on
+#            comparing exactly that. The stamp carries it; --version does not.
+#
+# Everything else in the stamp has to appear in --version. That is the direction that
+# catches drift: a version bumped in one file and not the other.
+$notSelfReportable = @('sha256', 'built')
 foreach ($key in $fields.Keys) {
+    if ($notSelfReportable -contains $key) { continue }
     $value = $fields[$key]
     if (-not $versionLines.Contains($value)) {
         $failures.Add("BUILDINFO says $key = '$value', and --version does not mention it")

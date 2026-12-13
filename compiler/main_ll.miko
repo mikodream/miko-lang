@@ -4333,13 +4333,20 @@ fn after_prefix(line: string, prefix: string): string {
     return trim_line(substring(line, n, len(line) - n));
 }
 
-fn build_commit(): string {
-    // Only a file that describes *this* build is read. `build-vs-llvm/BUILDINFO` is deliberately
-    // not a candidate: that one records the C++ driver's commit, so reading it here would make this
-    // compiler answer with another program's provenance. A wrong answer of that shape is worse than
-    // "unknown" - "unknown" says nothing is recorded, while a foreign hash would be counted as this
-    // binary's distance from HEAD by every tool that asks. The two states are different diagnoses
-    // and must not be collapsed into the more confident one.
+// The value of `key` from the first build-info file that has it, else "".
+//
+// One reader for commit and version, because they come from the same document and
+// a second copy of the search would drift from this one the first time a candidate
+// path was added.
+//
+// Only a file that describes *this* build is read. `build-vs-llvm/BUILDINFO` is
+// deliberately not a candidate: that one records the C++ driver's commit, so
+// reading it here would make this compiler answer with another program's
+// provenance. A wrong answer of that shape is worse than "unknown" - "unknown"
+// says nothing is recorded, while a foreign hash would be counted as this binary's
+// distance from HEAD by every tool that asks. The two states are different
+// diagnoses and must not be collapsed into the more confident one.
+fn build_info_field(key: string): string {
     let candidates = "miko.buildinfo\ndist/miko.buildinfo\nbuild/miko.buildinfo\ndist/BUILDINFO\nbuild/BUILDINFO\n";
     let k: i64 = 0;
     while k < 5 {
@@ -4350,7 +4357,7 @@ fn build_commit(): string {
                 let total = count_breaks(text) + 1;
                 let j: i64 = 0;
                 while j < total {
-                    let value = after_prefix(trim_line(nth_line(text, j)), "commit:");
+                    let value = after_prefix(trim_line(nth_line(text, j)), key + ":");
                     if value != "" {
                         return value;
                     }
@@ -4360,11 +4367,40 @@ fn build_commit(): string {
         }
         k = k + 1;
     }
-    return "unknown";
+    return "";
+}
+
+fn build_commit(): string {
+    let value = build_info_field("commit");
+    if value == "" {
+        return "unknown";
+    }
+    return value;
+}
+
+// The version comes from the same BUILDINFO the C++ driver reads, rather than from a
+// literal here.
+//
+// It used to be a literal, and `tools/buildinfo.ps1` caught what that costs: it
+// asserts that every value in BUILDINFO appears in `--version`, so bumping
+// MIKO_VERSION turned that test red on the self-hosted binary alone - the C++ one
+// printed the new number because it is compiled with -DMIKO_VERSION, and this one
+// printed the old one because somebody had to remember. A version written down
+// twice is a version that disagrees with itself, and the only question is how long
+// it takes.
+//
+// "unknown" is what a source tarball with no BUILDINFO gets, which is the same
+// answer build_commit gives in that situation and for the same reason.
+fn build_version(): string {
+    let value = build_info_field("version");
+    if value == "" {
+        return "unknown";
+    }
+    return value;
 }
 
 fn version() {
-    print("miko 0.5.0 (miko-implemented, LLVM IR backend)");
+    print("miko " + build_version() + " (miko-implemented, LLVM IR backend)");
     print("commit: " + build_commit());
 }
 

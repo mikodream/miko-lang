@@ -97,3 +97,6 @@ desktop.ini
 
 # Locally downloaded linter, fetched by CI with a pinned checksum instead.
 tools/actionlint/
+
+# Scratch directory for local probe scripts.
+_tmp/
