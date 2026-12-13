@@ -1214,3 +1214,128 @@ error: value is not integer-compatible        exit 1
 ### 10.8 阶段 3 未开始
 
 `extern` 的 codegen（绕过 mangling、发 `declare` 而非 `define`、`codegen_c.map_type` 加 `ptr → void*`）不在本次交付里。**阶段 2 的三张表已经就位**，阶段 3 只需要在 emit 处把 stage-3 的拒绝替换成真正的 lowering，判据的红仍然可单独命名。
+
+---
+
+## 11. 阶段 3 实现记录（2026-12-14）
+
+**状态：已实现，待验收。** `extern fn` 现在真的调用 C 符号。
+
+### 11.1 先修 Lead 指出的洞：带体的 extern 是**硬失败**
+
+Lead 在验收阶段 2 时发现，阶段 3 会移除那个唯一挡住它的东西：
+
+```
+parse error: an extern declaration has no body      ← 真的错
+parse error: unexpected top-level token KwReturn    ← 体被当顶层垃圾重读
+parse error: unexpected top-level token Identifier
+parse error: unexpected top-level token Semicolon
+parse error: unexpected top-level token RightBrace
+```
+
+**而树里仍然有 `ExternFunction f`**，所以声明被发射、体被静默丢弃。停下来的唯一原因是 codegen 拒绝 `extern`——**阶段 3 正是要删掉它。**
+
+**修法**（照 T100 的先例）：体用 `parse_block` 正常消耗掉（花括号配对正确，文本丢弃），并发一个 `ExternBodyError` 节点；`first_parser_error` 扫树时找到它，驱动层硬失败。**检测而不中止不是检测。**
+
+**实测（现在）**：
+
+```
+error: an extern declaration has no body: 'f'
+ --> e_body.miko:1:8
+  |
+1 | extern fn f(x: i64): i64 { return x; }
+  |        ^
+```
+
+**一条诊断、带位置、带插入符、exit 1、无 IR。** 原来那五行噪声没了。
+
+顺带修了同类的一处：`extern fn free(p: ptr);`（缺返回类型）原来留下未消费的 `;`，被重读成 `unexpected top-level token Semicolon`——**一个错误两条诊断**。现在把 `;` 一并吃掉。
+
+### 11.2 lowering：两处必须同时改对，否则 IR 看起来是对的
+
+**第一处——符号名。** 调用点走 `mangle_name` ⇒ `mangle_pair(module, "malloc")` ⇒ `program__malloc`，而 `funcs` 表里我存的是**裸名**，所以 mangled 查不到。**修之前实测**：
+
+```
+declare miko_ptr @malloc(i64)          ← 声明看着对
+%t0 = call i64 @program__malloc(i32 16) ← 调用指向一个不存在的符号
+```
+
+**`--emit-ir` 看不出来**，只有链接才报。加一条裸名回查，`target` 改成 `signature_name(entry)`。
+
+**第二处——`miko_ptr` 漏进 IR。** `emit_extern_decls` 拿 `miko_type_for_table` 的答案直接写，而那个答案在 backend 词汇里是 `"miko_ptr"`。**必须过 `ir_type_for`**：
+
+```
+declare miko_ptr @malloc(i64)      ← 修之前（非法 LLVM）
+declare ptr @malloc(i64)           ← 修之后
+```
+
+**修好之后**：
+
+```
+declare ptr @malloc(i64)
+declare void @free(ptr)
+%t1 = call ptr @malloc(i64 %t0)
+call void @free(ptr %t3)
+```
+
+**没有 `miko_ptr`、没有 `program__`。**
+
+### 11.3 cpp 侧：重复声明被 LLVM 悄悄改名
+
+cpp 不需要 mangling（`canonicalEntryFunctionName` 对非 `main` 原样返回），所以符号名本来就对。**但 `malloc` 已经在 `declareRuntime` 里声明过了**，再建一个同名函数时 LLVM **不报错，改名为 `malloc.1`**：
+
+```
+declare ptr @malloc(i64)
+declare ptr @malloc.1(i64)          ← 第二份声明
+%0 = call ptr @malloc.1(i64 16)     ← 调用绑到了改名的那份
+```
+
+**又是一种"编译通过、产物错、没人说"**。修法是声明时先 `module_->getFunction(name)`，存在且是 extern 就复用。
+
+### 11.4 判据（两后端，每格实测）
+
+| 判据 | cpp | self |
+|---|---|---|
+| **extern 被接受并降级** | exit 0，IR 写出 | exit 0，IR 写出 |
+| **符号字面量 `@malloc`** | `declare ptr @malloc(i64)` + `call ptr @malloc` | 同左 |
+| **无 `@program__malloc`** | 0 命中 | 0 命中 |
+| **无 `miko_ptr` 进 IR** | 0 命中 | 0 命中 |
+| **真链接 + 真运行** | — | `malloc(16)` / `free(p)` → stdout `ok`，exit 0 |
+| **带体 extern（硬失败）** | exit 1，IR 未写，`expected ';' ... got LeftBrace` | exit 1，IR 未写，`an extern declaration has no body: 'f'` |
+| **函数内 extern（仍红）** | exit 1，`expected expression, got KwExtern` | exit 1，`unknown function 'g'` |
+| **`ptr` 参数带标签**（Lead 的探针） | — | `declare i64 @str_len(ptr)` + `call i64 @str_len(ptr %t1)` |
+
+**`extern fn str_len(s: ptr): i64` 那条特别验了**：参数是 IR `ptr`，不是 `miko_ptr`——正是 Lead 要我查的那条路径。
+
+**真链接真运行**是 Lead 要求的，因为"只编译"这一轮已经误导过两次。链接与运行都在 VS 环境里做，stdout 是 `ok`。
+
+**未定义符号的行为也对**：`extern fn str_len` 声明了一个运行时不存在的符号，`clang -c` 通过（IR 合法），链接报 `lld-link: error: undefined symbol: str_len`。**这是正确行为**——声明一个没有实现的符号，就该在链接时报它的名字。
+
+### 11.5 又一张表：C 符号名
+
+Lead 说过"阶段 3 会需要第四张表（C 符号名），下一个人该看见这个模式"。**实测确认它就是第四张，而且缺了它同样是静默的**：
+
+| 表 | 缺了会怎样 | 何时才知道 |
+|---|---|---|
+| `globals` | `unknown function` | 立刻 |
+| `nr_param_counts` | **静默**——arity 不检查 | 判据红了才知道 |
+| `tc_fn_table` | `unknown function` | 立刻 |
+| **符号名（`mangle_pair` 绕过）** | **静默**——`--emit-ir` 看着正常 | **只有链接时**，且只有真的调用了它 |
+
+**四张表、四个地方、互不知道对方存在，为了一条声明。** 这个数字应该是一。**不修，但记下来**——下一处要加声明形式的人应该先读这一节。
+
+### 11.6 门禁
+
+| 门禁 | 读数 |
+|---|---|
+| `difftest` ×3 | **133 pass / 2 known / 0 fail**（135 用例），三次一致 |
+| `type-matrix` | **17 / 17** |
+| `bootstrap -Generations 3` | `gen1 == gen2 == 3c0d3185caa2fed7`，79/79 × 3 |
+| 台账两条 | 仍 `known` |
+| `runtime/` | **零改动** |
+
+### 11.7 阶段 3 完成后的状态
+
+`extern fn` 从"语法上存在、拒绝降级"变成**真的能调用 C**。按 Lead 的说法，这是 runtime 开始给 148 个运行时函数做可迁移性分档（T94）的最后一道闸——**而那是真正开始移除 C 的第一步，不是准备。**
+
+**仍未做**：`&x`、`*p`、指针算术、位运算符、全局变量。前三个按 §1.4/§1.5/§6 明确出界；后两个是 `docs/SELF_HOSTING_STATUS.md` 记录的独立缺失，位运算符在 §3.4 被列为收集器的第四个阻断项。

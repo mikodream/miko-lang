@@ -1051,6 +1051,26 @@ fn collect_funcs(tree: string, structs: string): string {
         if starts_with_at(line, 0, "Module ") {
             module = substring(line, 7, len(line) - 7);
         } else {
+            if starts_with_at(line, 0, "ExternFunction ") {
+                if current != "" {
+                    out = append_str(out, current + ":" + ret + ":" + params + "\n");
+                }
+                // The bare name, NOT mangled. `extern fn malloc` must resolve to the
+                // symbol `malloc`; mangle_pair would make it `program__malloc`, and
+                // `--emit-ir` would not show the problem - only linking would, and
+                // only if something actually calls it. That is the fourth table, and
+                // its absence is silent in exactly the way the arity table's was.
+                //
+                // Stored without any marker so every existing lookup path works
+                // unchanged: funcs_lookup finds `malloc:...`, signature_name returns
+                // `malloc`, and the call is emitted against `@malloc`. No `define` is
+                // produced for it because definitions are emitted by walking
+                // `Function ` nodes, and this is an `ExternFunction ` node. The
+                // `declare` lines come from emit_extern_decls below.
+                current = substring(line, 15, len(line) - 15);
+                params = "";
+                ret = "void";
+            } else {
             if starts_with_at(line, 0, "Function ") {
                 if current != "" {
                     out = append_str(out, current + ":" + ret + ":" + params + "\n");
@@ -1070,6 +1090,7 @@ fn collect_funcs(tree: string, structs: string): string {
                 if starts_with_at(line, 0, "ReturnType ") && current != "" {
                     ret = miko_type_for_table(structs, substring(line, 11, len(line) - 11));
                 }
+            }
             }
             }
         }
@@ -3205,6 +3226,19 @@ fn parse_named_call(state: GenState, tok: string, toks: string, args_pos: i64): 
         // back to a whole-program lookup by bare function name.
         let target = mangle_name(state, tok);
         let entry = funcs_lookup(state.funcs, target);
+        // An extern name is stored UNMANGLED in the same table, so the mangled
+        // lookup above misses it and this one hits. The target becomes the bare name:
+        // `extern fn malloc` must call `@malloc`, the symbol the C runtime exports,
+        // not `@program__malloc`, which nothing defines. Without this the IR looked
+        // right - a `declare @malloc` was present - while the call site named a symbol
+        // that does not exist, and only linking would have said so.
+        if entry == "" {
+            let bare_entry = funcs_lookup(state.funcs, tok);
+            if bare_entry != "" {
+                entry = bare_entry;
+                target = signature_name(bare_entry);
+            }
+        }
         if entry == "" {
             let dot = find_char(tok, 0, '.');
             if dot < len(tok) {
@@ -4013,6 +4047,91 @@ fn ir_runtime_decls(structs: string): string {
     return out;
 }
 
+// `declare` lines for every `extern fn` in the tree, in source order.
+//
+// An extern declaration has no body, so it contributes a declaration and nothing
+// else: no definition, no mangling, no module prefix. The symbol is the name the
+// user wrote, which is the whole point - `extern fn malloc(n: i64): ptr;` must
+// produce `@malloc`, the symbol the C runtime already exports.
+//
+// The parameter types go through miko_type_for_table, so a `ptr` parameter arrives
+// here as the miko_ptr tag and becomes IR `ptr` inside ir_type_for. Without the tag
+// it would read as the string `ptr`, which is this backend's spelling for a managed
+// string - the eight comparison sites would then treat the parameter as one.
+fn emit_extern_decls(tree: string, structs: string): string {
+    let out = "";
+    let name = "";
+    let ret = "void";
+    let params = "";
+    let open = false;
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let line = ast.strip_pos(trim_indent(line_at_raw(tree, i)));
+        if starts_with_at(line, 0, "ExternFunction ") {
+            if open {
+                out = append_str(out, extern_decl_line(name, ret, params));
+            }
+            name = substring(line, 15, len(line) - 15);
+            ret = "void";
+            params = "";
+            open = true;
+        } else if open && starts_with_at(line, 0, "Param ") {
+            let colon = find_char(line, 0, ':');
+            let ty = trim_spaces(substring(line, colon + 2, len(line) - colon - 2));
+            if params != "" {
+                params = params + ", ";
+            }
+            params = params + miko_type_for_table(structs, ty);
+        } else if open && starts_with_at(line, 0, "ReturnType ") {
+            ret = miko_type_for_table(structs, substring(line, 11, len(line) - 11));
+        } else if open && line != "" && !starts_with_at(line, 0, "Pub") {
+            out = append_str(out, extern_decl_line(name, ret, params));
+            open = false;
+        }
+        i = next_line_index(tree, i);
+    }
+    if open {
+        out = append_str(out, extern_decl_line(name, ret, params));
+    }
+    return out;
+}
+
+fn extern_decl_line(name: string, ret: string, params: string): string {
+    // Both sides go through ir_type_for: miko_type_for_table answers in the backend's
+    // own vocabulary, where a declared `ptr` is the "miko_ptr" tag, and that tag must
+    // never reach the IR. Writing it raw produced `declare miko_ptr @malloc(i64)`,
+    // which is not LLVM.
+    return "declare " + ir_type_for(ret) + " @" + name + "(" + extern_param_ir(params) + ")\n";
+}
+
+// Maps a comma-separated parameter type list through ir_type_for.
+fn extern_param_ir(params: string): string {
+    if params == "" {
+        return "";
+    }
+    let out = "";
+    let start: i64 = 0;
+    let i: i64 = 0;
+    let n = len(params);
+    while i <= n {
+        let at_end = i == n;
+        let is_sep = !at_end && char_at(params, i) == ',';
+        if at_end || is_sep {
+            let piece = trim_spaces(substring(params, start, i - start));
+            if piece != "" {
+                if out != "" {
+                    out = out + ", ";
+                }
+                out = out + ir_type_for(piece);
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
 // Queues an alloca in the function's entry block instead of emitting it where
 // the variable is declared. LLVM allocates storage when the alloca executes,
 // so an alloca inside a loop body would grow the stack on every iteration and
@@ -4611,30 +4730,23 @@ fn first_extern_name(tree: string): string {
 }
 
 pub fn generate_ir(tree_input: string, source_path: string): string {
-    // An extern declaration stops here, loudly.
+    // Extern declarations are lowered in this stage: collect_funcs tags them with a
+    // leading `@` so they become `declare` lines instead of `define`s, and their
+    // names are NOT mangled (see collect_funcs). The refusal that stood here through
+    // stage 2 is gone.
     //
-    // Refusing explicitly rather than ignoring it is the whole point. If this backend
-    // skipped an `ExternFunction` node, a program that calls `malloc` would produce
-    // IR whose symbol has no definition anywhere - and the failure would arrive from
-    // clang or the linker, naming a mangled symbol the user never wrote. That is the
-    // T100 shape: the compiler accepts the program and something downstream reports a
-    // different problem, or nothing does.
-    //
-    // It is also what keeps this stage's red nameable: the declaration and its type
-    // checking can be accepted while the lowering is refused, and a reader who sees
-    // this message knows which of the two is missing.
-    let ext_name = first_extern_name(tree_input);
-    if ext_name != "" {
-        eprint("codegen_ll: 'extern fn " + ext_name + "' is declared but this backend cannot lower extern declarations yet (T88 stage 3)");
-        exit(1);
-    }
+    // What it was protecting against is now real, so the guard had to move rather
+    // than disappear: `extern fn f(x: i64): i64 { return x; }` used to be stopped
+    // only by this refusal, with its body already discarded and five parse errors
+    // printed. That case is now a hard parse failure recorded as an ExternBodyError
+    // node and enforced by first_parser_error before codegen runs.
     let enums = collect_enums(tree_input);
     let tree = rewrite_enum_types(tree_input, enums);
     let structs_table = collect_structs(tree);
     let funcs = collect_funcs(tree, structs_table);
     let state = GenState {
         out: "",
-        globals: ir_runtime_decls(structs_table),
+        globals: append_str(ir_runtime_decls(structs_table), emit_extern_decls(tree, structs_table)),
         temp: 0,
         label: 0,
         syms: "",

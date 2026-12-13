@@ -653,7 +653,17 @@ private:
 
             auto* functionType = llvm::FunctionType::get(llvmType(loweredReturnType), llvmParameters, false);
             const std::string llvmFunctionName = canonicalEntryFunctionName(function.name());
-            auto* llvmFunction = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, llvmFunctionName, module_.get());
+            // An extern declaration may name a symbol this module already declares for
+            // its own runtime - `malloc` is declared in declareRuntime, and
+            // `miko_str_len` and friends likewise. Creating a second function with the
+            // same name does not fail: LLVM renames it to `malloc.1`, so the emitted
+            // module has two declarations and the CALL binds to the renamed one, which
+            // nothing links against. Reusing the existing declaration keeps the call
+            // pointing at the real symbol.
+            llvm::Function* llvmFunction = module_->getFunction(function.name());
+            if (llvmFunction == nullptr || !function.isExtern()) {
+                llvmFunction = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, llvmFunctionName, module_.get());
+            }
 
             std::size_t index = 0;
             for (auto& argument : llvmFunction->args()) {
@@ -670,18 +680,20 @@ private:
 
     void defineFunctions(const Program& program) {
         for (const auto& functionPtr : program.functions()) {
-            // An extern declaration has no body to define. Refused here rather than
-            // skipped: skipping emitted `define ... @malloc() { ret }` - an empty
-            // definition of a libc function, which links and then does nothing. The
-            // program would call it and get whatever the empty body returns, with no
-            // diagnostic anywhere. That is the same shape as T100 and T110: the
-            // compiler accepts, the artifact is wrong, and nothing says so.
+            // An extern declaration has no body, so there is nothing to define. It was
+            // already created as a declaration by declareFunctions above, under its own
+            // bare name, and external linkage - so calling it resolves to the symbol
+            // the C runtime exports (`malloc`, not a module-prefixed name).
             //
-            // This keeps the stage's red nameable too: the declaration and its type
-            // checking are accepted, and this message says which part is missing.
+            // Skipping here is correct precisely BECAUSE the declaration already
+            // exists. Skipping it without declaring it first would have been the bug
+            // this comment's predecessor guarded: before that guard, this loop emitted
+            // `define ... @malloc() { ret }` - an empty definition of a libc function,
+            // which linked, ran, and returned the empty body's value with no diagnostic
+            // anywhere. That is T100's and T110's shape: accept, produce a wrong
+            // artifact, say nothing.
             if (functionPtr->isExtern()) {
-                throw std::runtime_error("'extern fn " + functionPtr->name()
-                    + "' is declared but this backend cannot lower extern declarations yet (T88 stage 3)");
+                continue;
             }
             defineFunction(*functionPtr);
         }

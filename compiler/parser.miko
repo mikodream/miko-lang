@@ -520,9 +520,26 @@ fn parse_function(stream: string, index: i64, is_pub: bool): ParseResult {
 // means every pass that has not been taught about extern declarations simply does
 // not see them, and the ones that must see them ask by name.
 //
-// The trailing `;` is required and the body is refused. `extern fn f(): i64 { }`
-// parses as far as the type, sees `{`, and reports it: a declaration that also has
-// a body is a contradiction, not a convenience.
+// ## Why a body is an ERROR NODE and not just a printed diagnostic
+//
+// The first version printed "an extern declaration has no body" and returned,
+// leaving the body's tokens in the stream. Measured consequence:
+//
+//     parse error: an extern declaration has no body     <- the real one
+//     parse error: unexpected top-level token KwReturn   <- the body, mistreated
+//     parse error: unexpected top-level token Identifier
+//     parse error: unexpected top-level token Semicolon
+//     parse error: unexpected top-level token RightBrace
+//
+// ...and the tree still contained `ExternFunction f`, so the declaration was
+// emitted and the body was silently discarded. Nothing stopped the build except
+// codegen refusing extern declarations, which is a guard stage 3 removes. The
+// input would then have compiled with five ignored diagnostics - T110's shape
+// reached by a new path.
+//
+// So the body is consumed with parse_block (correct brace matching, discarded
+// text) and an `ExternBodyError` node is emitted. first_hard_error() finds it and
+// the driver fails hard. Detection that does not stop anything is not detection.
 fn parse_extern_function(stream: string, index: i64, is_pub: bool): ParseResult {
     let kw: Cursor = expect_kind(stream, index, "KwExtern");
     let fn_kw: Cursor = expect_kind(stream, kw.next, "KwFn");
@@ -538,27 +555,60 @@ fn parse_extern_function(stream: string, index: i64, is_pub: bool): ParseResult 
     }
 
     if cursor.kind == "LeftBrace" {
-        print("parse error: an extern declaration has no body");
-        return ParseResult { next: cursor.next, text: out };
+        // Consume the block so its tokens are not re-read as top-level garbage,
+        // then mark the declaration as broken.
+        let body: ParseResult = parse_block(stream, cursor.index);
+        return ParseResult {
+            next: body.next,
+            text: out + ast.line1("ExternBodyError " + name.text + pos_suffix(name.line))
+        };
     }
     if cursor.kind != "Colon" {
-        print("parse error: an extern declaration needs a return type");
-        return ParseResult { next: cursor.index, text: out };
+        // Consume a trailing `;` if that is what the declaration ran into, so it is
+        // not re-read as a top-level token after this function returns. Leaving it
+        // produced "unexpected top-level token Semicolon" as a SECOND diagnostic for
+        // one mistake - the same shape as the body case, where the real error was
+        // followed by five spurious ones.
+        let after2: Cursor = cursor;
+        if cursor.kind == "Semicolon" {
+            after2 = read_cursor(stream, cursor.next);
+        }
+        return ParseResult {
+            next: after2.index,
+            text: out + ast.line1("ExternNoReturnType " + name.text + pos_suffix(name.line))
+        };
     }
     let ty: ParseResult = collect_expr(stream, cursor.next, "LeftBrace", "Semicolon", "EndOfFile");
     let semi: Cursor = read_cursor(stream, ty.next);
     if semi.kind == "LeftBrace" {
-        print("parse error: an extern declaration has no body");
-        return ParseResult { next: semi.next, text: out };
+        let body2: ParseResult = parse_block(stream, semi.index);
+        return ParseResult {
+            next: body2.next,
+            text: out + ast.line2("ReturnType " + ty.text)
+                + ast.line1("ExternBodyError " + name.text + pos_suffix(name.line))
+        };
     }
     let after: Cursor = semi;
     if semi.kind == "Semicolon" {
         after = read_cursor(stream, semi.next);
-    } else {
-        print("parse error: an extern declaration ends with ';'");
+        return ParseResult { next: after.index, text: out + ast.line2("ReturnType " + ty.text) };
     }
-    return ParseResult { next: after.index, text: out + ast.line2("ReturnType " + ty.text) };
+    return ParseResult {
+        next: semi.index,
+        text: out + ast.line2("ReturnType " + ty.text)
+            + ast.line1("ExternMissingSemicolon " + name.text + pos_suffix(name.line))
+    };
 }
+
+// The first structural error the parser recorded, as "message @line", or "".
+//
+// Same contract as token.first_invalid: one deterministic scan, one message, and the
+// driver stops. The parser has no failure channel of its own (T24) - every
+// diagnostic it prints is followed by more parsing - so a refusal has to be recorded
+// in the tree and read back by the driver, where returning non-zero is possible.
+//
+// Lives in main_ll.miko (first_parser_error) because that is where the tree-walking
+// helpers are; this comment is here beside the nodes it looks for.
 
 fn parse_struct_decl(stream: string, index: i64): ParseResult {
     let kw: Cursor = expect_kind(stream, index, "KwStruct");
