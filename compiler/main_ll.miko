@@ -2222,6 +2222,79 @@ fn tc_check_operator(op: string, left_text: string, right_text: string,
 }
 
 // The declared type in a `Type ...` node: "i32", "Point", "[ i32 ; 3 ]".
+// Index of the '>' matching the '<' at `open`, or len(text) when there is none.
+//
+// This exists because tc_match_paren does NOT treat angle brackets as brackets: it counts
+// '(' '[' '{' only. For a type like `vec<[i64; 2]>` that means the '>' could not be located
+// with it, and for `vec<vec<i64>>` the inner '>' would be found first and the element type
+// would come out truncated. Types are the one place in this compiler where `<` really is a
+// bracket, so the balancing is done here rather than by widening tc_match_paren - that
+// helper is also used for value expressions, where `<` is the less-than operator and must
+// not open a group.
+fn tc_match_angle(text: string, open: i64): i64 {
+    let n = len(text);
+    let depth: i64 = 0;
+    let i = open;
+    while i < n {
+        let ch = char_at(text, i);
+        if ch == '<' {
+            depth = depth + 1;
+        } else if ch == '>' {
+            depth = depth - 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// The element type of a declared `vec<T>`, or "" when `type_text` is not one.
+//
+// Three text shapes reach here, measured rather than assumed:
+//
+//     vec < string >     space-rendered - the form most declaration paths produce
+//     vec<string>        compact
+//     vec<vec<i64>>      compact, with the angle brackets that make balancing necessary
+//
+// Finding the '<' is done with find_char_in and the closing '>' with tc_match_angle, so
+// nesting works and a space-rendered form works with the same code. Nothing here cuts at a
+// space: `vec < [ i64 ; 2 ] >` has spaces inside the element type, and cutting at the first
+// one would return "" instead of the element.
+fn tc_vec_elem_type(type_text: string): string {
+    let t = trim_line(type_text);
+    if len(t) < 4 {
+        return "";
+    }
+    // A leading 'vec' followed by '<' or by whitespace-then-'<'. The whitespace case is the
+    // space-rendered form; requiring it keeps `vector` and `vecx` from matching.
+    let head = substring(t, 0, 3);
+    if head != "vec" {
+        return "";
+    }
+    if t == "vec" || len(t) == 3 {
+        return "";
+    }
+    let after = char_at(t, 3);
+    if after != '<' && after != ' ' {
+        return "";
+    }
+    let open = find_char_in(t, 3, '<');
+    if open >= len(t) {
+        return "";
+    }
+    let close = tc_match_angle(t, open);
+    if close >= len(t) {
+        return "";
+    }
+    let inner = trim_line(substring(t, open + 1, close - open - 1));
+    if inner == "" {
+        return "";
+    }
+    return inner;
+}
+
 fn tc_declared_type(type_text: string): string {
     let t = trim_line(type_text);
     if t == "" {
@@ -2237,6 +2310,20 @@ fn tc_declared_type(type_text: string): string {
         }
         return inner;
     }
+    // A vec keeps its whole type here, and that is deliberate rather than an omission.
+    // tc_declared_type answers "what type is this declaration" for parameter lists and
+    // return types as well as for variables, and a parameter declared `vec<i64>` is a vec,
+    // not an i64 - reporting the element type there made every call site disagree with its
+    // callee:
+    //
+    //     fn first(v: vec<i64>): i64 { return v[0]; }
+    //     first(a)   ->  error: argument 1 of 'first': expected 'vec < i64 >', got 'i64'
+    //
+    // The element type is answered by tc_vec_elem_type, and the two places that need it
+    // ask for it explicitly: the declared-type check below, and the subscript rule at
+    // tc_type_after_chain. Arrays legitimately differ because `[i32; 2]` and `i32` are
+    // different types that were already conflated before this change; a vec and its
+    // element are not, and conflating them is a new error rather than an old one.
     let space = find_char_in(t, 0, ' ');
     if space < len(t) {
         return substring(t, 0, space);
@@ -2784,6 +2871,12 @@ fn check_types(tree: string): string {
                 }
             }
             let want = tc_declared_type(type_text);
+            // A `vec<T>` declaration is checked as the container it is, not as the element
+            // type. tc_declared_type answers "what type is declared here" and reports `vec`
+            // for `vec < string >`; tc_vec_elem_type answers the element. Both are needed
+            // below and keeping them apart is the whole point of A: the declared type says
+            // whether the type is supported at all, the element type says which tier.
+            let vec_elem = tc_vec_elem_type(type_text);
             if want != "" && type_text != "" {
                 let known = tc_is_primitive(want) || tc_lookup(structs, want) != "" || tc_enum_exists(tree, want);
                 if !known {
@@ -2792,9 +2885,12 @@ fn check_types(tree: string): string {
                     // reader has to decode. The self-hosted backend has no vec runtime
                     // and that is a decision, not an oversight (P0-STD-003, route c:
                     // documented capability boundary, not a defect to be cleared). Say
-                    // which of the two this is.
+                    // which of the two this is - and say which element type, because the
+                    // tiers differ by element and "unsupported" alone does not tell a
+                    // reader whether their case is the one that is coming or the one that
+                    // stays out of scope.
                     if want == "vec" {
-                        return at_node("vec<T> is not available in the self-hosted backend (P0-STD-003, a documented capability boundary)", tree, i);
+                        return at_node("vec<" + vec_elem + "> is not available in the self-hosted backend (P0-STD-003, a documented capability boundary)", tree, i);
                     }
                     return at_node("unknown type '" + want + "' for variable '" + name + "'", tree, i);
                 }
