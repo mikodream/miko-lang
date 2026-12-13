@@ -90,3 +90,7 @@ miko.toolchain
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# IDE local configuration and hand-written scratch files, not part of the project.
+.openidea/
+猜数字游戏.miko
