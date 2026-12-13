@@ -321,3 +321,52 @@ The dose was chosen by the assertion, not by taste: raise the scale until the
 `str_build`'s linearity was checked separately: 16M / 32M / 64M pieces cost
 577 / 1183 / 2640 ms, about 2.1x per doubling, so the work is real and grows with the
 input rather than being folded away.
+
+### When to believe this table: the measurement-validity conditions
+
+These readings are only comparable to each other when they were taken under the
+same conditions. The conditions are stated here because they are not visible in the
+numbers, and a reader who does not know them will compare two things that are not
+comparable.
+
+**Required for a whole-table reading to be valid:**
+
+| condition | why | how it is checked |
+|---|---|---|
+| host load **< 10%** | a reading taken on a busy machine is a reading about a different machine - not false, just not comparable | `bench-xlang.ps1` warns above 30%, `-StrictQuiet` exits 78, `-Record` refuses above 10% |
+| all five columns built at their declared levels | a table about a tier nobody ships | H4, against `out/xlang/build.json` |
+| every benchmark clears 10x its own start-up floor | below that the number is mostly the loader | H3 |
+| one interleaved round, one machine | cross-round absolute values are not comparable; only ratios measured inside one interleaved round are | the loop structure, and H5's ordering record |
+
+**Measured on the machine this was developed on (a developer laptop running an agent
+session and a browser):**
+
+```
+9-round sweep duration:        ~4 minutes
+quiet samples (<10% load):     2 of 12 over a minute
+```
+
+Those two numbers do not fit together. **A four-minute window below 10% load does not
+exist on that host**, and a first baseline attempt that started at 1% load finished at
+59%; its ratios deviated from two known-quiet runs by up to 11.8%, outside the
+tolerance, and it was deleted rather than kept.
+
+This is not a defect in this machine. **It is a standing constraint of doing
+performance measurement anywhere a developer also works**, and it is written down so
+the next person recognises the situation instead of concluding the benchmark is
+unstable.
+
+**If your host cannot hold a quiet four-minute window:**
+
+- a **split-sweep** baseline (`tools/xlang-record-split.ps1`, one benchmark per quiet
+  window) is available, and it is **only valid per benchmark**. Nine windows are nine
+  conditions, so a split baseline answers "did this benchmark's ratio move" and cannot
+  answer "is this benchmark slower than that one". The ledger records
+  `source: split-sweep` and says so in its `scope` field.
+- an authoritative whole-table baseline needs a genuinely idle machine. That is a
+  different environment, not a longer run.
+
+**What to do when the load warning fires:** do not widen the tolerance. A threshold
+that grows to cover a loaded host describes a loaded host forever, and every later
+quiet run then passes by default. Either wait for quiet, or accept that you measured a
+busy machine and label the reading as such.

@@ -49,6 +49,11 @@ param(
     # reading is the default, and a flag for the default state is a second way to say
     # the same thing, which drifts.
     [switch]$Record,
+    # Raises the record load limit to 100% so the merge code path can be exercised on a
+    # host that is never quiet. Every entry written under it is stamped
+    # source=mechanism-test and attested=false, because a baseline recorded at 91% load
+    # is a description of that load.
+    [switch]$RecordLoadOverride,
     # Refuse to produce a reading on a machine that is demonstrably busy. The tolerance
     # is calibrated for a quiet host, so a loaded reading is a different measurement.
     [switch]$StrictQuiet,
@@ -585,10 +590,21 @@ if ($ratioMeasured -and ($report.Count -gt 0)) {
         # Refuse to write a baseline from a busy machine. A baseline built on jitter
         # pins the jitter as the standard, and every later quiet run then looks like an
         # improvement.
-        if ($null -ne $machineLoad -and $machineLoad -ge 10) {
-            Write-Host "bench-xlang: REFUSING to record: machine load is $machineLoad% (a baseline needs < 10%)"
+        #
+        # -RecordLoadOverride exists so the MERGE code path can be exercised on a host
+        # that is never quiet. It is not a convenience: a ledger written under it is
+        # stamped unattested and says so, because a baseline recorded at 91% load is a
+        # description of that load, and a reader must be able to tell it apart from a
+        # real one without knowing who ran it.
+        $recordLoadLimit = if ($RecordLoadOverride) { 100 } else { 10 }
+        if ($null -ne $machineLoad -and $machineLoad -ge $recordLoadLimit) {
+            Write-Host "bench-xlang: REFUSING to record: machine load is $machineLoad% (a baseline needs < $recordLoadLimit%)"
             Write-Host '  a baseline recorded under load pins the load as the standard'
             exit 1
+        }
+        if ($RecordLoadOverride) {
+            Write-Host "bench-xlang: ATTENTION -RecordLoadOverride at $machineLoad% load: this ledger entry is not a baseline"
+            Write-Host '  it is a mechanism test; the entry is stamped source and scope accordingly'
         }
         # The ledger holds cross-language ratios, not per-cell medians. Two reasons:
         #
@@ -602,17 +618,66 @@ if ($ratioMeasured -and ($report.Count -gt 0)) {
         # Every row is therefore "benchmark/column" with Miko (the thing under test) as
         # the numerator. A reader asking "did Miko get slower against gcc on str_scan"
         # reads str_scan/c-gcc and nothing else.
+        # Merging versus replacing.
+        #
+        # A split sweep (-Only <name>, one benchmark per invocation) records what it
+        # measured and keeps what earlier invocations put there. A whole sweep replaces,
+        # because it is a complete set measured under one condition and keeping stale
+        # rows from a previous configuration would mix two measurements.
+        #
+        # THE SPLIT SWEEP HAS A REAL LIMIT AND IT IS NOT NEGOTIABLE: nine invocations
+        # ran in nine different windows, so the load differed between them. Ratios from
+        # one benchmark are still a ratio from one measurement; ratios ACROSS benchmarks
+        # are no longer from one measurement, and comparing str_build's 7.2x with
+        # str_scan's 6.1x would be comparing two different load conditions. A split
+        # baseline is therefore valid for "did this benchmark's ratio move since we
+        # recorded it" and NOT for "is this benchmark worse than that one".
+        #
+        # That is why `source` is written into the entry rather than left to whoever
+        # reads the file: the difference is invisible in the numbers.
+        $isSplitSweep = [bool]$Only
+        $previous = if ($existing.Contains($ledgerKey)) { $existing[$ledgerKey] } else { $null }
         $entry = [ordered]@{
             fingerprint = $fingerprint
             platform    = $platform
             recordedAt  = (Get-Date).ToString('o')
             rounds      = $Rounds
             machineLoad = $machineLoad
+            source      = if ($RecordLoadOverride) { 'mechanism-test' } elseif ($isSplitSweep) { 'split-sweep' } else { 'single-sweep' }
+            # attested = the load was actually below the limit. A reader deciding
+            # whether to trust the entry should not have to infer it from the load
+            # number, and "91% but someone used the override" must be visible.
+            attested    = -not $RecordLoadOverride
+            scope       = if ($RecordLoadOverride) {
+                'MECHANISM TEST ONLY - recorded above the load limit with -RecordLoadOverride; not a baseline'
+            } elseif ($isSplitSweep) {
+                'per-benchmark only: recorded one benchmark per invocation, so ratios are not comparable across benchmarks'
+            } else {
+                'all benchmarks from one interleaved sweep, recorded in one window'
+            }
             # Miko as numerator, expressed once here rather than implied by the key:
             # the numbers below are miko_ms / column_ms.
             numerator   = 'miko'
+            # Per-benchmark load, so a split entry carries the condition each row was
+            # measured under. Without this the nine windows are indistinguishable after
+            # the fact, and "recorded at 2% load" would be a claim about one of them.
+            loadByBenchmark = [ordered]@{}
             ratios      = [ordered]@{}
             medians     = [ordered]@{}
+        }
+        if ($isSplitSweep) {
+            foreach ($bench in $benchmarks) { $entry.loadByBenchmark[$bench.Name] = $machineLoad }
+        }
+        if ($isSplitSweep -and $previous -and $previous.ratios) {
+            foreach ($property in $previous.ratios.PSObject.Properties) { $entry.ratios[$property.Name] = $property.Value }
+            if ($previous.medians) {
+                foreach ($property in $previous.medians.PSObject.Properties) { $entry.medians[$property.Name] = $property.Value }
+            }
+            if ($previous.loadByBenchmark) {
+                foreach ($property in $previous.loadByBenchmark.PSObject.Properties) { $entry.loadByBenchmark[$property.Name] = $property.Value }
+            }
+            foreach ($bench in $benchmarks) { $entry.loadByBenchmark[$bench.Name] = $machineLoad }
+            Write-Host ("bench-xlang: merging into an existing {0} baseline ({1} ratio(s) already there)" -f $previous.source, $previous.ratios.PSObject.Properties.Name.Count)
         }
         foreach ($bench in $benchmarks) {
             $mikoKey = "$($bench.Name)/miko"
@@ -634,8 +699,14 @@ if ($ratioMeasured -and ($report.Count -gt 0)) {
         $existing[$ledgerKey] = $entry
         [ordered]@{ version = 1; entries = $existing } | ConvertTo-Json -Depth 8 |
             Set-Content -LiteralPath $ledgerPath -Encoding utf8
-        Write-Host ("bench-xlang: recorded {0} ratio(s) under {1}/{2}" -f $entry.ratios.Count, $fingerprint.Substring(0, 16), $platform)
-    } elseif ($existing.ContainsKey($ledgerKey)) {
+        Write-Host ("bench-xlang: recorded {0} ratio(s) under {1}/{2} (source: {3})" -f `
+                $entry.ratios.Count, $fingerprint.Substring(0, 16), $platform, $entry.source)
+    } elseif ($existing.Contains($ledgerKey)) {
+        # Contains, not ContainsKey: $existing is an [ordered]@{}, an OrderedDictionary,
+        # which has Contains but not ContainsKey. Hashtable has both, which is why the
+        # same call works elsewhere in this file and failed here - raised only on the
+        # record path, which is the path that had never run.
+        #
         # Read back and compare. A baseline nobody reads is not a baseline (T30: a
         # metadata write must have a consumer).
         #
@@ -705,6 +776,8 @@ if (-not $ratioMeasured) {
 }
 Write-Host 'xlang: pass'
 exit 0
+
+
 
 
 
