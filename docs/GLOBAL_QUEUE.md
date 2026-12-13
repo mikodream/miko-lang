@@ -326,7 +326,7 @@ fn main() {
 | **T47b** | 含托管指针的结构体数组必须被拒绝（而非算错） | frontend+runtime | 成熟（正确性） | 待（T47a 之后） |
 | **T16b** | `vec` 缓冲区永不回收（F5） | runtime | 高性能 | 待（T12A 之后） |
 | **T73** | self 不拒绝同块 `let` 重名（另两引擎拒绝） | frontend | 成熟（一致性） | 待 |
-| **P0-STD-003** | self 后端不支持 `vec<T>` ⇒ 编不了 `collections.miko`/`string.miko` | runtime | 成熟（自举范围） | 待（最大单点） |
+| **P0-STD-003** | self 的 `vec<T>` 类型表示被截断成 `vec` ⇒ 编不了 `collections.miko`/`string.miko`（**两个独立原因：A 类型表示、B `v[0]` 被类型化成 `vec`**） | runtime | 成熟（自举范围，最大单点） | **开发中（A→B→E→C→D→F）** |
 | **T4c** | `commonType` 同类型短路先于非数值拒绝 | frontend | 成熟 | 待 |
 | **T19b/c** | 同首段模块体被丢弃 / 模块命名规则 | frontend | 成熟 | 待（台账 2 条绑在这） |
 | **T46** | `MIKO_HEADER_SIZE` 抄成 2294 份字面量 16（32 位上是活缺陷） | runtime | 跨平台 | 待 |
