@@ -28,6 +28,53 @@ void miko_thread_destroy(MikoThread* thread);
 
 int miko_gc_thread_register(void);
 void miko_gc_thread_unregister(void);
+
+/* ---- what a collection can see, and what it therefore cannot keep alive ------------
+ *
+ * This collector is CONSERVATIVE. It decides what is live by scanning the thread stacks for
+ * anything that looks like a pointer to a block, and it follows scan callbacks on the objects
+ * it reaches. It has no type information about a stack slot, so it cannot ask "is this really
+ * a pointer" - it assumes any word that resembles one is, and keeps that block alive.
+ *
+ * Being conservative in that direction is safe: a word that is not a pointer may keep a block
+ * alive longer than necessary (a leak), which is recoverable. The other direction is not:
+ *
+ *   Anything reachable ONLY from a machine register, or from memory the collector does not
+ *   scan, is indistinguishable from garbage and will be freed.
+ *
+ * miko_gc_safepoint() and miko_gc_collect_now() may collect. A reference that must survive
+ * across either of them has to be reachable from SOMETHING the scan can see:
+ *
+ *   - a local whose address is taken, or that the compiler chose to keep in a stack slot;
+ *   - a field of an object that is itself reachable (the scan callback marks it);
+ *   - a global, if the scan covered it (it does not - see below);
+ *   - the register spill slots written by the setjmp() at the top of miko_gc_collect.
+ *
+ * and must NOT be only in a register or in dead storage at the moment of the call. That is a
+ * real constraint on C code that holds managed pointers across a collection, and it is not
+ * enforced: the scan cannot tell a violation from an empty root set.
+ *
+ * What is scanned: the committed stack pages of each registered thread, plus whatever
+ * miko_gc_collect's setjmp() spilled. What is NOT scanned: globals, heap buffers the collector
+ * did not allocate (a vec's element buffer is one), and registers that the compiler did not
+ * spill.
+ *
+ * Why this note is here rather than only in the .c file
+ * ----------------------------------------------------
+ * A caller reads this header. The rule above is the caller's obligation, and it used to be
+ * written nowhere, so the only way to learn it was to be the person debugging a test that
+ * failed intermittently. tests/runtime_gc_objects.c was exactly that: it holds two Node
+ * pointers in locals across an explicit collect and asserts they survived. The same binary
+ * passes or fails depending on the LENGTH OF ITS OWN FILE NAME, because that changes stack
+ * alignment and therefore whether the compiler kept those pointers in slots. Which lengths
+ * fail moves between builds and machines - measured three ways in one session, three different
+ * boundary points - which is itself the evidence that the variable is alignment, not length.
+ * Within one build a given length is 100% reproducible, so it is not noise either.
+ *
+ * See docs/GC_VISIBILITY_CONTRACT.md for the full statement, the measured evidence, and how to
+ * rerun it. That document records the numbers rather than this comment, because a comment
+ * quoting a table that moves would be the same mistake it is describing: a reading taken once
+ * and then quoted as a rule. */
 void miko_gc_safepoint(void);
 void miko_gc_collect_now(void);
 long long miko_gc_run_count(void);
