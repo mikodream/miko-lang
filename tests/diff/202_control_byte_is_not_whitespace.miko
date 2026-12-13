@@ -1,0 +1,29 @@
+// A control byte in the source is not whitespace, and it is not nothing.
+//
+// Before T100, lexer.miko's is_space was `ch <= ' '`, so every byte 0x00..0x20 was
+// whitespace. The consequence was worse than accepting them: 0x01, 0x07, 0x0B and
+// 0x0C produced NO TOKEN AT ALL - not even an Invalid one. A source file with a
+// stray 0x01 lexed to exactly the same stream as the same file without it, so
+// self compiled it happily while both C++ engines rejected it.
+//
+// A byte that leaves no trace in the token stream cannot be diagnosed, and silence
+// is the one answer a compiler must not give about a character it cannot explain.
+//
+// is_space is now the C++ frontend's list (src/lexer/Lexer.cpp:227): space, CR, TAB,
+// LF. Vertical tab and form feed are NOT whitespace in this language, and they now
+// reach the Invalid path where they can be named.
+//
+// The reverse direction is the half that keeps this honest, and it is asserted by
+// 200_whitespace_still_whitespace, not here: TAB, CR, LF and space must still be
+// accepted everywhere a space is legal. Without that, "reject more" would be a
+// passing answer to this case, and every existing test would still pass if the
+// corpus never put a TAB in a critical position.
+//
+// The byte below is a RAW 0x01, not the two characters backslash and zero. It sits
+// between `a` and `b` in the expression, where a space would be legal, so the only
+// reason to reject is the byte itself.
+fn main() {
+    let a: i64 = 6;
+    let b: i64 = 3;
+    print(to_string_i64(a  b));
+}

@@ -26,6 +26,7 @@ import "parser.miko" as parser;
 import "sema.miko" as sema;
 import "type.miko" as types;
 import "codegen_ll.miko" as codegen_ll;
+import "token.miko" as token;
 
 // The modules that make up the compiler itself, in dependency order.
 // A comma-separated module list from the command line lets a subset of the
@@ -102,6 +103,15 @@ fn combine_modules(): string {
         if name != "" {
             let source = read_file("compiler/" + name + ".miko");
             let stream = lexer.lex(source);
+            // Same refusal as compile_file, applied to the compiler's own sources.
+            // A module with an invalid byte in it would otherwise be spliced into
+            // the self build with its expression text reinterpreted, and the
+            // resulting compiler would be wrong in a way nothing reports.
+            let bad_token = token.first_invalid(stream);
+            if bad_token != "" {
+                report_error(source, "compiler/" + name + ".miko", bad_token);
+                exit(1);
+            }
             let tree = parser.parse_program(stream);
             out = out + "Module " + name + "\n" + tree;
         }
@@ -4151,6 +4161,18 @@ fn imp_gather(tree: string, seen: string, base_dir: string): ImpResult {
 fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32 {
     let source = read_file(source_path);
     let stream = lexer.lex(source);
+    // Refuse a stream the lexer already rejected before any stage can reinterpret
+    // it. Without this, an invalid byte does not stop compilation - parse.miko's
+    // token_label copies the payload into the expression text and the backend
+    // compiles whatever that text happens to mean. The payload used to be the
+    // fixed string "<char>", whose '<' and '>' are comparison operators, so
+    // `print(a & b)` became a comparison and printed `false` (T100).
+    let bad_token = token.first_invalid(stream);
+    if bad_token != "" {
+        report_error(source, source_path, bad_token);
+        print("failed");
+        return 1;
+    }
     let tree = parser.parse_program(stream);
     // Emit the parse tree next to the IR, the way --self does. Without it a
     // failure to resolve an import is invisible: the tree is the only place the
