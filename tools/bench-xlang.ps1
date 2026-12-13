@@ -54,6 +54,14 @@ param(
     # source=mechanism-test and attested=false, because a baseline recorded at 91% load
     # is a description of that load.
     [switch]$RecordLoadOverride,
+    # Read the ledger and report its shape, measuring nothing.
+    #
+    # This answers "is the ledger readable and correctly shaped", which is a different
+    # question from "are the numbers still accurate". The first is answerable at any
+    # machine load because it reads a file; the second needs a quiet host and a full
+    # sweep. Running the second to answer the first means a busy host reports "not
+    # verified", which is indistinguishable from "the ledger was never written".
+    [switch]$VerifyOnly,
     # Refuse to produce a reading on a machine that is demonstrably busy. The tolerance
     # is calibrated for a quiet host, so a loaded reading is a different measurement.
     [switch]$StrictQuiet,
@@ -290,6 +298,119 @@ if (Test-Path -LiteralPath $buildManifest) {
     Write-Host "bench-xlang: H4 not checked - no $buildManifest (run tools/build-xlang.ps1)"
 }
 
+# ---------------------------------------------------------------- -VerifyOnly
+# Two questions that were being answered by one command, and must not be:
+#
+#   "is the ledger readable and correctly shaped?"  -> answerable at ANY load, because
+#                                                      it reads a file and checks it
+#   "are the numbers still accurate?"               -> answerable only at < 10% load
+#
+# The read-back after -Record is the first question. Running a full sweep to answer it
+# means the second question's precondition gets applied to the first, so on a busy host
+# the read-back refuses and reports "not verified" - indistinguishable from "the ledger
+# was never written". That is the F6 shape one layer down: a check whose green and
+# whose red both mean something other than their names.
+#
+# -VerifyOnly therefore reads the ledger, reports its shape, and stops before any
+# timing. It never claims the numbers are accurate; it claims the file can be read and
+# parsed, which is a separate and always-answerable fact.
+if ($VerifyOnly) {
+    $verifyPath = Join-Path $outRoot 'ledger.json'
+    Write-Host ''
+    Write-Host 'xlang: -VerifyOnly - reading the ledger, measuring nothing'
+    if (-not (Test-Path -LiteralPath $verifyPath)) {
+        Write-Host "xlang: NO LEDGER at $verifyPath"
+        Write-Host '  nothing has been recorded on this machine for this configuration'
+        exit 1
+    }
+
+    $verifyProblems = New-Object System.Collections.Generic.List[string]
+    try {
+        $verifyLedger = Get-Content -LiteralPath $verifyPath -Raw | ConvertFrom-Json
+    } catch {
+        Write-Host "xlang: LEDGER IS NOT VALID JSON: $($_.Exception.Message)"
+        exit 1
+    }
+
+    if (-not $verifyLedger.entries) {
+        $verifyProblems.Add('the ledger has no entries object at all')
+    } else {
+        $entryNames = @($verifyLedger.entries.PSObject.Properties.Name | Where-Object {
+                $_ -notin @('Keys', 'Values', 'Count', 'SyncRoot', 'IsReadOnly', 'IsFixedSize', 'IsSynchronized')
+            })
+        if ($entryNames.Count -eq 0) {
+            $verifyProblems.Add('the ledger has entries but no recognisable entry keys')
+        }
+        foreach ($entryName in $entryNames) {
+            $entry = $verifyLedger.entries.$entryName
+            # The shape checks are the ones the three defects in this feature would
+            # each have failed: junk members, self-ratios, and an unstamped source.
+            $junk = @($entry.PSObject.Properties.Name | Where-Object {
+                    $_ -in @('Keys', 'Values', 'Count', 'SyncRoot', 'IsReadOnly', 'IsFixedSize', 'IsSynchronized')
+                })
+            if ($junk.Count -gt 0) { $verifyProblems.Add("${entryName}: contains Hashtable members ($($junk -join ', '))") }
+            if (-not $entry.source) { $verifyProblems.Add("${entryName}: no source field") }
+            if ($null -eq $entry.attested) { $verifyProblems.Add("${entryName}: no attested field") }
+            if (-not $entry.numerator) { $verifyProblems.Add("${entryName}: no numerator field, so a ratio has no stated direction") }
+            if (-not $entry.ratios) {
+                $verifyProblems.Add("${entryName}: no ratios")
+            } else {
+                $ratioNames = @($entry.ratios.PSObject.Properties.Name)
+                if ($ratioNames.Count -eq 0) { $verifyProblems.Add("${entryName}: ratios is empty") }
+                # A ratio whose numerator is missing has no stated direction, so the
+                # self-ratio check cannot assume 'miko' and skip. It was written as
+                # `$entry.numerator -eq 'miko'` first, which meant the one entry that
+                # most needed the check - the one with no numerator at all - was the one
+                # entry it did not check. Measured on a hand-built ledger carrying all
+                # three historical defects: five problems reported, and the
+                # `int_loop/miko: 1.0` row passed unnoticed.
+                #
+                # /miko is a self-ratio whenever miko is the numerator, and miko is the
+                # only column this harness ever uses as one. Treating a missing
+                # numerator as 'unknown, therefore maybe miko' is the safe reading.
+                $numeratorIsMiko = ($entry.numerator -eq 'miko') -or (-not $entry.numerator)
+                $selfRatios = if ($numeratorIsMiko) { @($ratioNames | Where-Object { $_ -match '/miko$' }) } else { @() }
+                if ($selfRatios.Count -gt 0) {
+                    # $selfRatios[0], not $selfRatios: a one-element array indexes to its
+                    # element in PowerShell, but a one-element result from Where-Object can
+                    # arrive as a bare string, and "($selfRatios)" then prints the string's
+                    # character at the index - measured: "(i)" for "int_loop/miko".
+                    $example = @($selfRatios)[0]
+                    $verifyProblems.Add("${entryName}: $($selfRatios.Count) ratio(s) compare the numerator against itself (e.g. $example)")
+                }
+                $badValue = @($ratioNames | Where-Object {
+                        $v = $entry.ratios.$_
+                        $null -eq $v -or [double]$v -le 0
+                    })
+                if ($badValue.Count -gt 0) { $verifyProblems.Add("${entryName}: $($badValue.Count) ratio(s) are not positive numbers") }
+            }
+            Write-Host ("  entry {0}" -f $entryName)
+            Write-Host ("    platform {0}   recorded {1}   rounds {2}   load {3}%" -f `
+                    $entry.platform, $entry.recordedAt, $entry.rounds, $entry.machineLoad)
+            Write-Host ("    source {0}   attested {1}   numerator {2}" -f `
+                    $entry.source, $(if ($entry.attested -eq $false) { 'NO' } else { 'yes' }), $entry.numerator)
+            if ($entry.scope) { Write-Host ("    scope: {0}" -f $entry.scope) }
+            if ($entry.ratios) {
+                Write-Host ("    {0} ratio(s)" -f $entry.ratios.PSObject.Properties.Name.Count)
+            }
+            # An unattested entry is a mechanism test, and saying so here is the whole
+            # point of stamping it: a reader must not mistake it for a baseline.
+            if ($entry.attested -eq $false) {
+                Write-Host '    NOT A BASELINE: recorded above the load limit; valid for checking the file, not the numbers'
+            }
+        }
+    }
+
+    Write-Host ''
+    if ($verifyProblems.Count -gt 0) {
+        foreach ($problem in $verifyProblems) { Write-Host "xlang: LEDGER PROBLEM $problem" }
+        Write-Host "xlang: $($verifyProblems.Count) problem(s) in the ledger"
+        exit 1
+    }
+    Write-Host 'xlang: ledger is readable and correctly shaped'
+    Write-Host 'xlang: this says nothing about whether the numbers are still accurate - that needs < 10% load and a full sweep'
+    exit 0
+}
 # ---------------------------------------------------------------- machine load
 # A reading taken on a busy machine is not wrong, it is about a different machine.
 # Measured on this host: one full run at LoadPercentage 51 produced within-run spreads
@@ -308,8 +429,14 @@ try {
     # reported as one.
 }
 if ($null -ne $machineLoad) {
+    # 30% for a gating run, 10% for recording a baseline (see the -Record block below).
+    # Two questions with different lifetimes, so deliberately not one parameter: a
+    # baseline is quoted for months and must come from the quietest condition
+    # available; a judgement only has to be right about today, and the +/-10% tolerance
+    # already absorbs some noise.
     if ($machineLoad -ge 30) {
         Write-Host "bench-xlang: WARNING machine load is $machineLoad% - these readings are not comparable to a quiet-host baseline"
+        Write-Host '  (gating tolerates 30%; recording a baseline requires < 10% - see -Record)'
         if ($StrictQuiet) {
             Write-Host 'bench-xlang: -StrictQuiet was given, so a loaded machine is not a valid measurement'
             exit 78
@@ -375,6 +502,7 @@ $samples = @{}
 foreach ($bench in $benchmarks) {
     foreach ($column in $columns) { $samples["$($bench.Name)/$column"] = New-Object System.Collections.Generic.List[double] }
 }
+
 
 $exitFailures = New-Object System.Collections.Generic.List[string]
 $ratioMeasured = -not $SkipRatios
@@ -591,6 +719,19 @@ if ($ratioMeasured -and ($report.Count -gt 0)) {
         # pins the jitter as the standard, and every later quiet run then looks like an
         # improvement.
         #
+        # TWO LOAD THRESHOLDS, AND THEY ARE NOT THE SAME NUMBER ON PURPOSE.
+        #
+        #   10% here    a baseline is written once and quoted for months. It has to come
+        #               from the quietest condition available, because everything later
+        #               is measured against it.
+        #   30% below   gating a single run. The +/-10% tolerance already absorbs some
+        #               noise, and a judgement only has to be right about today.
+        #
+        # Collapsing them into one parameter would destroy one of the two: at 10% almost
+        # every everyday run would be refused, and at 30% the baseline would be recorded
+        # under load and the tolerance would then be describing that load. Two questions
+        # with different lifetimes get different answers.
+        #
         # -RecordLoadOverride exists so the MERGE code path can be exercised on a host
         # that is never quiet. It is not a convenience: a ledger written under it is
         # stamped unattested and says so, because a baseline recorded at 91% load is a
@@ -598,8 +739,11 @@ if ($ratioMeasured -and ($report.Count -gt 0)) {
         # real one without knowing who ran it.
         $recordLoadLimit = if ($RecordLoadOverride) { 100 } else { 10 }
         if ($null -ne $machineLoad -and $machineLoad -ge $recordLoadLimit) {
-            Write-Host "bench-xlang: REFUSING to record: machine load is $machineLoad% (a baseline needs < $recordLoadLimit%)"
+            # The gap is printed, not just the verdict: "needs < 10%, current 43%" tells
+            # the reader whether to wait 30 seconds or give up and use another host.
+            Write-Host "bench-xlang: REFUSING to record: machine load is $machineLoad%, a baseline needs < $recordLoadLimit%"
             Write-Host '  a baseline recorded under load pins the load as the standard'
+            Write-Host '  (a single gating run tolerates up to 30%; a baseline is held to 10% because it is quoted for months)'
             exit 1
         }
         if ($RecordLoadOverride) {

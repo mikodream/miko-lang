@@ -333,11 +333,25 @@ comparable.
 
 | condition | why | how it is checked |
 |---|---|---|
-| host load **< 10%** | a reading taken on a busy machine is a reading about a different machine - not false, just not comparable | `bench-xlang.ps1` warns above 30%, `-StrictQuiet` exits 78, `-Record` refuses above 10% |
+| host load **< 30%** to judge, **< 10%** to record | a reading taken on a busy machine is a reading about a different machine - not false, just not comparable | `bench-xlang.ps1` warns above 30% and `-StrictQuiet` exits 78; `-Record` refuses above 10% |
 | all five columns built at their declared levels | a table about a tier nobody ships | H4, against `out/xlang/build.json` |
 | every benchmark clears 10x its own start-up floor | below that the number is mostly the loader | H3 |
 | one interleaved round, one machine | cross-round absolute values are not comparable; only ratios measured inside one interleaved round are | the loop structure, and H5's ordering record |
 
+**Two load thresholds, and why they are not one number.** Recording a baseline requires
+**< 10%**; judging a single run tolerates **< 30%**. A baseline is written once and
+quoted for months, so it has to come from the quietest condition available; a judgement
+only has to be right about today, and the tolerance already absorbs some noise.
+Collapsing them into one parameter would destroy one of the two: at 10% almost every
+everyday run would be refused, and at 30% the baseline would be recorded under load and
+the tolerance would then be describing that load.
+
+**Verifying the ledger is a different question from verifying the numbers.**
+`-VerifyOnly` reads the ledger and checks its shape without timing anything, so it
+answers "is the file readable and correctly formed" at any load. "Are the numbers still
+accurate" needs a quiet host and a full sweep. Running one to answer the other means a
+busy host reports "not verified", which is indistinguishable from "the ledger was never
+written".
 **Measured on the machine this was developed on (a developer laptop running an agent
 session and a browser):**
 
@@ -370,3 +384,5 @@ unstable.
 that grows to cover a loaded host describes a loaded host forever, and every later
 quiet run then passes by default. Either wait for quiet, or accept that you measured a
 busy machine and label the reading as such.
+
+
