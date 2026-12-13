@@ -411,6 +411,34 @@ fn ir_type_for(ty: string): string {
     // a Miko type name and the IR type a `char` lowers to, so passing it through would make a
     // declared i32 a real 32-bit value - a width change that belongs to a separate, ordered step,
     // not to the change that teaches this backend to tell a character from an integer.
+    // A Miko-level `ptr` is NOT the same word as the `ptr` this backend uses for a
+    // string, and it must not be spelled the same before this point.
+    //
+    // In this backend `ptr` is a spelling of `string` at the IR level. Eight sites
+    // branch on `ty == "ptr"` and every one of them means "this is a managed string":
+    //
+    //   2230  p + q          -> miko_str_concat
+    //   2274  p == q         -> miko_str_cmp
+    //   2557  print(p)       -> miko_print_str
+    //   2617  len(p)         -> refusal wording
+    //   2635  len(p)         -> refusal wording
+    //   2773  len(p)         -> refusal wording
+    //   3633  let p: ptr;    -> the empty managed string, not null
+    //   4042  return p;      -> ret ptr null (this one is right for both)
+    //
+    // Those eight are not bugs to be repaired; they are a vocabulary in which `ptr`
+    // already means string. Renaming all eight would be eight edits to working code in
+    // the same change that introduces a second meaning for the same word. So the new
+    // meaning arrives under a different tag and never gets the old word: a Miko `ptr`
+    // is tagged "miko_ptr" on the way in and becomes IR `ptr` only here.
+    //
+    // Without the tag, `p == q` would reach site 2274 and call miko_str_cmp, which
+    // reads miko_str_len(ptr), which returns the eight bytes BEFORE the pointer as a
+    // length. The program would compile, run, exit 0, and answer from unrelated
+    // memory. Same failure family as T100 and T110.
+    if t == "miko_ptr" {
+        return "ptr";
+    }
     if t == "ptr" || t == "i1" || t == "i8" || t == "i16" || t == "i64"
         || t == "double" || t == "float" || t == "void" {
         return t;
@@ -1611,6 +1639,18 @@ fn miko_type_for_table(table: string, ty: string): string {
     if normalize_type_text(ty) == "char" {
         return "char";
     }
+    // The one place a declared Miko type becomes a backend type, so the one place the
+    // `ptr` tag has to be applied.
+    //
+    // A declared `ptr` is tagged "miko_ptr" and only becomes IR `ptr` inside
+    // ir_type_for. Everything that reads a type out of the symbol table - the eight
+    // string sites listed there, and every `.ty` comparison in this file - therefore
+    // sees "miko_ptr" and does not mistake it for the "ptr" that means string. Both
+    // spellings reach LLVM as `ptr`; they differ in this file's vocabulary, which is
+    // where the difference matters.
+    if normalize_type_text(ty) == "ptr" {
+        return "miko_ptr";
+    }
     return ir_type_for_table(table, ty);
 }
 
@@ -2271,6 +2311,24 @@ fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): E
         return EmitResult { state: s2, value: t2.name, ty: "f64" };
     }
     if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+        // A Miko `ptr` compares as an ADDRESS: icmp on the IR pointer itself.
+        //
+        // This must come before the `ptr` (meaning string) branch below and before the
+        // coerce_i64 fallback at the end of this block. Both would mishandle it: the
+        // string branch calls miko_str_cmp, which reads the eight bytes before the
+        // pointer as a length; the fallback coerces to i64 and emits `icmp eq i64 %t`
+        // on an operand that is an IR `ptr`, which clang rejects with
+        // "'%t2' defined with type 'ptr' but expected 'i64'".
+        //
+        // Only == and != reach here for two pointers, and that is enforced in the type
+        // checker rather than by omitting cases: two addresses have no defined order in
+        // C, and giving them one in Miko would endorse something the C layer leaves
+        // undefined.
+        if left.ty == "miko_ptr" && right.ty == "miko_ptr" {
+            let t: NameResult = st_new_temp(state);
+            let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " ptr " + left.value + ", " + right.value);
+            return EmitResult { state: s, value: t.name, ty: "i1" };
+        }
         if left.ty == "ptr" && right.ty == "ptr" {
             let t: NameResult = st_new_temp(state);
             let cmp: GenState = st_emit(t.state, t.name + " = call i32 @miko_str_cmp(ptr " + left.value + ", ptr " + right.value + ")");
@@ -3636,6 +3694,20 @@ fn undefined_default_for(state: GenState, ty: string): ZeroResult {
         // operation reads.
         let empty: NameResult = intern_string(state, "\"\"");
         return ZeroResult { state: empty.state, value: empty.name };
+    }
+    // A Miko-level `ptr` zeroes to LLVM null, NOT to the empty managed string.
+    //
+    // The `ptr`/`string` branch directly above exists because "a null ptr is not a
+    // miko string: len(null) would dereference the eight bytes before the pointer" -
+    // its own comment says so. A Miko `ptr` is the other case: it is not a managed
+    // string, nothing may call miko_str_len on it, and null is both the correct zero
+    // and the only value that makes `let p: ptr; let q: ptr; p == q` answer true
+    // without touching memory.
+    //
+    // This branch is why the tag has to exist: `miko_ptr` reaches here as its own
+    // word, so the string branch above never sees it.
+    if ty == "miko_ptr" {
+        return ZeroResult { state: state, value: "null" };
     }
     if ty == "i1" {
         return ZeroResult { state: state, value: "false" };

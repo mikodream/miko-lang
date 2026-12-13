@@ -138,6 +138,8 @@ std::string Type::name() const {
         return "bool";
     case TypeKind::String:
         return "string";
+    case TypeKind::Ptr:
+        return "ptr";
     case TypeKind::Struct:
     case TypeKind::Enum:
         return structName_;
@@ -233,6 +235,13 @@ Type Type::fromName(const std::string& name) {
     }
     if (name == "string") {
         return Type(TypeKind::String);
+    }
+    // `ptr` is a raw address: no implicit conversion in either direction with a
+    // number, a bool, a char or a string. Named here so the type exists; the
+    // refusal side needs no entry because canImplicitlyConvert enumerates the
+    // conversions it permits and falls through to `return false` for the rest.
+    if (name == "ptr") {
+        return Type(TypeKind::Ptr);
     }
 
     return Type::structOf(name);

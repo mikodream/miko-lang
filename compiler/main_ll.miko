@@ -1435,6 +1435,15 @@ fn tc_is_primitive(name: string): bool {
     if name == "bool" || name == "string" || name == "char" || name == "void" {
         return true;
     }
+    // `ptr` is a primitive but is deliberately NOT in tc_is_numeric below. It names
+    // an address, and an address is not a number: if it joined the numeric group,
+    // tc_compatible's `tc_is_numeric(have) && tc_is_numeric(want)` branch would make
+    // every pointer silently interchangeable with every integer, and every address
+    // bug in a program would then look like arithmetic. See docs/T88_PLAN_FFI_PTR.md
+    // §1.2 and the S1-B criterion in §5.
+    if name == "ptr" {
+        return true;
+    }
     return false;
 }
 
@@ -1492,6 +1501,24 @@ fn tc_compatible(have: string, want: string): bool {
     }
     if have == want {
         return true;
+    }
+    // `ptr` converts to and from nothing but itself, and the refusal has to come
+    // BEFORE the numeric branch below.
+    //
+    // `ptr` is in tc_is_primitive but not tc_is_numeric, so the numeric branch would
+    // not accept it anyway - but relying on that is exactly the kind of "it happens
+    // to work" that the i64 -> i32 narrowing relied on before T78. This branch says
+    // it outright, so a later edit that adds `ptr` to tc_is_numeric cannot quietly
+    // turn it into an integer.
+    //
+    // Refused in both directions on purpose. `ptr -> i64` loses the fact that the
+    // value is an address; `i64 -> ptr` invents one. And `ptr <-> string` is the
+    // worst of the four: both lower to LLVM `ptr`, so it would look correct in the IR
+    // while a bare pointer reached miko_str_len, which reads the eight bytes before
+    // the pointer as a length. Compiling, running, and answering from unrelated
+    // memory is the failure shape this project has spent the session removing.
+    if have == "ptr" || want == "ptr" {
+        return false;
     }
     // Narrowing is refused before the permissive branch below can accept it.
     if have == "i64" && want == "i32" {
@@ -3299,11 +3326,88 @@ fn check_types(tree: string): string {
             if subscript != "" {
                 return at_node(subscript, tree, i);
             }
+            let printed = tc_check_print_payload(payload, locals);
+            if printed != "" {
+                return at_node(printed, tree, i);
+            }
         }
 
         i = imp_next_line(tree, i);
     }
     return "";
+}
+
+// `print` of a `ptr` is refused, and the message names the type.
+//
+// A new type that can be printed by accident will eventually be printed by accident.
+// Before this rule, `let p: ptr; print(p);` was ACCEPTED by self and lowered to
+// `call void @miko_print_i64(i64 %t1)` where %t1 is an IR `ptr` - a call whose
+// argument type does not match its declaration. Nothing rejected it at the type
+// level; it fell through print's dispatch to the coerce_i64 fallback, which is
+// documented as the branch for "everything else".
+//
+// The design question - should printing an address be legal - is answered NO, and
+// the reason is that there is nothing to print. A managed `string` prints its bytes,
+// an integer prints its value, but an address has no representation this language
+// defines: printing the number would hand the reader a value that changes between
+// runs (ASLR), which reads like data and is not. A program that wants an address as
+// a number will have to ask for it explicitly once a conversion exists.
+//
+// A `string` is unaffected: it reaches print's own branch long before any coercion,
+// and this rule only fires on the declared type `ptr`.
+fn tc_check_print_payload(payload: string, locals: string): string {
+    let n = len(payload);
+    let word = "print";
+    let m = len(word);
+    if n < m + 2 {
+        return "";
+    }
+    if substring(payload, 0, m) != word {
+        return "";
+    }
+    let open = tc_skip_space(payload, m);
+    if open >= n || char_at(payload, open) != '(' {
+        return "";
+    }
+    let close = tc_match_paren(payload, open);
+    if close <= open {
+        return "";
+    }
+    let inner = trim_line(substring(payload, open + 1, close - open - 1));
+    // Only a bare name is claimed. `print(a + b)` and `print(f(x))` are typed by the
+    // rules that already own expressions, and claiming them here would report the
+    // wrong reason for an error they describe better.
+    if !tc_is_bare_name(inner) {
+        return "";
+    }
+    let ty = tc_lookup_local(locals, inner);
+    if ty == "ptr" {
+        return "cannot print a value of type 'ptr': an address has no defined textual form";
+    }
+    return "";
+}
+
+// Whether `text` is exactly one identifier: letters, digits and underscores, not
+// starting with a digit.
+fn tc_is_bare_name(text: string): bool {
+    let n = len(text);
+    if n == 0 {
+        return false;
+    }
+    if !tc_is_word_char(char_at(text, 0)) {
+        return false;
+    }
+    if char_at(text, 0) >= '0' && char_at(text, 0) <= '9' {
+        return false;
+    }
+    let i: i64 = 1;
+    while i < n {
+        if !tc_is_word_char(char_at(text, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
 }
 
 // Binds a message to the node that caused it, so report_error can point at the

@@ -312,6 +312,12 @@ private:
             return llvm::Type::getInt1Ty(context_);
         case TypeKind::String:
             return llvm::PointerType::get(context_, 0);
+        case TypeKind::Ptr:
+            // A raw address lowers to the same LLVM type a string does, and that
+            // coincidence is exactly why the two must not be interconvertible: the
+            // IR cannot tell them apart, so only the type checker can. See
+            // canImplicitlyConvert, which refuses both directions.
+            return llvm::PointerType::get(context_, 0);
         case TypeKind::Enum:
             return llvm::Type::getInt32Ty(context_);
         case TypeKind::Vec:
@@ -352,6 +358,14 @@ private:
         }
         if (type.kind() == TypeKind::String) {
             return createManagedString("");
+        }
+        // A raw pointer zeroes to LLVM null, NOT to the empty managed string. The
+        // string branch above exists because a null pointer is not a miko string -
+        // miko_str_len would read the eight bytes before it - so a `ptr` must not
+        // take that branch. Null is both the correct zero and the only value for
+        // which `let p: ptr; let q: ptr; p == q` is true without touching memory.
+        if (type.kind() == TypeKind::Ptr) {
+            return llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0));
         }
         throw std::runtime_error("cannot create default value for type '" + type.name() + "'");
     }
@@ -1680,6 +1694,26 @@ private:
         if ((op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=")
             && left.type.kind() == TypeKind::String && right.type.kind() == TypeKind::String) {
             return emitStringCompare(op, left.value, right.value);
+        }
+
+        // Two raw addresses compare as addresses: icmp on the pointers themselves.
+        //
+        // This sits ABOVE commonType rather than inside it, mirroring how string is
+        // handled one block up, for the same reason: commonType is a numeric-promotion
+        // function, and a pointer comparison is not a numeric operation. Routing `ptr`
+        // through commonType made it fall into that function's non-numeric rejection
+        // (`!left.isNumeric()` -> Unknown), after which this builder's isUnknown guard
+        // threw "operator '==' cannot be lowered for 'ptr' and 'ptr'".
+        //
+        // Keeping commonType ignorant of `ptr` also keeps it honest: the one job it has
+        // is choosing a wider numeric type, and there is no widening between two
+        // addresses. Only == and != are offered here, matching the type checker, which
+        // refuses `<` and friends on ptr because two addresses have no defined order in
+        // C. That refusal lives in the front ends, so this branch never sees them.
+        if ((op == "==" || op == "!=")
+            && left.type.kind() == TypeKind::Ptr && right.type.kind() == TypeKind::Ptr) {
+            if (op == "==") return {builder_.CreateICmpEQ(left.value, right.value), Type(TypeKind::Bool)};
+            return {builder_.CreateICmpNE(left.value, right.value), Type(TypeKind::Bool)};
         }
 
         Type type = commonType(left.type, right.type);
