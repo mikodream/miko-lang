@@ -1,0 +1,118 @@
+// H5: classification takes a BYTE, and char_at gives you a byte. code_point is the
+// missing step that turns a byte index into a Unicode code point.
+//
+// THE DEFECT, STATED IN THE UNIT THAT IS WRONG. Every classifier in core.string takes
+// an i64. The natural way to get one is char_at - but char_at is a BYTE index, so for
+// any multibyte character it hands over a lead or continuation byte, not a code point:
+//
+//     char_at("\xE4\xB8\xAD", 0) == 0xE4   (228)   not U+4E2D (20013)
+//     is_alpha_char(228)         == false          and it stays false, because 228 is
+//                                                  not a letter BYTE, it is part of one
+//
+// That is not "the classifier is too narrow" - no byte value is a CJK letter, so no
+// widening of the byte range can fix it. The unit of the ARGUMENT was wrong, and the
+// fix is to give the caller the right unit rather than to change the classifier.
+//
+// WHY THIS CASE DOES NOT ASSERT is_alpha_char(code_point(...)) == true.
+// code_point("中", 0) == 20013 now, and 20013 is U+4E2D, which Unicode classes as a
+// letter. But is_alpha_char only knows ASCII, so that expression is STILL false and
+// will remain false until someone ships Letter category tables. Asserting `false`
+// would enshrine a wrong answer; asserting `true` would be a test that cannot pass.
+// So this case asserts the DECODING (which is now correct and is the actual fix) and
+// records the classification consequence on its own row, named for what it is.
+//
+// THE NO-DISCRIMINATION ROWS. The ASCII rows (C1-C4) are identical before and after
+// this change, because ASCII is one byte per character and byte index == code point.
+// They are here as regression guards and are labelled as such - they are the cells a
+// careless reading would treat as the evidence, and they separate nothing.
+//
+// THE SUCCESSFUL-BUT-WRONG ROW. A1/A2: is_alpha_char(228) and is_alpha_char(233)
+// return a well-typed `false` with no error and no exception. This is the H5 analogue
+// of H3's len_is_width: nothing crashes, the value is wrong, and only an assertion
+// that knows what the value SHOULD be will catch it. That is why A3 decodes the same
+// character first and shows the two numbers side by side.
+//
+// vec-free: code_point uses len/char_at only, so this runs on all three engines.
+import core.string as string;
+
+fn row(tag: string, cp: i64): string {
+    return tag + "=" + to_string_i64(cp);
+}
+
+fn main() {
+    // --- The successful-but-wrong rows -------------------------------------------
+    // A1: the byte char_at actually returns, printed as a number so the reader can see
+    // it is 228 and not 20013. Before this fix and after, this row is the same - and
+    // that is the point: the byte was never the bug, using it as a code point was.
+    // A1
+    print(row("A1_byte_of_zhong", char_at("\xE4\xB8\xAD", 0)));
+    // A2: classifying that byte. A well-typed false. Wrong, and silently so.
+    // A2
+    print("A2_alpha_of_byte=" + to_string_bool(string.is_alpha_char(char_at("\xE4\xB8\xAD", 0))));
+
+    // --- The fix: decode first ---------------------------------------------------
+    // A3: the actual code point. This is the number the defect is about.
+    // A3
+    print(row("A3_cp_of_zhong", string.code_point("\xE4\xB8\xAD", 0)));
+    // A4: two-byte Latin-1.
+    // A4
+    print(row("A4_cp_of_e_acute", string.code_point("\xC3\xA9", 0)));
+    // A5: four-byte, outside the BMP. The decoder handles it; to_string_char cannot.
+    // A5
+    print(row("A5_cp_of_emoji", string.code_point("\xF0\x9F\x98\x80", 0)));
+    // A6: a Cyrillic character, three different byte lengths in one string.
+    // A6
+    print(row("A6_cp_of_cyrillic_a", string.code_point("\xD0\xB0", 0)));
+
+    // --- The consequence, named honestly -----------------------------------------
+    // A7: classification after correct decoding. STILL false, because is_alpha_char is
+    // ASCII-only by decision. This row exists so nobody reads A3 as "classification
+    // fixed" - it records the remaining gap in the one place a reader will look.
+    // A7
+    print("A7_alpha_of_codepoint_still_ascii_only=" + to_string_bool(string.is_alpha_char(string.code_point("\xE4\xB8\xAD", 0))));
+    // A8: and the ASCII path still works through the same decoder. This shows the
+    // decoder is not breaking the case that already worked.
+    // A8
+    print("A8_alpha_of_ascii_via_codepoint=" + to_string_bool(string.is_alpha_char(string.code_point("A", 0))));
+
+    // --- Walking a string by character -------------------------------------------
+    // A9: code_point_advance gives the next BYTE index, so a loop can step over
+    // characters rather than bytes. For "中x" that is 0 -> 3 -> 4.
+    // A9
+    let s: string = "\xE4\xB8\xADx";
+    let i: i64 = 0;
+    let walked: i64 = 0;
+    let count: i64 = 0;
+    while i < len(s) {
+        walked = walked + string.code_point(s, i);
+        count = count + 1;
+        i = string.code_point_advance(s, i);
+    }
+    print("A9_walk_count=" + to_string_i64(count) + "|sum=" + to_string_i64(walked));
+    // A10: the walk must land on every character start, so the count equals
+    // utf8_char_count. If code_point_advance were wrong, these two would disagree.
+    // A10
+    print("A10_walk_agrees_with_utf8_char_count=" + to_string_bool(count == string.utf8_char_count(s)));
+
+    // --- Bounds ------------------------------------------------------------------
+    // A11: out of range is -1, matching utf8_char_count's sentinel for "no valid
+    // answer". A caller who forgets the bounds check gets a value no code point has.
+    // A11
+    print("A11_oor=" + to_string_i64(string.code_point(s, 99)) + "|neg=" + to_string_i64(string.code_point(s, -1)));
+    // A12: on an empty string, index 0 is already out of range.
+    // A12
+    print("A12_empty=" + to_string_i64(string.code_point("", 0)));
+
+    // --- No-discrimination rows: ASCII, identical before and after ---------------
+    // C1-C4 are the regression guards. ASCII is one byte per character, so byte index
+    // and code point coincide and this whole change is invisible to them. They are
+    // labelled C, not A, precisely so a reader does not mistake them for evidence.
+    // C1
+    print("C1_ascii_digit=" + to_string_bool(string.is_digit_char(55)));
+    // C2
+    print("C2_ascii_upper=" + to_string_bool(string.is_alpha_char(65)));
+    // C3
+    print("C3_ascii_lower=" + to_string_bool(string.is_alpha_char(97)));
+    // C4
+    print("C4_cp_of_ascii=" + to_string_i64(string.code_point("A", 0)));
+}

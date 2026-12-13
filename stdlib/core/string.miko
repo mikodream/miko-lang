@@ -76,6 +76,79 @@ pub fn is_alpha_char(code: i64): bool {
     return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
+// code_point returns the Unicode code point of the character starting at BYTE index `at`,
+// or -1 when `at` is negative or past the end of the string.
+//
+// WHY THIS EXISTS (H5). Every classifier in this module above takes an i64, and callers
+// reach for char_at to get one - but char_at is a BYTE index, so classifying a multibyte
+// character "by character" is wrong by construction: char_at("\xE4\xB8\xAD", 0) is 0xE4,
+// not U+4E2D. This function is the missing step, and it is the reason the module can
+// offer correct code point access without changing any existing signature.
+//
+// THE ARGUMENT UNIT IS BYTES, DELIBERATELY. `at` is the same unit as char_at's index, so
+// this composes with the API a caller already knows: you walk a string with
+// `at = at + code_point_advance(...)`, or simply at indexes you get from a byte scan. It
+// is NOT a character index; there is no O(1) character index in a UTF-8 string and this
+// function does not pretend otherwise.
+//
+// -1 IS THE SENTINEL, matching utf8_char_count, which returns -1 for input that has no
+// defined code point count. One convention for "no valid answer" rather than two. It also
+// means a caller who forgets the bounds check gets a value no real code point can produce,
+// where 0 would read as U+0000 and pass unnoticed.
+//
+// IT DOES NOT REJECT MALFORMED UTF-8. The decoder underneath (code_point_at) is the one
+// reverse and pad_* use, and it is deliberately structural: overlong forms, surrogates and
+// values above U+10FFFF are not detected, so a malformed sequence yields some number
+// rather than an error. That is the same boundary is_valid_utf8 documents, and
+// tests/diff/55 asserts it. Call is_valid_utf8 first when the distinction matters.
+//
+// WHAT A CODER SHOULD NOT BUILD ON THIS: it is a READER. It does not tell you how many
+// bytes the character occupied - use code_point_advance for that, so the two questions
+// stay separate instead of one function answering both badly.
+pub fn code_point(text: string, at: i64): i64 {
+    if at < 0 || at >= len(text) {
+        return -1;
+    }
+    return code_point_at(text, at, code_point_step(text, at));
+}
+
+// code_point_advance returns the BYTE index of the character after the one starting at
+// `at`, so a caller can walk a string one character at a time:
+//
+//     let i: i64 = 0;
+//     while i < len(s) {
+//         let cp = code_point(s, i);
+//         ...
+//         i = code_point_advance(s, i);
+//     }
+//
+// It never returns a step smaller than 1, so the loop above always terminates - that is
+// what makes trimming safe on invalid UTF-8 (see code_point_step, which this wraps).
+// Out of range returns len(text), which ends the loop rather than spinning.
+//
+// This exists so that callers do not need code_point_step, whose return value is a
+// character LENGTH and means nothing outside the traversal. Exposing that pair was
+// rejected in the T106 proposal for exactly this reason: it publishes a two-call protocol
+// whose intermediate value has no meaning to anyone who has not read the decoder.
+pub fn code_point_advance(text: string, at: i64): i64 {
+    let text_len = len(text);
+    if at < 0 {
+        return 0;
+    }
+    if at >= text_len {
+        return text_len;
+    }
+    let step = code_point_step(text, at);
+    if step < 1 {
+        return at + 1;
+    }
+    let next = at + step;
+    if next > text_len {
+        return text_len;
+    }
+    return next;
+}
+
 pub fn trim_start(text: string): string {
     let start: i64 = 0;
     let text_len = len(text);

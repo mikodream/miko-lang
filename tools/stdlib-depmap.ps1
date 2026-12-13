@@ -29,6 +29,25 @@
 # (Precedent: tools/lib/miko-compiler-find.ps1 exists because six harnesses each carried a
 # private copy of a path list and all six were wrong.)
 #
+# A GENERATED ARTIFACT'S -Check MUST BE VALIDATED IN A FRESH CLONE, NOT IN THE AUTHOR'S TREE
+# ---------------------------------------------------------------------------------------
+# This is a project-wide rule, and this tool is where it was learned. -Check passed here for
+# three runs and was still wrong: the committed blob is LF (`.gitattributes` declares
+# `* text=auto eol=lf`) while ConvertTo-Json emits CRLF, and on the author's Windows tree the
+# working copy happened to be CRLF too, so the two sides matched for a reason that had nothing
+# to do with the artifact being correct. A fresh clone materialises the blob as LF on disk and
+# -Check failed with exit 1. Measured: an LF-only copy of the map failed before the fix.
+#
+# The general shape: "it works here" can be a property of the AUTHOR'S ENVIRONMENT rather than
+# of the artifact - git autocrlf, path length, temp directory. Two-sided fix, both required:
+#   * write LF, so the artifact is the thing git will store;
+#   * normalise BOTH sides to LF before comparing, so an autocrlf reader is not punished.
+# Writing LF alone leaves autocrlf readers broken; normalising alone leaves the artifact wrong.
+#
+# So: before claiming a -Check gate works, run it in a clone that has never seen your tree.
+# The author's tree cannot falsify this class of defect, which is exactly why it needs a
+# different environment and not a fifth identical run.
+#
 # WHY BOTH ENGINES ARE COMPILED
 # -----------------------------
 # The same source function reaches DIFFERENT C symbols per engine. Measured:
@@ -228,6 +247,8 @@ function Get-ProbeSpecs {
         @('string', 'is_space_char', '32', 'bool'),
         @('string', 'is_digit_char', '53', 'bool'),
         @('string', 'is_alpha_char', '97', 'bool'),
+        @('string', 'code_point', '"ab", 0', 'i64'),
+        @('string', 'code_point_advance', '"ab", 0', 'i64'),
         @('string', 'trim_start', '" a"', 'string'),
         @('string', 'trim_end', '"a "', 'string'),
         @('string', 'trim', '" a "', 'string'),
@@ -402,6 +423,43 @@ function Build-Map {
 
     $consumers = Get-ExternalConsumers -Root $Root
     $specs = Get-ProbeSpecs
+
+    # COVERAGE GATE. The probe table above is hand-written (Miko has no reflection, and a
+    # wrong argument type would fail for the wrong reason and be counted as "unavailable"),
+    # so it CANNOT discover a new export on its own. Measured: adding code_point and
+    # code_point_advance to string.miko left this tool reporting 62 exports while the tree
+    # had 64 - it silently dropped both. A map that under-reports its own population is the
+    # same failure as a criterion that cannot go red, so refuse to run instead.
+    #
+    # Enumerate the real exports from source and require the probe table to cover them
+    # exactly. A new function makes this red until someone adds a probe, which is the whole
+    # point: the author has to say what a correct call looks like.
+    $declared = @{}
+    foreach ($f in Get-ChildItem (Join-Path $Root 'stdlib/core') -Filter '*.miko') {
+        $mod = $f.BaseName
+        $raw = [regex]::Replace((Get-Content $f.FullName -Raw), '(?m)//.*$', '')
+        foreach ($m in [regex]::Matches($raw, '(?m)^\s*pub\s+fn\s+([A-Za-z0-9_]+)\s*\(')) {
+            $declared["$mod.$($m.Groups[1].Value)"] = $true
+        }
+    }
+    $probed = @{}
+    foreach ($sp in $specs) { $probed["$($sp.Module).$($sp.Fn)"] = $true }
+    $missing = @($declared.Keys | Where-Object { -not $probed.ContainsKey($_) } | Sort-Object)
+    $stale = @($probed.Keys | Where-Object { -not $declared.ContainsKey($_) } | Sort-Object)
+    if ($missing.Count -gt 0) {
+        Write-Host "stdlib-depmap: FAIL $($missing.Count) exported function(s) have no probe: $($missing -join ', ')"
+        Write-Host '  The probe table is hand-written because Miko has no reflection, so a new export'
+        Write-Host '  is invisible to it. Add an entry to Get-ProbeSpecs saying what a correct call'
+        Write-Host '  looks like, then re-run. Refusing rather than reporting a smaller map.'
+        return @{ Ready = $false }
+    }
+    if ($stale.Count -gt 0) {
+        Write-Host "stdlib-depmap: FAIL $($stale.Count) probe(s) name a function that no longer exists: $($stale -join ', ')"
+        Write-Host '  A deleted export leaves a probe measuring a function that is gone. Remove the entry.'
+        return @{ Ready = $false }
+    }
+    Write-Host ("stdlib-depmap: coverage ok ({0} exports, {0} probes)" -f $declared.Count)
+
     $rows = New-Object System.Collections.ArrayList
 
     foreach ($sp in $specs) {

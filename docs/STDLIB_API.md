@@ -54,6 +54,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | **`pad_start(s, width, pad)` / `pad_end(s, width, pad)`** | **码点** | `width=6` 时补到 6 个码点（8 字节） | 同左 | **`width` 是码点数，不是字节数** |
 | **`trim(s)` / `trim_start(s)` / `trim_end(s)`** | **码点**（分类单位） | 两端剥到第一个非空白 | 同左 | 剪的是**码点**；空格集合是 Unicode `White_Space`。见 §"`is_space_char` 的语义变更" |
 | **`is_space_char(cp)`** | **码点**（参数语义，H3 起） | — | — | **参数是码点，不是字节。`char_at` 的返回值不能直接传进来** |
+| `code_point(s, at)` / `code_point_advance(s, at)` | **入参字节 / 出参码点 或 字节** | — | — | H5 起。`at` 与 `char_at` 同为**字节**索引；`code_point` 出码点，`code_point_advance` 出下一个**字节**索引。见 §"分类的单位" |
 | `split` / `join` / `replace` / `index_of` 等 | 字节（只做整串匹配，不切割字符） | — | — | 多字节序列要么整体匹配要么整体不匹配，对 UTF-8 透明 |
 
 ### `split` 不吸收 `\r`，`trim_end` 吸收（H7）
@@ -90,6 +91,45 @@ let line: string = trim_end(parts[i]);      // 吸收 \r
 2. **没有 `lines()`，且短期内不会有。** `lines(): vec<string>` 会继承 `vec` 的 tier-B 边界（自举后端不可用，见能力矩阵），而 `trim_end` 组合已经解决了问题。若将来 `vec` tier B 关闭，`lines()` 才值得加。
 
 **为什么这不是缺陷而是边界**：`split` 的契约是"按给定分隔符切"。要求它同时吸收 `\r` 会让它无法按需保留行尾 —— 那才是丢能力。这一条由 `tests/diff/350_h7_split_cr_absorbed` 守护（`[backends=interp,cpp-llvm]`，vec 返回值）。
+
+### 分类的单位：`code_point` / `code_point_advance`（H5）
+
+**`char_at` 是字节索引，所以"逐字符分类"按构造就是错的。**
+
+```
+char_at("中", 0)            == 228      ← 0xE4，首字节
+is_alpha_char(228)          == false    ← 而且永远是 false
+code_point("中", 0)         == 20013    ← U+4E2D，真正的码点
+```
+
+**没有任何字节值能表达 CJK 字母**，所以这不是"集合太窄"——补多少字节范围都修不好。错的是**实参的单位**。修法是给调用方正确的单位，而不是改分类函数的判据。
+
+新增两个函数（**纯增量**，不改任何现有签名）：
+
+| 函数 | 返回 | 说明 |
+|---|---|---|
+| `code_point(s, at)` | `i64` | `at` 处字符的码点；`at` 越界或为负返回 **`-1`** |
+| `code_point_advance(s, at)` | `i64` | 下一个字符的**字节索引**，用于逐字符遍历 |
+
+```miko
+let i: i64 = 0;
+while i < len(s) {
+    let cp = code_point(s, i);        // 这个字符的码点
+    i = code_point_advance(s, i);     // 跳到下一个字符
+}
+```
+
+**`at` 的单位是字节，和 `char_at` 一致** —— 所以它和用户已经会的 API 组合得起来。它**不是**字符下标：UTF-8 字符串没有 O(1) 的字符下标，这个函数也不假装有。
+
+**`-1` 是哨兵值**，与 `utf8_char_count` 对"无定义答案"返回 `-1` 是同一个约定（一个约定，不是一个模块两套）。顺带的好处：忘了做越界检查的调用方会拿到一个任何码点都产生不了的值，而 `0` 会被读成 U+0000 悄悄混过去。
+
+**它不拒绝畸形 UTF-8。** 底层解码器（`code_point_at`）就是 `reverse` 和 `pad_*` 用的那个，故意只做结构检查：overlong、代理区、超 U+10FFFF 都不检测，所以畸形序列会给出某个数字而不是报错。这与 `is_valid_utf8` 声明的边界相同（`tests/diff/55` 钉着）。要区分就先调 `is_valid_utf8`。
+
+**为什么没有暴露 `code_point_at` / `code_point_step` 那一对**：`code_point_at(text, start, step)` 要求调用方先调 `code_point_step` 拿 `step`，于是公开一个**其接口假设调用方已经调用过一个私有函数**的函数。而且 `step` 是"这个字符占几个字节"，只在遍历内部有意义。所以：私有那对留着给 `trim` 用，公开面只给 `code_point` 与 `code_point_advance`。若将来确实需要字节级控制，正确的形状是 `code_point_advance`（返回下一个索引），而不是重新导出 `code_point_step`。
+
+**`is_alpha_char` / `is_digit_char` 的单位没有变，这是决定不是遗漏。** 变成码点感知需要 Unicode 字母类别表——那是几千个带洞的区间，而码点感知后 `is_alpha_char(233)`（é）**仍然是 `false`**，也就是错得一样，却看起来像修过了。用原地改单位换一次 H3 那样的 API 断裂、而不换来任何正确性，是最差的交易。所以：ASCII-only 保持不变，`code_point` 提供工具，真正的字母表要等 T107（`to_string_code_point`）与它之后的表工作。
+
+守护：`tests/diff/351_h5_classify_units`（`[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言）。
 
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
 

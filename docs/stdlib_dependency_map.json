@@ -58,21 +58,21 @@
   ],
   "summary": {
     "cpp-llvm": {
-      "exports": 62,
-      "available": 62,
+      "exports": 64,
+      "available": 64,
       "unavailable": 0,
       "transitively_pure": 18,
       "impure_libc_only": 1,
-      "impure_own_only": 36,
+      "impure_own_only": 38,
       "impure_both": 7
     },
     "self-llvm": {
-      "exports": 62,
-      "available": 42,
+      "exports": 64,
+      "available": 44,
       "unavailable": 20,
       "transitively_pure": 14,
       "impure_libc_only": 0,
-      "impure_own_only": 28,
+      "impure_own_only": 30,
       "impure_both": 0
     }
   },
@@ -1597,6 +1597,154 @@
     },
     {
       "module": "core.string",
+      "function": "code_point",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/351_h5_classify_units.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "code_point",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/351_h5_classify_units.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "code_point_advance",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/351_h5_classify_units.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "code_point_advance",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/351_h5_classify_units.miko"
+      ]
+    },
+    {
+      "module": "core.string",
       "function": "contains",
       "engine": "cpp-llvm",
       "available": true,
@@ -1791,7 +1939,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/351_h5_classify_units.miko"
       ]
     },
     {
@@ -1806,7 +1955,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/351_h5_classify_units.miko"
       ]
     },
     {
@@ -1821,7 +1971,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/351_h5_classify_units.miko"
       ]
     },
     {
@@ -1836,7 +1987,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/351_h5_classify_units.miko"
       ]
     },
     {
@@ -1900,6 +2052,7 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "tests/diff/101_h3_trim_space_set.miko",
+        "tests/diff/350_h7_split_cr_absorbed.miko",
         "tests/diff/55_utf8_validate_v0_structural_only.miko"
       ]
     },
@@ -1938,6 +2091,7 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "tests/diff/101_h3_trim_space_set.miko",
+        "tests/diff/350_h7_split_cr_absorbed.miko",
         "tests/diff/55_utf8_validate_v0_structural_only.miko"
       ]
     },
@@ -2709,7 +2863,8 @@
       "reaches_libc": true,
       "reaches_own_runtime": true,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/350_h7_split_cr_absorbed.miko"
       ]
     },
     {
@@ -2724,7 +2879,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/350_h7_split_cr_absorbed.miko"
       ]
     },
     {
@@ -3086,7 +3242,8 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
-        "tests/diff/102_h3_trim_ascii_control.miko"
+        "tests/diff/102_h3_trim_ascii_control.miko",
+        "tests/diff/350_h7_split_cr_absorbed.miko"
       ]
     },
     {
@@ -3132,7 +3289,8 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
-        "tests/diff/102_h3_trim_ascii_control.miko"
+        "tests/diff/102_h3_trim_ascii_control.miko",
+        "tests/diff/350_h7_split_cr_absorbed.miko"
       ]
     },
     {
@@ -3366,6 +3524,7 @@
         "tests/diff/101_h3_trim_space_set.miko",
         "tests/diff/102_h3_trim_ascii_control.miko",
         "tests/diff/103_h3_trim_invariants.miko",
+        "tests/diff/351_h5_classify_units.miko",
         "tests/diff/55_utf8_validate_v0_structural_only.miko",
         "tests/diff/97_pad_width_codepoints.miko",
         "tests/diff/98_pad_width_ascii_control.miko",
@@ -3409,6 +3568,7 @@
         "tests/diff/101_h3_trim_space_set.miko",
         "tests/diff/102_h3_trim_ascii_control.miko",
         "tests/diff/103_h3_trim_invariants.miko",
+        "tests/diff/351_h5_classify_units.miko",
         "tests/diff/55_utf8_validate_v0_structural_only.miko",
         "tests/diff/97_pad_width_codepoints.miko",
         "tests/diff/98_pad_width_ascii_control.miko",
