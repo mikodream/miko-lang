@@ -120,10 +120,13 @@ stdlib 团队的依赖图给出的量化面：运行时 **160 定义 / 69 static
 | **T100** | self 静默丢弃 `Invalid` 记号：十个字节给出逐字节相同的 IR，`a & b` 编译成 `false` | frontend | **✅ 完成 `2e31c8f`** | **已发布** |
 | **T88** | **`ptr` 类型（✅ Stage 1 `ebd3d42`）→ `extern fn` 声明（进行中）→ extern codegen** | frontend | 写运行时的唯一闸门 | **Stage 2 进行中** |
 | **T4c** | `commonType` 同类型短路先于非数值拒绝 —— **咬过两次**（`enum`、`ptr`），第二次让一张评审表出现错格 | frontend | **T88 之后第一项** |
-| **T89** | self 后端 `vec<T>` codegen（Stage A 八操作 + 修好自举回归） | runtime | stdlib 62 导出里 20 个被 `vec` 卡死 | **S1–S3 完成，待提交** |
+| **T89** | self 后端 **tier A `vec<T>` codegen**（八操作） | runtime | **✅ 完成 `da81cf6`**。self 与 interp 逐字节一致（3/20/30）；tier B/C 诊断逐字未变；T111 UNDEFINED=0 | **已发布** |
+| **T109** | **vec API 三引擎真值表** —— `vec_len`/`vec_get` 是 self 认、cpp 不认的名字（Lead 在复核时一分钟内撞到）；`vec_pop` 有实现但无结果类型 | runtime | 需先出表再决定删还是补。Lead 倾向把 `vec_len`/`vec_get` 从 self 删除 | **S4** |
+| **T110** | **`vec_pop`/`vec_get` 结果类型缺失**：`let s: string = vec_pop(v)` 在 `vec<i32>` 上 self 接受、cpp 拒绝 | runtime | 与 T109 同族，一起做 | **S4** |
+| **T108** | **`f64` 数组下标在 self 被接受**（`%t5` defined with type double but expected i64），cpp 拒绝 | frontend | `check_types` 的下标分支问的是 `tc_is_numeric`；与 T4c 同族，归 frontend | **T4c 之后** |
 | **T111** | **`--self` 产物里「被调用但无 `define` 也无 `declare`」的模块局部符号数必须为 0** | runtime | 本轮实测：修复前精确指出 `codegen_ll__tc_vec_elem_type` 一个符号；30 秒，不需链接、不需 SDK | **新，工具已交付** |
 | **T93** | self 对**大程序**发出的 DWARF 被 clang 整段丢弃 | runtime | 383 define 全带 `!dbg`，**55 个函数体零位置**（原 54，S1 新增 1 且团队自己报告） | **T89 之后** |
-| **T110** | **未闭合字符串报告 `success`、写 `.ll`、退出 0** | frontend | 与 T100 同族，从另一条路逃出空失败通道。比 T100 更糟：它宣布坏产物为成功 | **T88 之后** |
+| **T112** | **未闭合字符串报告 `success`、写 `.ll`、退出 0** | frontend | 与 T100 同族，从另一条路逃出空失败通道。比 T100 更糟：它宣布坏产物为成功 | **T88 之后** |
 | **T86b** | `f32` 一元负号发非法 IR（`sub i64 0, %float`） | runtime | 与已修的 T86 同源 | 待 |
 
 | # | 任务 | 团队 | 说明 | 状态 |
