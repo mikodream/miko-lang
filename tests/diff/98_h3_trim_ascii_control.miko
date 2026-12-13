@@ -1,0 +1,72 @@
+// The control group for 97: trim on pure ASCII, using only the whitespace the
+// current set already accepts.
+//
+// WHY THIS FILE EXISTS. 97 asserts that trim changes. A case whose every cell flips
+// cannot tell "the right cells changed" from "everything changed": an implementation
+// that trims everything, or trims nothing, or damages multibyte text, would all be
+// compatible with a discriminating case. This file is what makes 97 informative.
+//
+// WHY ONLY {9, 10, 13, 32}. These four are trimmed today and must still be trimmed
+// after the change, so every row here is identical before and after - character for
+// character. That is the property being pinned.
+//
+// WHAT IS DELIBERATELY ABSENT: \x0B (VT) and \x0C (FF). They are ASCII and they are
+// single-byte, which makes them look like they belong here - but they are precisely
+// what this change fixes, so they MOVE (3 -> 1). Putting them in this file would make
+// a "control" that is red before the fix, which proves nothing about not breaking
+// things. They live in 97 as A1/A2.
+//
+// This is the same lesson as 99 vs 97: a regression guard and a defect witness are
+// different claims. The rule for admitting a row here is a measured "identical before
+// and after", not a judgement that the shape looks stable.
+import core.string as string;
+
+fn cell(text: string): string {
+    return "[" + text + "]";
+}
+
+fn main() {
+    // The ordinary case: spaces both sides.
+    print(cell(string.trim("   a   ")));
+
+    // Each of the four accepted characters, alone and combined.
+    print(cell(string.trim("\ta\t")));
+    print(cell(string.trim("\na\n")));
+    print(cell(string.trim("\ra\r")));
+    print(cell(string.trim(" \t\r\n a \r\n\t ")));
+
+    // trim_start and trim_end individually, so a fix applied to only one end shows.
+    print(cell(string.trim_start("   a   ")));
+    print(cell(string.trim_end("   a   ")));
+    print(cell(string.trim_start("\t\ta")));
+    print(cell(string.trim_end("a\t\t")));
+
+    // Nothing to trim.
+    print(cell(string.trim("abc")));
+    print(cell(string.trim("a b")));
+    print(cell(string.trim("a")));
+
+    // Everything is whitespace.
+    print(cell(string.trim("   ")));
+    print(cell(string.trim("\t\n\r ")));
+
+    // Empty input.
+    print(cell(string.trim("")));
+    print(cell(string.trim_start("")));
+    print(cell(string.trim_end("")));
+
+    // Interior whitespace is not touched - trim only removes from the ends.
+    // Length and a boolean rather than the text itself: the text contains a real
+    // newline, and printing it would put two physical lines in the output for one
+    // assertion, which makes the case's expected file unable to say what it means.
+    let inner = string.trim("  a\tb\r\nc  ");
+    print(to_string_i64(len(inner)) + "|" + to_string_bool(inner == "a\tb\r\nc"));
+
+    // The lengths, so the byte-level shape is pinned as well as the content.
+    let t = string.trim("  ab  ");
+    print(to_string_i64(len(t)));
+    print(to_string_i64(string.utf8_char_count(t)));
+
+    // On ASCII the two length units must agree, before and after.
+    print(to_string_bool(len(t) == string.utf8_char_count(t)));
+}

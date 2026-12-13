@@ -52,6 +52,8 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | `utf8_char_count(s)` | **码点** | `2` | `3` | 字符数；非法输入返回 `-1` |
 | `reverse(s)` | **码点** | `文中` | `cba` | 反转换的是字符 |
 | **`pad_start(s, width, pad)` / `pad_end(s, width, pad)`** | **码点** | `width=6` 时补到 6 个码点（8 字节） | 同左 | **`width` 是码点数，不是字节数** |
+| **`trim(s)` / `trim_start(s)` / `trim_end(s)`** | **码点**（分类单位） | 两端剥到第一个非空白 | 同左 | 剪的是**码点**；空格集合是 Unicode `White_Space`。见 §"`is_space_char` 的语义变更" |
+| **`is_space_char(cp)`** | **码点**（参数语义，H3 起） | — | — | **参数是码点，不是字节。`char_at` 的返回值不能直接传进来** |
 | `split` / `join` / `replace` / `index_of` 等 | 字节（只做整串匹配，不切割字符） | — | — | 多字节序列要么整体匹配要么整体不匹配，对 UTF-8 透明 |
 
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
@@ -71,6 +73,52 @@ utf8_char_count(pad_start("中", 6, " ")) == 6     # 码点 = 请求的宽度
 **非法 UTF-8 输入**：`pad_*` 的契约是**已定义长度、未定义内容**。它退化为按字节计数（`is_valid_utf8(s) == false` ⇒ `utf8_char_count` 返回 `-1` ⇒ 回退到 `len`），因此**不崩、不越界、长度可预测**，但**不承诺码点语义**。`tests/diff/99_pad_width_invariants` 只断言长度，不断言内容。
 
 *边界说明*：`is_valid_utf8` 只做**结构**检查，overlong（`E0 80 80`）、代理区（`ED A0 80`）、超 U+10FFFF（`F4 90 80 80`）**都被它接受**（`stdlib/core/string.miko` 的注释与 `tests/diff/55` 均如此声明）。这些是**合法输入**，走码点规则。
+
+### `is_space_char` 的语义变更（H3，**这是一次语义变更，不只是修 bug**）
+
+**变更内容**：`is_space_char(code: i64)` 的**参数含义**从「一个字节值（0..255）」改为「一个 Unicode 码点」。名字与类型签名都没变，**变了的是那个 `i64` 装的是什么**。
+
+**为什么必须变，而不是"把字节集合补大"**：按字节补会**破坏 UTF-8**。实测（三引擎一致）：
+
+| 做法 | `trim_end("a" + NBSP)` 的结果 | 合法? |
+|---|---|---|
+| 按字节（把 `160` 加进集合） | `a\xC2` —— 尾字节 `A0` 被剥掉，留下无续字节的首字节 `C2` | **否**（`is_valid_utf8` = false） |
+| 按码点 | `a` | 是 |
+
+而且**没有任何字节值集合能表达"空白"**：NBSP = `C2 A0`（要加的是**续字节** `0xA0`）；U+3000 = `E3 80 80`（三个字节没有一个是空格专用）；U+0085 = `C2 85`（要加 `0x85`，而 `0x85` 又是西里尔 `U+0445`（`D1 85`）的续字节 —— 实测两者都是合法字符）。**空白是码点属性，在字节层面与普通字符的字节重叠。**
+
+**受影响的调用方**：
+
+| 谁 | 影响 |
+|---|---|
+| `trim` / `trim_start` / `trim_end`（本模块内） | **已同步改**，改为先解码再分类。H3 之前它们传 `char_at(...)` 的字节值 |
+| **外部调用方** | **若你现在写 `is_space_char(char_at(s, i))`，行为会变。**`char_at` 返回的是字节；对多字节字符，那些字节值现在**不再**被当作空白（除了真落在集合里的）。正确写法是先解码码点 |
+
+**`char_at` 的返回值不能直接传给 `is_space_char`。** 这是本条最需要记住的一句。`char_at` 是字节索引（既定设计，不改），`is_space_char` 收码点。
+
+**集合是 Unicode `White_Space`，全部 25 个码点**：
+
+```
+U+0009..U+000D   (9..13)      TAB LF VT FF CR
+U+0020           (32)         SPACE
+U+0085           (133)        NEL
+U+00A0           (160)        NBSP
+U+1680           (5760)       OGHAM SPACE MARK
+U+2000..U+200A   (8192..8202) EN QUAD .. HAIR SPACE
+U+2028           (8232)       LINE SEPARATOR
+U+2029           (8233)       PARAGRAPH SEPARATOR
+U+202F           (8239)       NARROW NO-BREAK SPACE
+U+205F           (8287)       MEDIUM MATHEMATICAL SPACE
+U+3000           (12288)      IDEOGRAPHIC SPACE
+```
+
+**不含**（`tests/diff/99_h3_trim_invariants` 断言它们**不被**裁）：`U+FEFF`（BOM/ZWNBSP，不是空白）、`U+180E`（Unicode 6.3 起不再是空白）、`U+200B`（零宽空格，不是 `White_Space`）。
+
+**为什么不选"只补常见几个"**：那个子集**没有出处** —— 它回答不了"`U+2007` 呢？`U+202F` 呢？"（后者是法语标点前的窄不换行空格）。而它的成本优势是**零**：全集和子集都是同一行区间判断。
+
+**非法 UTF-8 输入**：判据是 `is_valid_utf8(s) == false`。`trim*` 的步长按 1 字节前进/后退，保证**终止、不越界**；契约是**已定义长度、未定义内容**，`tests/diff/99` 只断言长度。**不在 `trim` 里抛错**（纯 Miko 无错误通道）。
+
+**验收证据**：`tests/diff/97_h3_trim_space_set`（判别，改前 12/13 红）、`98_h3_trim_ascii_control`（ASCII 对照，改前改后**逐字节相同**）、`99_h3_trim_invariants`（不变量，改前改后都绿）。三引擎逐字节一致。
 
 
 

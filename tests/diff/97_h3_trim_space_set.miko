@@ -1,0 +1,97 @@
+// H3: trim must classify CODE POINTS, not bytes, and its space set is Unicode
+// White_Space - not the four byte values it accepts today.
+//
+// WHY BYTES CANNOT WORK. This is not "the set is too small"; it is "a byte-level
+// rule cannot express whitespace at all, and the obvious byte-level fix CORRUPTS
+// valid UTF-8". Measured, all three engines agreeing:
+//
+//   NBSP   U+00A0 = C2 A0     the byte that must be added is A0, a CONTINUATION byte
+//   U+3000        = E3 80 80  none of its three bytes is space-specific
+//   U+0085 NEL    = C2 85     the byte to add is 85 - which is also the second byte
+//                             of U+0445 (D1 85), a Cyrillic letter that must not be
+//                             trimmed. Both were measured present and valid.
+//
+// So "add 0xA0 to is_space_char" makes trim_end("a" + NBSP) strip the trailing A0
+// and leave the lead byte C2 with no continuation: the result is not valid UTF-8.
+// That is the same shape as T20's `reverse` - a function that eats valid UTF-8 and
+// returns bytes that are not a string. A5 below is the row that pins it.
+//
+// WHY THE ROWS THAT LOOK OBVIOUS ARE NOT THE DISCRIMINATORS. A1 (VT) and A2 (FF) are
+// SINGLE-BYTE characters, so a byte rule and a code point rule both fix them. They
+// are here because the audit recorded them, not because they separate the two
+// designs. The rows with discriminating power are the multibyte ones: A3, A4, A6, A7,
+// A8 - and A5, which asserts validity rather than length.
+//
+// THE POSITIVE CONTROL. CRLF is measured first and asserted to still trim to 1. It
+// proves byte 13 in the current set is doing real work and that trim already handles
+// Windows line endings correctly, so H3 is a deliberately narrow set rather than
+// "newline was forgotten".
+//
+// vec-free: trim uses only substring/char_at/concatenation, so this runs on all three
+// engines. That is what makes these failures one defect in stdlib/core/string.miko
+// rather than three backend defects.
+import core.string as string;
+
+fn row(tag: string, ok: bool, out: string): string {
+    return tag + "=" + to_string_bool(ok)
+        + "|len=" + to_string_i64(len(out))
+        + "|cp=" + to_string_i64(string.utf8_char_count(out))
+        + "|valid=" + to_string_bool(string.is_valid_utf8(out));
+}
+
+fn main() {
+    // The positive control: CRLF must trim to "a" before and after this change.
+    // It is NOT a defect witness; it is the row that says the existing set is
+    // deliberate.
+    // C1
+    print(row("C1_CRLF", string.trim("\r\na\r\n") == "a", string.trim("\r\na\r\n")));
+
+    // A1-A2: single-byte whitespace missing from the current set. Both byte and code
+    // point rules fix these, so they are audit coverage, not discriminators.
+    // A1
+    print(row("A1_VT", string.trim("\x0Ba\x0B") == "a", string.trim("\x0Ba\x0B")));
+    // A2
+    print(row("A2_FF", string.trim("\x0Ca\x0C") == "a", string.trim("\x0Ca\x0C")));
+
+    // A3-A4: the audit's multibyte cells. A byte rule cannot reach these at all.
+    // A3
+    print(row("A3_NBSP", string.trim("\xC2\xA0a\xC2\xA0") == "a", string.trim("\xC2\xA0a\xC2\xA0")));
+    // A4
+    print(row("A4_U3000", string.trim("\xE3\x80\x80a\xE3\x80\x80") == "a", string.trim("\xE3\x80\x80a\xE3\x80\x80")));
+
+    // A5: the row that kills the byte-level fix. It asserts CONTENT and VALIDITY.
+    // Before the fix this returns "a\xC2\xA0" (untrimmed); after, "a". Under a
+    // byte-level rule it would return "a\xC2" - invalid UTF-8 - and valid=false.
+    // A5
+    print(row("A5_a_NBSP", string.trim("a\xC2\xA0") == "a", string.trim("a\xC2\xA0")));
+
+    // A6-A8: further White_Space members that are multibyte. A rule that only added
+    // "the obvious four" would miss these and still be wrong.
+    // A6
+    print(row("A6_U2028", string.trim("\xE2\x80\xA8a\xE2\x80\xA8") == "a", string.trim("\xE2\x80\xA8a\xE2\x80\xA8")));
+    // A7: U+0085 NEL - its continuation byte is 85, which also ends U+0445.
+    // A7
+    print(row("A7_NEL", string.trim("\xC2\x85a\xC2\x85") == "a", string.trim("\xC2\x85a\xC2\x85")));
+    // A8: U+202F narrow no-break space, common before French punctuation.
+    // A8
+    print(row("A8_U202F", string.trim("\xE2\x80\xAFa\xE2\x80\xAF") == "a", string.trim("\xE2\x80\xAFa\xE2\x80\xAF")));
+
+    // A9: trim_start and trim_end must agree with trim on a mixed case: multibyte
+    // space on one side, ASCII on the other. Catches a fix applied to only one end.
+    // A9
+    let mixed = "\xC2\xA0 \t a \t \xC2\xA0";
+    print(row("A9_mixed", string.trim(mixed) == "a", string.trim(mixed)));
+
+    // A10: U+2000 EN QUAD, the first of the U+2000..U+200A run. A range check that
+    // got the bounds wrong (e.g. 2001..2009) would fail here or at U+200A.
+    // A10
+    print(row("A10_U2000", string.trim("\xE2\x80\x80a\xE2\x80\x80") == "a", string.trim("\xE2\x80\x80a\xE2\x80\x80")));
+    // A11: U+200A HAIR SPACE, the last of the run.
+    // A11
+    print(row("A11_U200A", string.trim("\xE2\x80\x8Aa\xE2\x80\x8A") == "a", string.trim("\xE2\x80\x8Aa\xE2\x80\x8A")));
+
+    // The contract, stated in the unit that matters: trimming is about code points.
+    // `len` before and after, for the NBSP cell: 5 bytes -> 1 byte, 3 code points -> 1.
+    let nb = string.trim("\xC2\xA0a\xC2\xA0");
+    print("nb_len=" + to_string_i64(len(nb)) + "|nb_cp=" + to_string_i64(string.utf8_char_count(nb)));
+}

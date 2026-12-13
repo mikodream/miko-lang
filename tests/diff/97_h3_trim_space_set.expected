@@ -1,0 +1,14 @@
+[backends=interp,cpp-llvm,self-llvm]
+C1_CRLF=true|len=1|cp=1|valid=true
+A1_VT=true|len=1|cp=1|valid=true
+A2_FF=true|len=1|cp=1|valid=true
+A3_NBSP=true|len=1|cp=1|valid=true
+A4_U3000=true|len=1|cp=1|valid=true
+A5_a_NBSP=true|len=1|cp=1|valid=true
+A6_U2028=true|len=1|cp=1|valid=true
+A7_NEL=true|len=1|cp=1|valid=true
+A8_U202F=true|len=1|cp=1|valid=true
+A9_mixed=true|len=1|cp=1|valid=true
+A10_U2000=true|len=1|cp=1|valid=true
+A11_U200A=true|len=1|cp=1|valid=true
+nb_len=1|nb_cp=1

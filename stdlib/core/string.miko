@@ -35,10 +35,39 @@ pub fn index_of(text: string, needle: string): i64 {
     return str_index_of(text, needle);
 }
 
+// is_space_char answers "is this CODE POINT whitespace", not "is this BYTE whitspace".
+//
+// THE UNIT CHANGED, and that is a semantic change, not a bug fix. The name and the
+// i64 parameter are unchanged; what the parameter means changed from a byte value in
+// 0..255 to a Unicode code point. char_at returns a BYTE, so char_at(...) must no
+// longer be passed in directly - use code_point_at, which is what trim_start and
+// trim_end now do. See docs/STDLIB_API.md for the equivalence table.
+//
+// WHY BYTE VALUES COULD NOT SIMPLY BE EXTENDED. This is the reason the set is defined
+// on code points at all: trimming NBSP (C2 A0) at the byte level strips the trailing
+// A0, leaving a lead byte C2 with no continuation byte - a string that is no longer
+// valid UTF-8. Measured, all three engines agreeing. Nor is there a byte value that
+// could be added to fix it: U+0085 (C2 85) would need 0x85, which is also the second
+// byte of U+0445 (D1 85). Whitespace is a property of code points, and at the byte
+// level it overlaps the bytes of ordinary characters.
+//
+// THE SET IS Unicode White_Space, all 25 code points, not "the common ones". A subset
+// has no provenance - it cannot answer why U+2007 or U+202F is missing - and it buys
+// nothing: this is one range check either way. Deliberately NOT included: U+FEFF (a
+// byte-order mark, not whitespace) and U+180E (White_Space until Unicode 6.3, not
+// since). tests/diff/99 asserts both stay untrimmed.
 pub fn is_space_char(code: i64): bool {
-    return code == 32 || code == 9 || code == 10 || code == 13;
+    return code == 32 || (code >= 9 && code <= 13) || code == 133 || code == 160
+        || code == 5760 || (code >= 8192 && code <= 8202) || code == 8232
+        || code == 8233 || code == 8239 || code == 8287 || code == 12288;
 }
 
+// NOTE the difference in unit from is_space_char above, which takes a code point since
+// H3. is_digit_char and is_alpha_char still take a BYTE value in 0..255, so they accept
+// char_at(...) directly. That inconsistency is deliberate and temporary: making these
+// code-point aware is H5, a separate task, and changing their unit here would put two
+// unrelated semantic changes under one defect name. Read the parameter of each one
+// before passing a char_at result.
 pub fn is_digit_char(code: i64): bool {
     return code >= 48 && code <= 57;
 }
@@ -51,9 +80,9 @@ pub fn trim_start(text: string): string {
     let start: i64 = 0;
     let text_len = len(text);
     while start < text_len {
-        let code = char_at(text, start);
-        if is_space_char(code) {
-            start = start + 1;
+        let step = code_point_step(text, start);
+        if is_space_char(code_point_at(text, start, step)) {
+            start = start + step;
         } else {
             return substring(text, start, text_len - start);
         }
@@ -61,13 +90,20 @@ pub fn trim_start(text: string): string {
     return "";
 }
 
+// trim_end walks backwards, so it cannot know the sequence length without first
+// finding where the character starts - the same backward scan `reverse` uses. Stepping
+// back over continuation bytes to the lead byte, then decoding, is what keeps a
+// multibyte space from being chopped in half.
 pub fn trim_end(text: string): string {
-    let text_len = len(text);
-    let end = text_len;
+    let end: i64 = len(text);
     while end > 0 {
-        let code = char_at(text, end - 1);
-        if is_space_char(code) {
-            end = end - 1;
+        let start: i64 = end - 1;
+        while start > 0 && is_continuation_byte(byte_at(text, start)) {
+            start = start - 1;
+        }
+        let step: i64 = end - start;
+        if is_space_char(code_point_at(text, start, step)) {
+            end = start;
         } else {
             return substring(text, 0, end);
         }
@@ -211,6 +247,51 @@ fn sequence_length(one: string): i64 {
     if one >= "\xE0" && one <= "\xEF" { return 3; }
     if one >= "\xF0" && one <= "\xF4" { return 4; }
     return 0;
+}
+
+// How many bytes to advance to skip the character starting at `start`, never less than
+// 1 so that a caller always makes progress.
+//
+// The `1` fallback is what makes trimming terminate on invalid UTF-8: sequence_length
+// returns 0 for a byte that is neither ASCII nor a legal lead byte, and stepping by 0
+// would spin forever. Stepping by 1 is the defined behaviour for input that is not
+// UTF-8 - the result has a predictable length and an undefined body, and
+// tests/diff/99 asserts the length only.
+//
+// It also clips at the end of the string: a lead byte claiming 3 bytes with only 1 left
+// must not make the caller read past the last byte, because char_at exits on an
+// out-of-range index rather than returning something.
+fn code_point_step(text: string, start: i64): i64 {
+    let want = sequence_length(byte_at(text, start));
+    if want <= 0 { return 1; }
+    if start + want > len(text) { return len(text) - start; }
+    return want;
+}
+
+// The code point starting at `start`, given its byte length as returned by
+// code_point_step. Continuation bytes carry 6 payload bits each, so the value is
+// reassembled from the lead byte's remaining bits and each continuation's low six.
+//
+// This is the one piece of machinery this module did not have. reverse and pad_* move
+// over characters without ever needing to know their value; trim must know it in order
+// to classify. It is deliberately structural, matching is_valid_utf8's boundary: no
+// overlong, surrogate or above-U+10FFFF rejection here.
+//
+// A malformed sequence does not fail: the arithmetic still yields some number, which is
+// the "undefined body" of the invalid-input contract. What matters is that it cannot
+// read past the end, which code_point_step guarantees by clipping `step`.
+fn code_point_at(text: string, start: i64, step: i64): i64 {
+    let b0 = char_at(text, start);
+    if step <= 1 { return b0; }
+    if step == 2 {
+        return (b0 - 192) * 64 + (char_at(text, start + 1) - 128);
+    }
+    if step == 3 {
+        return (b0 - 224) * 4096 + (char_at(text, start + 1) - 128) * 64
+            + (char_at(text, start + 2) - 128);
+    }
+    return (b0 - 240) * 262144 + (char_at(text, start + 1) - 128) * 4096
+        + (char_at(text, start + 2) - 128) * 64 + (char_at(text, start + 3) - 128);
 }
 
 // Structural validation only: lead byte class, enough bytes left, and the right number

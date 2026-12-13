@@ -1,0 +1,100 @@
+// Regression guards for trim: every row here passes before the change and must pass
+// after it, unchanged.
+//
+// WHY SEPARATE FROM 97. 97 is a defect witness - every row is red before and green
+// after, and that flip is the evidence the defect is fixed. This file is the opposite
+// claim: each row is green both times, and its only job is to show the change did not
+// reach anything it should not have. A report that ran only the guards would look like
+// a report that proved the fix, so the two claims must not share a case name.
+//
+// ADMISSION RULE: a row enters here only with a measured "identical before and after".
+// Reasoning that a shape "cannot move" is not enough - that mistake is exactly how the
+// pad work ended up putting four rows in the wrong file.
+//
+// WHAT IS GUARDED, AND WHY EACH ONE IS NOT OBVIOUS:
+//
+//   FEFF / U+180E  These are the two characters most likely to be added by someone
+//                  building a space set from memory. U+FEFF is a byte-order mark, not
+//                  whitespace. U+180E was White_Space until Unicode 6.3 and is not any
+//                  more. Both must stay untrimmed; a set that includes them is wrong
+//                  even though it "looks more complete".
+//
+//   CJK / emoji    Multi-byte characters whose bytes overlap the ones a byte-level
+//                  rule would add. U+0445 (D1 85) shares byte 85 with U+0085 (C2 85);
+//                  if a rule accepted 85, this row would be damaged. It must survive.
+//
+//   invalid UTF-8  Defensive: trim falls back to stepping one byte at a time when
+//                  sequence_length returns 0, so it terminates without overrunning.
+//                  Asserted by LENGTH only, never by content - invalid input has a
+//                  defined length and an undefined body, and pinning the body would
+//                  freeze an accident into the specification. Same treatment as the
+//                  pad fallback.
+//
+// Note on the invalid rows: the boundary is is_valid_utf8(s) == false. Overlong forms
+// (E0 80 80), surrogates (ED A0 80) and above U+10FFFF (F4 90 80 80) are ACCEPTED by
+// this stdlib - a stated boundary asserted by tests/diff/55 - so they are valid input
+// here and are not used as invalid examples.
+import core.string as string;
+
+fn cell(text: string): string {
+    return "[" + text + "]";
+}
+
+fn len_of(text: string): string {
+    return to_string_i64(len(text)) + "|" + to_string_i64(string.utf8_char_count(text));
+}
+
+fn main() {
+    // Empty and whitespace-only inputs.
+    print(cell(string.trim("")));
+    print(cell(string.trim("   ")));
+    print(cell(string.trim("\t\n\r ")));
+
+    // No whitespace at all.
+    print(cell(string.trim("abc")));
+
+    // Interior whitespace survives: trim only touches the ends.
+    print(cell(string.trim("a b")));
+    // Printed as length + equality rather than as text: the content contains a real
+    // newline, and emitting it would produce two physical output lines for one
+    // assertion.
+    let inner = string.trim("  a\tb\r\nc  ");
+    print(to_string_i64(len(inner)) + "|" + to_string_bool(inner == "a\tb\r\nc"));
+
+    // CJK must not be trimmed, with and without ASCII padding around it.
+    print(cell(string.trim("中")));
+    print(cell(string.trim("  中  ")));
+    print(cell(string.trim("中文")));
+    print(cell(string.trim(" \t中文\t ")));
+
+    // U+0445 (Cyrillic ha, D1 85) shares its continuation byte with U+0085 (C2 85).
+    // A byte rule that accepted 0x85 would strip half of this character.
+    print(cell(string.trim("\xD1\x85")));
+    print(len_of(string.trim("\xD1\x85")));
+
+    // Emoji (4-byte sequences) must survive untouched.
+    print(cell(string.trim("🙂")));
+    print(cell(string.trim("  🙂  ")));
+
+    // U+FEFF (BOM / ZWNBSP) is NOT White_Space. A set built from memory often
+    // includes it; it must be left alone.
+    print(cell(string.trim("\xEF\xBB\xBF")));
+    print(cell(string.trim("\xEF\xBB\xBFa\xEF\xBB\xBF")));
+
+    // U+180E (Mongolian vowel separator) stopped being White_Space in Unicode 6.3.
+    print(cell(string.trim("\xE1\xA0\x8E")));
+    print(cell(string.trim("\xE1\xA0\x8Ea\xE1\xA0\x8E")));
+
+    // Invalid UTF-8: defined length, undefined content. Length only.
+    // "\xC2" is a truncated 2-byte sequence: is_valid_utf8 is false.
+    print(len_of(string.trim("\xC2")));
+    print(len_of(string.trim("\xC2a")));
+    print(len_of(string.trim("a\xC2")));
+    // "\x80" is a stray continuation byte on its own.
+    print(len_of(string.trim("\x80")));
+    print(len_of(string.trim("\x80a")));
+
+    // ASCII lengths agree in both units, before and after.
+    let t = string.trim("  ab  ");
+    print(to_string_bool(len(t) == string.utf8_char_count(t)));
+}

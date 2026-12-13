@@ -1,0 +1,22 @@
+[backends=interp,cpp-llvm,self-llvm]
+[a]
+[a]
+[a]
+[a]
+[a]
+[a   ]
+[   a]
+[a]
+[a]
+[abc]
+[a b]
+[a]
+[]
+[]
+[]
+[]
+[]
+6|true
+2
+2
+true
