@@ -163,7 +163,7 @@ stdlib 团队的依赖图给出的量化面：运行时 **160 定义 / 69 static
 | **T79** | 静态范围检查只覆盖正数半边 | frontend | **待** |
 | **T77** | `let sum = 0` 推断 i32 → 裁定 C：不改默认，写规格 + 给出口 | frontend | **文档已完成；用例待** |
 | **T73** | self 不拒绝同块 `let` 重名 | frontend | **待** |
-| **T4c** | `commonType` 同类型短路先于非数值拒绝 | frontend | 待 |
+| **T4c** | `commonType` 同类型短路先于非数值拒绝 —— **已咬过两次**：第一次 `enum`，第二次 `ptr`（T89 S1 的 cpp 列把 `ptr == ptr` 判成 `Unknown`）。**promoted：T88 之后 frontend 的第一项** | frontend | **下一项** |
 | **T19b/c** | 同首段模块体被丢弃 / 模块命名规则（台账 2 条绑在这） | frontend | 待 |
 | **T24** | `parser.miko` 的 `parse_program` 无失败通道 | frontend | 待 |
 | **T22** | 单行 `struct { x: i64 }` 解析失败 | frontend | 待裁 |
