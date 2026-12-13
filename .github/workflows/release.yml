@@ -181,6 +181,15 @@ jobs:
     name: ${{ matrix.name }}
     needs: version
     runs-on: ${{ matrix.os }}
+    # The job-level ceiling, and the reason it exists rather than being left to
+    # GitHub's six-hour default: a runner that is queued but never assigned, or a step
+    # that stalls, holds the release open and nothing distinguishes that from progress.
+    # Observed on v0.5.1-91, where one platform ran for 522 minutes of wall clock while
+    # the other five finished inside 18 and the release waited on it alone.
+    #
+    # 90 minutes against a measured 12 to 18 for the slowest platform that completed.
+    # The margin is for the platform whose LLVM installs from source.
+    timeout-minutes: 90
     env:
       MIKO_VERSION: ${{ needs.version.outputs.version }}
     strategy:
@@ -294,8 +303,20 @@ jobs:
 
       - name: Install LLVM (macOS x64)
         if: runner.os == 'macOS' && matrix.target == 'macos-x64'
+        # A ceiling, because a slow step and a stuck step look identical from the
+        # outside - and on the v0.5.1-91 run this step held the whole release for 55
+        # minutes while the other five platforms had already produced their archives.
+        #
+        # Twenty-five minutes is a ceiling chosen against the other platforms' measured
+        # cost (12 to 18 minutes from checkout to packaged archive), not against this
+        # step's own, which was never observed completing: every prior release ran it
+        # in an environment where Homebrew's LLVM was already resolved. What the number
+        # has to satisfy is that it fires before a wait becomes pointless and after
+        # normal work finishes. If it turns out to fire during a legitimate install, the
+        # response is to measure this step and raise it - not to remove it, because the
+        # failure mode it prevents is a release that never finishes.
+        timeout-minutes: 25
         run: |
-          set -euo pipefail
           brew install llvm zstd zlib
           prefix="$(brew --prefix llvm)"
           echo "LLVM_DIR=$prefix/lib/cmake/llvm" >> "$GITHUB_ENV"
