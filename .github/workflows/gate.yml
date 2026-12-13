@@ -22,6 +22,38 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_package_selfbootstrap:
+        description: 'Run the release-package self-bootstrap gate (T91, ~7 min of the Windows lane)'
+        required: false
+        default: false
+        type: boolean
+
+# Whether the T91 gate runs, and why it is opt-in at all.
+#
+# A test that costs 412 seconds on every push is a test people route around - and a 412-second
+# test that is silently excluded is worse than one that does not exist, because the exclusion
+# is invisible. So for the first period it runs only when asked for:
+#
+#   - a repository variable PACKAGE_SELFBOOTSTRAP, set once by a maintainer; or
+#   - the workflow_dispatch input above, for a one-off run.
+#
+# The point of the interval is to make the cost visible before it becomes permanent. When it
+# has run green repeatedly and the wall time is confirmed on the runner, promote it by flipping
+# the variable to true - which is a one-line change that shows up in this file's history rather
+# than a quiet edit to a step condition.
+#
+# What it asserts that nothing else does: the shipped package compiles itself with no src/ and
+# no C++ compiler reachable. tools/bootstrap.ps1 runs its ladder inside a full checkout, so a
+# change making the shipped compiler depend on either passes every other step in this file.
+#
+# Note for whoever runs it locally: TMP must not be the repository's out/tmp-env. The harness
+# resolves its package directory with Find-MikoPackageRoot (tools/lib/miko-package.ps1), which
+# refuses any location with a checkout above it - and tools/lib/miko-env.ps1 redirects TMP into
+# the checkout by design, so GetTempPath() lands inside it. That is why the harness does not use
+# GetTempPath(), and why MIKO_PACKAGE_ROOT exists as an override.
+env:
+  MIKO_PACKAGE_SELFBOOTSTRAP: ${{ vars.PACKAGE_SELFBOOTSTRAP || 'false' }}
 
 jobs:
   gate:
@@ -314,6 +346,55 @@ jobs:
           # still stops - it just says which of the two happened.
           if ($LASTEXITCODE -eq 78) { throw "dwarf check: the build environment is not ready (EX_CONFIG)" }
           if ($LASTEXITCODE -ne 0) { throw "dwarf check failed" }
+
+      # ---- T91: the release package compiles itself -------------------------------
+      #
+      # Opt-in for the first period. See the env block at the top of this file for the two ways
+      # to turn it on and the reason it is not unconditional.
+      #
+      # Not a duplicate of the bootstrap step above, and the difference is the point:
+      #   that step   runs inside a full checkout - src/ present, build-vs-llvm/ present, the
+      #               working directory is the repository, the start compiler is a C++ build.
+      #   this step   unpacks/assembles a release-shaped package OUTSIDE any checkout, proves no
+      #               ancestor is one, and runs three generations inside it.
+      # A change that made dist/miko.exe depend on src/ or on a C++ compiler passes every other
+      # step here and fails this one.
+      #
+      # Its own step rather than a ctest label in the existing loop, because that loop asserts
+      # no test may skip - and this one legitimately exits 78 when no C toolchain can be
+      # prepared. run-in-vs-env.ps1 supplies the toolchain and keeps 78 for "the environment is
+      # not ready", which the condition below turns into a visible skip with a reason rather
+      # than a silent pass.
+      - name: The release package compiles itself (T91)
+        if: ${{ env.MIKO_PACKAGE_SELFBOOTSTRAP == 'true' || inputs.run_package_selfbootstrap }}
+        shell: pwsh
+        run: |
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          # MIKO_PACKAGE_ROOT is set explicitly rather than left to the resolver: on a runner
+          # whose TMP is redirected (which is this project's own convention) the resolver would
+          # still find somewhere, but naming it makes the log say where 4.6 MB x3 of IR went.
+          $env:MIKO_PACKAGE_ROOT = Join-Path $env:RUNNER_TEMP 'miko-package'
+          pwsh -NoProfile -File tools\release-self-bootstrap.ps1 `
+            -RepoRoot . -SourceRepo . -Generations 3
+          $status = $LASTEXITCODE
+          $watch.Stop()
+          Write-Host ("[package-selfbootstrap] {0:N1}s" -f $watch.Elapsed.TotalSeconds)
+          if ($status -eq 78) {
+            # Not a skip that returns 0: a gate that cannot put itself in a position to answer
+            # has not answered, and this project has spent several rounds removing exactly this
+            # shape of green.
+            throw "the package self-bootstrap gate could not be set up (EX_CONFIG)"
+          }
+          if ($status -ne 0) { throw "the release package does not compile itself (exit $status)" }
+
+      - name: Note that T91 did not run
+        if: ${{ !(env.MIKO_PACKAGE_SELFBOOTSTRAP == 'true' || inputs.run_package_selfbootstrap) }}
+        shell: pwsh
+        run: |
+          # Stated out loud. An unrun gate that says nothing is indistinguishable from a gate
+          # that ran and passed, and the whole reason this project keeps finding defects behind
+          # green instruments is that distinction being left implicit.
+          Write-Host '::notice::T91 package self-bootstrap did not run (opt-in). Enable it with repository variable PACKAGE_SELFBOOTSTRAP=true, or workflow_dispatch input run_package_selfbootstrap=true.'
 
       # Two labels, both of them tests about the instruments rather than about the language:
       # `packaging` asks whether an installed prefix is complete and self-consistent, and

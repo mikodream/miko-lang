@@ -1520,6 +1520,130 @@ set_tests_properties(miko_checksums_detect_tampering PROPERTIES
     LABELS packaging
 )
 
+# ---- package self-bootstrap (T91) ------------------------------------------------
+#
+# "From a release package, Miko can compile Miko" is the project's headline claim, and until
+# this test nothing in the repository checked it: tools/bootstrap.ps1 runs its ladder inside a
+# full checkout, with src/ and a C++ compiler present. A change that made the shipped compiler
+# depend on either would pass every existing gate and break the one thing the project exists
+# for. The harness assembles a release-shaped package outside any checkout and runs three
+# generations inside it.
+#
+# On its OWN label, not `harness-selftest`, because that label's semantic is "needs no
+# compiler" - the two tests there run against a build tree alone. This one needs
+# dist/miko.exe and a C toolchain that can find its headers, so putting it in
+# `harness-selftest` would make a label that means one thing mean two, and the next reader
+# would filter for the cheap label and accidentally get the expensive test.
+#
+# 900 s, measured: 412 s on a current-artifact package, 420 s with TMP redirected into the
+# checkout. The floor is a little over 2x the measurement, so a slower runner does not turn
+# into a flake while a hang still ends the run.
+#
+# No SKIP_RETURN_CODE, following the rule stated above this block. The harness exits 78 when
+# the isolation check cannot be satisfied or no clang exists; through ctest-run.ps1 that
+# arrives as a failure carrying ENV_UNREADY and the fix, not as a silent skip that returns 0.
+add_test(NAME miko_package_selfbootstrap
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/release-self-bootstrap.ps1
+        -Next "build the self-hosted compiler and provide a C toolchain: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+        -SourceRepo ${CMAKE_CURRENT_SOURCE_DIR}
+        -Generations 3
+)
+set_tests_properties(miko_package_selfbootstrap PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 900
+    LABELS package-selfbootstrap
+)
+
+# The negative controls, on the same label. Cheap tier only by default (the isolation refusals,
+# milliseconds each): -Full adds NC-1, NC-3 and NC-4, which need a --self each and put the whole
+# suite over ten minutes. The cheap tier is not a weaker test - it is the tier whose cases are
+# all semantically-related refusals - but NC-4 is the isolation proof, so the file itself says
+# to run -Full before shipping a change to the gate.
+add_test(NAME miko_package_selfbootstrap_red
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/release-self-bootstrap-red-test.ps1
+        -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_package_selfbootstrap_red PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 1200
+    LABELS package-selfbootstrap
+)
+
+# The containment test: the gate must not assemble anything release.yml does not ship.
+# Registered on `harness-selftest` rather than with the gate above, because it needs nothing -
+# it parses release.yml and compares sets, in well under a second. A test whose cost is one
+# file read belongs with the other instrument tests.
+add_test(NAME miko_package_assembly_contains
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/package-assembly-contains-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_package_assembly_contains PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 120
+    LABELS harness-selftest
+)
+
+# T102: the shipped compiler must be able to report what it is, and package-check must notice
+# when it cannot.
+#
+# Separate from miko_package_check_goes_red above because that test's subject is a
+# `cmake --install` prefix, whose binary is the C++ driver - and the C++ driver answers
+# --version from a compile-time constant without opening any file. So it cannot exercise the
+# release package's provenance behaviour at all; a suite built on it would report the release
+# path as covered while testing the other binary.
+#
+# This one assembles a package around the SELF-HOSTED compiler, in the layout release.yml
+# produces, and asserts three directions: the release shape reports its version and is accepted;
+# a root-BUILDINFO-only package (what every archive shipped before T102) is refused with a
+# message naming the binary's "unknown"; and two provenance files that disagree are refused with
+# the disagreeing version named.
+#
+# On `packaging` because it needs no compiler but dist/miko, and because that label already
+# carries "is the packaged tree complete and self-consistent" - which is exactly this question.
+# No SKIP_RETURN_CODE, following the rule stated above this block.
+add_test(NAME miko_release_provenance
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/ctest-run.ps1
+        -Script ${CMAKE_CURRENT_SOURCE_DIR}/tools/release-provenance-test.ps1
+        -Next "build the self-hosted compiler: pwsh -NoProfile -File tools/rebuild-stage0.ps1 -RepoRoot ."
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_release_provenance PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 180
+    LABELS packaging
+)
+
+# T91b: an incomplete Windows SDK must be named, not reported as "no C compiler".
+#
+# The defect: clang's MSVC driver takes the newest directory under Include\ by NAME without
+# checking that it is complete, so on a multi-version layout whose newest directory lacks
+# ucrt\ it searches that directory and reports 'stdio.h' file not found - which reads as
+# "this machine has no C compiler" when the truth is "an incomplete SDK version was
+# selected". WindowsSdkDir and WindowsSDKVersion do not override the choice (measured).
+#
+# The test injects stub compilers rather than fixture SDK trees, and that is a measured
+# decision rather than a shortcut: clang reads KitsRoot10 from the registry and ignores every
+# environment variable that might redirect it, so a fixture SDK cannot influence what clang
+# does. What CAN be injected is the compiler - and the link script learns about the SDK only
+# from the messages clang prints. A stub emitting the exact diagnostics therefore exercises
+# the real logic on any machine, broken or not. See the test's header.
+#
+# On `harness-selftest` because it needs no compiler and no build tree: the stubs are written
+# by the test. Cheap (~1 s). No SKIP_RETURN_CODE, per the rule stated above this block.
+add_test(NAME miko_link_sdk_diagnosis
+    COMMAND pwsh -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/link-sdk-diagnosis-test.ps1
+        -RepoRoot ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(miko_link_sdk_diagnosis PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    TIMEOUT 180
+    LABELS harness-selftest
+)
+
 # The registration itself is asserted, because "registered" is the property that keeps the
 # other three from silently disappearing. Reading it back through ctest -N is the point:
 # the question is what ctest sees, not what this file intends. A test removed from a list
@@ -2001,7 +2125,31 @@ install(DIRECTORY tests DESTINATION "." OPTIONAL)
 
 # BUILDINFO describes the build that produced the binary, so it belongs with the binary
 # rather than in a doc directory nobody reads.
+#
+# TWO names for the same content, because two different readers look for different names and
+# neither can be taught the other's from here:
+#
+#   BUILDINFO       what tools/buildinfo.ps1 and tools/difftest.ps1 read, and what the build
+#                   tree carries. Correct name for the *development* binary.
+#   miko.buildinfo  what the self-hosted compiler itself reads. compiler/main_ll.miko's
+#                   build_info_field searches "miko.buildinfo", "dist/miko.buildinfo",
+#                   "build/miko.buildinfo", "dist/BUILDINFO", "build/BUILDINFO" - and NOT a
+#                   bare root "BUILDINFO". Measured 2026-12-14: a package containing only
+#                   BUILDINFO reports `miko unknown / commit: unknown`, while the identical
+#                   bytes under miko.buildinfo report the version and commit correctly.
+#
+# Before this, install() shipped only the name the compiler does not read, so an installed
+# tree carried version information it could not report. That is worse than carrying none: a
+# package with no provenance says "nothing is recorded", which is a true statement about it,
+# while this one said nothing was recorded while holding the record.
+#
+# Both files are written from the same MIKO_BUILDINFO string, so they cannot disagree. That is
+# the same one-source-of-truth property this file already relies on for the compile definition,
+# the file on disk and CPACK_PACKAGE_VERSION. A second literal here would be a second thing to
+# forget to bump.
 install(FILES "${CMAKE_BINARY_DIR}/BUILDINFO" DESTINATION ".")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/miko.buildinfo" "${MIKO_BUILDINFO}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/miko.buildinfo" DESTINATION ".")
 
 # The install manifest is what a user has instead of an uninstaller. CPack has no
 # uninstall target and inventing one from a generated script is the kind of half-finished

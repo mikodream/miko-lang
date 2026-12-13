@@ -470,6 +470,40 @@ jobs:
           fi
           if [ -z "$MIKO_VERSION" ]; then echo 'MIKO_VERSION missing from CMakeLists.txt' >&2; exit 1; fi
           export MIKO_VERSION
+          # ---- provenance, under the name the compiler actually reads (T102) ----
+          #
+          # The shipped binary is the SELF-HOSTED compiler. Its --version does not use a
+          # compile-time constant the way the C++ driver does: compiler/main_ll.miko's
+          # build_info_field opens a file found relative to the working directory, searching
+          # "miko.buildinfo", "dist/miko.buildinfo", "build/miko.buildinfo", "dist/BUILDINFO",
+          # "build/BUILDINFO" - and NOT a bare root "BUILDINFO".
+          #
+          # Measured 2026-12-14: a package with only a root BUILDINFO reports
+          # `miko unknown / commit: unknown`; the identical bytes under miko.buildinfo report
+          # the version and commit. So the file a release ships has to be named miko.buildinfo
+          # or the package carries provenance it cannot report - which is worse than carrying
+          # none, because "unknown" claims nothing is recorded while the record is right there.
+          #
+          # The commit is the one this artifact was BUILT from, not whatever HEAD happens to be
+          # later. Here those are the same thing (this job built stage1/miko from this commit in
+          # this run), which is exactly the property tools/lib/miko-stage0.ps1:535-540 insists
+          # on: stamping a later HEAD onto an older binary makes the staleness number report
+          # zero while the binary is stale.
+          #
+          # -dirty is not available here and is not needed: a CI checkout is clean by
+          # construction, and a local rebuild through tools/rebuild-stage0.ps1 records it.
+          #
+          # printf rather than a heredoc: this block is indented inside a YAML `run: |`, and a
+          # heredoc terminator must sit at column 0, which YAML will not allow here. printf also
+          # keeps the exact bytes (no trailing surprises) and matches how miko.toolchain is
+          # written two lines up.
+          printf 'version: %s\ntarget: %s\ncommit: %s\n' \
+            "$MIKO_VERSION" "${{ matrix.target }}" "${{ github.sha }}" > "$root/miko.buildinfo"
+          # BUILDINFO as well, same bytes, because tools/buildinfo.ps1 and tools/difftest.ps1
+          # read that name and a package that only answers one of its two readers is a package
+          # whose provenance depends on who is asking.
+          cp "$root/miko.buildinfo" "$root/BUILDINFO"
+          echo '--- miko.buildinfo ---'; cat "$root/miko.buildinfo"
           archive="miko-${MIKO_VERSION}-${{ matrix.target }}.tar.gz"
           tar -czf "$archive" -C stage miko
           ls -l "$archive"
@@ -488,6 +522,39 @@ jobs:
           printf 'fn main() {\n    print("package ok");\n}\n' > smoke.miko
           ./miko smoke.miko smoke
           ./smoke
+
+      # ---- the archive passes the repository's own packaging check -------------
+      #
+      # Before the upload and therefore before anything can be published. A failure here stops
+      # the archive rather than shipping it with a red check beside it - and a release whose
+      # archive the repository's own check refuses should not be published.
+      #
+      # Why this belongs on the ARCHIVE and not on a cmake --install prefix (which is where
+      # package-check already ran): the prefix contains the C++ driver, whose commit is a
+      # compile-time -D define and which opens no provenance file at all. The archive contains
+      # the SELF-HOSTED compiler, which reads provenance relative to the working directory. So
+      # every provenance assertion the check owns was being evaluated against the wrong binary -
+      # it was right about a different compiler (T102).
+      #
+      # Measured cost: ~800 ms for a 385-file 0.78 MB .tar.gz on this host, i.e. under a
+      # thousandth of the 12-18 minute job. Stated because "add a check" is cheap only if the
+      # number is known; if it were 30 s the placement decision would be different.
+      - name: The archive passes the repository's own packaging check
+        shell: pwsh
+        run: |
+          $archive = "miko-$($env:MIKO_VERSION)-${{ matrix.target }}.tar.gz"
+          if (-not (Test-Path $archive)) { throw "no archive at $archive - the assemble step did not produce it" }
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File tools/package-check.ps1 -Archive $archive
+          $status = $LASTEXITCODE
+          $watch.Stop()
+          Write-Host ("[package-check] {0:N1}s" -f $watch.Elapsed.TotalSeconds)
+          if ($status -ne 0) {
+            # Not a warning. The archive exists, is named correctly, and cannot tell a user
+            # which build they installed - or is missing a file that makes the binary inert.
+            # Either way it must not be published.
+            throw "the release archive does not pass package-check (exit $status)"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -593,9 +660,50 @@ jobs:
             cp compiler/*.miko "$root/compiler/"
             cp README.md BUILD.md TUTORIAL.md BOOTSTRAP.md ROADMAP.md "$root/"
             cp -r tests "$root/"
+            # Provenance under the name the self-hosted compiler reads. See the longer note in
+            # "Assemble the package" above: the shipped binary is self-hosted, so --version
+            # opens a file relative to the working directory and looks for miko.buildinfo -
+            # never a bare root BUILDINFO. Both names are written, from the same values, because
+            # tools/buildinfo.ps1 and tools/difftest.ps1 read BUILDINFO.
+            printf 'version: %s\ntarget: %s\ncommit: %s\n' \
+              "$VERSION" "$target" "${{ github.sha }}" > "$root/miko.buildinfo"
+            cp "$root/miko.buildinfo" "$root/BUILDINFO"
             ( cd "stage-$target" && zip -qr "../miko-$VERSION-$target.zip" miko )
             ls -l "miko-$VERSION-$target.zip"
           done
+
+      # The same assertion as the Unix lanes, on the cross-built archives.
+      #
+      # A separate step rather than inside the bash loop above, because package-check is
+      # PowerShell and the loop is bash: invoking pwsh from bash inside a loop works but makes
+      # the exit-code plumbing a second thing to get right in a lane that already has two
+      # targets and four artifact uploads.
+      #
+      # Both archives are checked, and a failure on either stops the job before the upload - so
+      # a Windows archive that cannot report its version never reaches a runner's artifact
+      # store, let alone a release. The binary here is cross-linked from IR produced by the
+      # Linux stage-1 compiler, so this is the only place the SHIPPED Windows binary's
+      # provenance is examined at all: the verify-windows job runs --self, not --version.
+      #
+      # Cost: ~0.8 s per archive on this host, so under 2 s for the pair, against a job that
+      # installs llvm-mingw and cross-links the differential suite. Not a budget question.
+      - name: The archives pass the repository's own packaging check
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($target in @('windows-x64', 'windows-arm64')) {
+            $archive = "miko-$($env:MIKO_VERSION)-$target.zip"
+            if (-not (Test-Path $archive)) { throw "no archive at $archive - the packaging step did not produce it" }
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            pwsh -NoProfile -File tools/package-check.ps1 -Archive $archive
+            $status = $LASTEXITCODE
+            $watch.Stop()
+            Write-Host ("[package-check {0}] {1:N1}s exit {2}" -f $target, $watch.Elapsed.TotalSeconds, $status)
+            if ($status -ne 0) { $failed += $target }
+          }
+          if ($failed.Count -gt 0) {
+            throw ("the release archive(s) do not pass package-check: {0}" -f ($failed -join ', '))
+          }
 
       # ---- programs to run on Windows --------------------------------------
       # These are the differential suite, cross-linked. They cannot be run here, so

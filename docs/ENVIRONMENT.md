@@ -64,6 +64,57 @@ same directories without complaint. The temp directory is created inside the che
 Getting only one of the two produces a different failure that looks unrelated, which is why one
 wrapper does both.
 
+### 2.1 What the TMP redirection does NOT mean (measured 2026-12-14)
+
+The sentence above — "a spawned program here cannot write outside the workspace" — is true of the
+case it was measured on and **false as a general statement**. It was over-read once, by the Lead and
+then by the T91 gate, and the cost was a gate that exited 78 in 0.6 s while reporting that the
+environment was not ready.
+
+What was measured:
+
+| Requirement | Whose requirement | Constraint that actually applies |
+|---|---|---|
+| a directory to hold a **package / long-lived tree** | the caller | it must be writable by **the harness process**, and (for the self-bootstrap gate) outside any checkout |
+| a writable directory for **a spawned program's intermediates** | clang, the compiler | `TMP`/`TEMP` in the child's environment, which `Get-MikoEnv` points at `out/tmp-env` |
+
+These are **independent**, and both can be satisfied at once. Direct measurement: a package at
+`C:\Temp` with the child's `TMP` set to `<repo>\out\tmp-env` runs `--self` to completion, exit 0,
+IR produced.
+
+So the original failure — `failed to open file ...probe.ast for writing`, in
+`tools/lib/miko-stage0.ps1:491-495` — was **not** "system temp is unwritable". It was: a probe used
+`GetTempPath()` to choose a directory that a **child** was going to write into, while the child's
+`TMP` had already been redirected elsewhere. Two different directories, and the probe checked the
+wrong one's writability.
+
+**The scope of the convention is: the child's intermediate files.** It is not "all temporary files"
+and it is not "where a package may live".
+
+### 2.2 `GetTempPath()` is the wrong call in this repository
+
+Because `Get-MikoEnv` sets `TMP` to `<repo>/out/tmp-env`, and `[System.IO.Path]::GetTempPath()`
+reads `TMP`, **`GetTempPath()` returns a directory inside the checkout under every harness that
+prepares an environment** — `bootstrap.ps1`, `run-in-vs-env.ps1`, `difftest.ps1`, and anything
+invoked through them.
+
+That makes it the wrong answer for two different purposes at once:
+
+- **for a tree that must be outside the checkout** — the self-bootstrap package, where a package
+  inside the repository has the checkout as an ancestor and a working-directory leak becomes
+  undetectable;
+- **for a directory a child writes into** — the `probe.ast` incident above.
+
+Use `Find-MikoPackageRoot` (`tools/lib/miko-package.ps1`) when you need a directory that is
+writable and outside any checkout. It tries `MIKO_PACKAGE_ROOT`, `%SystemDrive%\Temp`,
+`%ProgramData%\Temp`, `/tmp`, and `GetTempPath()` **only if it is outside any checkout**, prints
+which one it chose and why the others were rejected, and fails with a named error rather than
+returning a path inside the repository.
+
+This trap has now been recorded three times: the `probe.ast` incident, the T91 gate, and twice more
+inside the negative-control harness written to test the T91 fix. **A trap that recurs inside the code
+written to fix it is not an attention problem; it is a missing function.**
+
 ---
 
 ## 3. POSIX degenerates

@@ -78,4 +78,80 @@ if [ -n "${MIKO_LTO:-}" ] && [ "${MIKO_LTO}" != "0" ]; then
     MIKO_LTO_FLAGS="-flto -fuse-ld=lld"
 fi
 
-"$CC" "$MIKO_OPT" $MIKO_LTO_FLAGS -g -w -Wno-override-module "$ir" "$runtime" -o "$out" -lm
+# ---- run the link, and say something useful about one POSIX failure ----------------
+#
+# The Windows script (miko-link.bat) gained a diagnosis for T91b: a multi-version Windows
+# SDK where clang selects the newest Include\<version> directory by name without checking
+# that it is complete, so it searches a directory with no ucrt\ and reports
+#
+#     fatal error: 'stdio.h' file not found
+#
+# which reads as "no C compiler" when the truth is "an incomplete SDK version was selected".
+#
+# THE SAME QUESTION DOES NOT ARISE HERE, and saying why is more useful than copying the
+# code across:
+#
+#   Linux        glibc headers live in /usr/include and are in clang's default search.
+#                There is no version-directory selection rule to get wrong.
+#   macOS        headers come from the Xcode SDK, chosen by xcrun / SDKROOT. That is a
+#                single selection, not a "newest directory wins" scan, so there is no
+#                incomplete-newest-version state to detect. When the SDK is genuinely
+#                absent the fix is `xcode-select --install` or setting SDKROOT, and the
+#                message clang prints already names it.
+#
+# So there is nothing to name as "selected but incomplete" on POSIX. What IS worth doing
+# is naming the missing development headers when they are missing, because the same
+# message ("stdio.h file not found") has a very different fix per platform and a user in
+# a container without libc-dev will otherwise read it as a broken compiler.
+#
+# T101 DOES NOT APPLY HERE, and that is a statement about the mechanism rather than a
+# decision to skip work: T101 adds a GNU-ABI retry as a second target when the first one's
+# SDK is unusable. On POSIX the ABI is not a choice - the platform has one C runtime and one
+# set of headers, and there is no alternative target whose toolchain might be satisfiable
+# when the first is not. A retry would have nothing to retry with. The equivalent question
+# ("can this machine compile a C file at all") is already answered by the diagnosis below.
+#
+# The link itself is unchanged, byte for byte. This only adds text AFTER a failure.
+#
+# The `|| miko_link_rc=$?` matters: this script runs under `set -e` (line 25), so a bare
+# failing command would exit the shell immediately and every line below would be dead
+# code. Measured 2026-12-14 - the first version of this block was unreachable for exactly
+# that reason and printed nothing, which is the failure mode where a diagnostic looks
+# present in the source and never executes.
+miko_link_rc=0
+"$CC" "$MIKO_OPT" $MIKO_LTO_FLAGS -g -w -Wno-override-module "$ir" "$runtime" -o "$out" -lm || miko_link_rc=$?
+if [ "$miko_link_rc" -ne 0 ]; then
+    # Re-run only the compile of the runtime, capturing diagnostics, to ask whether the
+    # failure was a missing standard header. Cheap (one .c file) and only on failure.
+    miko_incdiag=$("$CC" -c "$runtime" -o /dev/null 2>&1 || true)
+    case "$miko_incdiag" in
+        *"file not found"*)
+            missing=$(printf '%s\n' "$miko_incdiag" | sed -n "s/.*fatal error: '\([^']*\)' file not found.*/\1/p" | head -n1)
+            if [ -n "$missing" ]; then
+                echo "miko: the link failed because the C development headers are missing." >&2
+                echo "miko:" >&2
+                echo "miko:   missing: $missing" >&2
+                echo "miko:   compiler: $CC" >&2
+                echo "miko:" >&2
+                echo "miko: This is not a broken compiler: $CC was found and ran, and could not" >&2
+                echo "miko: find $missing. Unlike Windows - where this can mean an incomplete" >&2
+                echo "miko: SDK version was selected - on this platform it usually means the" >&2
+                echo "miko: development headers are not installed." >&2
+                echo "miko:" >&2
+                case "$(uname -s 2>/dev/null)" in
+                    Darwin)
+                        echo "miko: fix: xcode-select --install, or set SDKROOT to an SDK that" >&2
+                        echo "miko:      contains usr/include." >&2
+                        ;;
+                    *)
+                        echo "miko: fix: install the C library development package for this system," >&2
+                        echo "miko:      e.g. apt-get install libc6-dev (Debian/Ubuntu)," >&2
+                        echo "miko:      dnf install glibc-devel (Fedora), or apk add musl-dev (Alpine)." >&2
+                        ;;
+                esac
+                echo "miko:" >&2
+            fi
+            ;;
+    esac
+fi
+exit $miko_link_rc
