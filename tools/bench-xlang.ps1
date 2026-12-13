@@ -45,6 +45,10 @@ param(
     # no ratios must not be read as a ratio gate that passed.
     [switch]$SkipRatios,
     [switch]$RequireRatio,
+    # Writes the ratio ledger instead of comparing against it. There is no -NoRecord:
+    # reading is the default, and a flag for the default state is a second way to say
+    # the same thing, which drifts.
+    [switch]$Record,
     # Refuse to produce a reading on a machine that is demonstrably busy. The tolerance
     # is calibrated for a quiet host, so a loaded reading is a different measurement.
     [switch]$StrictQuiet,
@@ -500,6 +504,192 @@ if ($Json) {
     Write-Host "bench-xlang: wrote $path"
 }
 
+# ---------------------------------------------------------------- ledger
+#
+# Ratios go to a ledger; absolute milliseconds do not gate. Discipline 36: only a
+# ratio measured inside one interleaved round, on one machine, at one optimisation
+# level, is comparable - so the ledger key covers all three, and a run under a
+# different key is "unbaselined", not a regression.
+#
+# The key deliberately does NOT include the round count. A 3-round run and a 9-round
+# run measure the same ratio; what differs is how much noise surrounds it, and that is
+# handled by the per-round-count tolerance rather than by pretending they are
+# different quantities.
+#
+# -Record writes; the default reads. There is no -NoRecord switch because "do not
+# record" is what the default already does - a flag for the default state is a second
+# way to say the same thing, and the two drift.
+if ($ratioMeasured -and ($report.Count -gt 0)) {
+    $ledgerPath = Join-Path $outRoot 'ledger.json'
+    # The configuration fingerprint: what legitimately changes a ratio. Reuse the same
+    # inputs tools/bench.ps1 fingerprints, plus the benchmark sources, so a change to a
+    # workload invalidates its baseline instead of silently comparing two programs.
+    $fingerprintFiles = New-Object System.Collections.Generic.List[string]
+    foreach ($pattern in @('runtime/*.c', 'runtime/*.h')) {
+        Get-ChildItem -Path (Join-Path $RepoRoot $pattern) -File -ErrorAction SilentlyContinue |
+            ForEach-Object { $fingerprintFiles.Add($_.FullName) }
+    }
+    Get-ChildItem -Path (Join-Path $RepoRoot 'benchmarks/xlang') -File -ErrorAction SilentlyContinue |
+        ForEach-Object { $fingerprintFiles.Add($_.FullName) }
+    # The compilers matter too: a different gcc is a different comparison. build.json
+    # already records them, so hashing it folds every version in at once.
+    $buildJson = Join-Path $outRoot 'build.json'
+    if (Test-Path -LiteralPath $buildJson) { $fingerprintFiles.Add($buildJson) }
+
+    $builder = New-Object System.Text.StringBuilder
+    foreach ($file in ($fingerprintFiles | Sort-Object -Unique)) {
+        $relative = $file.Substring($RepoRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        $null = $builder.Append($relative).Append(':')
+        $null = $builder.Append((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()).Append("`n")
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fingerprint = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($builder.ToString())) |
+                ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally { $sha.Dispose() }
+
+    $platform = $floorData.platform
+    $ledger = @{ version = 1; entries = [ordered]@{} }
+    if (Test-Path -LiteralPath $ledgerPath) {
+        try { $ledger = Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json } catch {
+            Write-Host "bench-xlang: WARNING ledger at $ledgerPath is unreadable ($($_.Exception.Message)); treating it as empty"
+            $ledger = @{ version = 1; entries = [ordered]@{} }
+        }
+    }
+
+    # Only ratio-bearing cells are ledgered. A NO-RATIO cell has no ratio to compare,
+    # and writing one would create an entry that can never be exercised - the stale
+    # ledger shape tools/bench.ps1 already has a check for.
+    $currentRatios = [ordered]@{}
+    foreach ($key in $report.Keys) {
+        if ($report[$key].verdict -ne 'ratio') { continue }
+        $currentRatios[$key] = $report[$key].medianMs
+    }
+
+    $existing = [ordered]@{}
+    if ($ledger.entries) {
+        foreach ($property in $ledger.entries.PSObject.Properties) {
+            # Skip the .NET Hashtable's own members. A plain @{} serialises Keys, Values,
+            # Count, SyncRoot, IsReadOnly, IsFixedSize, IsSynchronized alongside the real
+            # entries, and they then round-trip back in as if they were ledgers. This is
+            # the same defect tools/bench.ps1 already documents at its own record site:
+            # [ordered] rather than a hashtable, because ConvertTo-Json serialises a
+            # Hashtable's members and not just its contents.
+            if ($property.Name -in @('Keys', 'Values', 'Count', 'SyncRoot', 'IsReadOnly', 'IsFixedSize', 'IsSynchronized')) { continue }
+            $existing[$property.Name] = $property.Value
+        }
+    }
+    $ledgerKey = "$fingerprint/$platform/ratios"
+
+    if ($Record) {
+        # Refuse to write a baseline from a busy machine. A baseline built on jitter
+        # pins the jitter as the standard, and every later quiet run then looks like an
+        # improvement.
+        if ($null -ne $machineLoad -and $machineLoad -ge 10) {
+            Write-Host "bench-xlang: REFUSING to record: machine load is $machineLoad% (a baseline needs < 10%)"
+            Write-Host '  a baseline recorded under load pins the load as the standard'
+            exit 1
+        }
+        # The ledger holds cross-language ratios, not per-cell medians. Two reasons:
+        #
+        #   a ratio is comparable across machines and a median is not (discipline 36),
+        #   so a ledger of medians would have to be rebuilt on every machine it runs on;
+        #
+        #   and the Miko column is the numerator, so `miko/miko` is 1.0 by construction.
+        #   Recording it would put 9 rows in the ledger that can never move and can
+        #   never fail - the stale-entry shape bench.ps1 already guards against.
+        #
+        # Every row is therefore "benchmark/column" with Miko (the thing under test) as
+        # the numerator. A reader asking "did Miko get slower against gcc on str_scan"
+        # reads str_scan/c-gcc and nothing else.
+        $entry = [ordered]@{
+            fingerprint = $fingerprint
+            platform    = $platform
+            recordedAt  = (Get-Date).ToString('o')
+            rounds      = $Rounds
+            machineLoad = $machineLoad
+            # Miko as numerator, expressed once here rather than implied by the key:
+            # the numbers below are miko_ms / column_ms.
+            numerator   = 'miko'
+            ratios      = [ordered]@{}
+            medians     = [ordered]@{}
+        }
+        foreach ($bench in $benchmarks) {
+            $mikoKey = "$($bench.Name)/miko"
+            if (-not $report.Contains($mikoKey)) { continue }
+            $mikoMs = [double]$report[$mikoKey].medianMs
+            $entry.medians[$mikoKey] = $mikoMs
+            foreach ($column in $columns) {
+                $key = "$($bench.Name)/$column"
+                if ($column -eq 'miko') { continue }
+                if (-not $report.Contains($key)) { continue }
+                if ($report[$key].verdict -ne 'ratio') { continue }
+                $entry.medians[$key] = [double]$report[$key].medianMs
+                $ratioResult = Get-MikoXlangRatio -Numerator $mikoMs -Denominator ([double]$report[$key].medianMs) -What $key
+                if ($ratioResult.Kind -eq 'Ok') {
+                    $entry.ratios[$key] = [math]::Round($ratioResult.Value, 3)
+                }
+            }
+        }
+        $existing[$ledgerKey] = $entry
+        [ordered]@{ version = 1; entries = $existing } | ConvertTo-Json -Depth 8 |
+            Set-Content -LiteralPath $ledgerPath -Encoding utf8
+        Write-Host ("bench-xlang: recorded {0} ratio(s) under {1}/{2}" -f $entry.ratios.Count, $fingerprint.Substring(0, 16), $platform)
+    } elseif ($existing.ContainsKey($ledgerKey)) {
+        # Read back and compare. A baseline nobody reads is not a baseline (T30: a
+        # metadata write must have a consumer).
+        #
+        # The comparison walks the BASELINE's keys, not the current run's. If it walked
+        # the current run, a benchmark that a later change dropped would simply stop
+        # being compared and the ledger would go quiet about it - the stale-entry shape
+        # that looks like coverage.
+        $baseline = $existing[$ledgerKey]
+        $driftCount = 0
+        $compared = 0
+        $missing = New-Object System.Collections.Generic.List[string]
+        foreach ($key in $baseline.ratios.PSObject.Properties.Name) {
+            $baselineRatio = [double]$baseline.ratios.$key
+            $benchName = $key -split '/' | Select-Object -First 1
+            $mikoKey = "$benchName/miko"
+            if (-not $report.Contains($key) -or -not $report.Contains($mikoKey)) {
+                $missing.Add($key)
+                continue
+            }
+            if ($report[$key].verdict -ne 'ratio') {
+                # It was ledgered and now it does not clear the floor. That is a change
+                # in the measurement's validity, not in the ratio, and saying so is more
+                # useful than silently skipping it.
+                $missing.Add("$key (now NO-RATIO: W/t $($report[$key].workRatio)x)")
+                continue
+            }
+            $ratioResult = Get-MikoXlangRatio -Numerator ([double]$report[$mikoKey].medianMs) `
+                -Denominator ([double]$report[$key].medianMs) -What $key
+            if ($ratioResult.Kind -ne 'Ok') { continue }
+            $compared++
+            $now = $ratioResult.Value
+            if ($baselineRatio -gt 0) {
+                $drift = ($now - $baselineRatio) / $baselineRatio * 100
+                if ([math]::Abs($drift) -gt $tolerance) {
+                    $driftCount++
+                    Add-Failure ("ledger: {0} ratio {1:N2}x is {2:N1}% from the recorded {3:N2}x (tolerance +/-{4}%)" -f `
+                            $key, $now, $drift, $baselineRatio, $tolerance)
+                }
+            }
+        }
+        if ($missing.Count -gt 0) {
+            Write-Host ("bench-xlang: {0} ledgered ratio(s) could not be compared this run:" -f $missing.Count)
+            foreach ($m in $missing) { Write-Host "       uncompared: $m" }
+        }
+        Write-Host ("bench-xlang: compared {0} ratio(s) against the baseline recorded {1}; {2} outside +/-{3}%" -f `
+                $compared, ([datetime]$baseline.recordedAt).ToString('yyyy-MM-dd'), $driftCount, $tolerance)
+    } else {
+        # Not a failure. A new machine, a new runtime, or a new benchmark all produce a
+        # new key, and a gate that is red on arrival is a gate that gets switched off.
+        Write-Host ("bench-xlang: unbaselined - no ledger entry for {0}/{1}" -f $fingerprint.Substring(0, 16), $platform)
+        Write-Host '  run with -Record on a quiet machine (< 10% load) to set one'
+    }
+}
+
 Write-Host ''
 if ($failures.Count -gt 0) {
     Write-Host "bench-xlang: $($failures.Count) assertion failure(s)"
@@ -515,4 +705,6 @@ if (-not $ratioMeasured) {
 }
 Write-Host 'xlang: pass'
 exit 0
+
+
 
