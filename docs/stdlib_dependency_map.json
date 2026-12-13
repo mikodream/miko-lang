@@ -58,21 +58,21 @@
   ],
   "summary": {
     "cpp-llvm": {
-      "exports": 64,
-      "available": 64,
+      "exports": 66,
+      "available": 66,
       "unavailable": 0,
       "transitively_pure": 18,
       "impure_libc_only": 1,
       "impure_own_only": 38,
-      "impure_both": 7
+      "impure_both": 9
     },
     "self-llvm": {
-      "exports": 64,
-      "available": 44,
+      "exports": 66,
+      "available": 46,
       "unavailable": 20,
       "transitively_pure": 14,
       "impure_libc_only": 0,
-      "impure_own_only": 30,
+      "impure_own_only": 32,
       "impure_both": 0
     }
   },
@@ -2125,7 +2125,8 @@
       "reaches_libc": false,
       "reaches_own_runtime": true,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/353_h7_lines_collect_escape.miko"
       ]
     },
     {
@@ -2140,7 +2141,222 @@
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
-        "examples/std_string.miko"
+        "examples/std_string.miko",
+        "tests/diff/353_h7_lines_collect_escape.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "line_at",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": true,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/352_h7_lines_iterator.miko",
+        "tests/diff/353_h7_lines_collect_escape.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "line_at",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/352_h7_lines_iterator.miko",
+        "tests/diff/353_h7_lines_collect_escape.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "line_count",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": true,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/352_h7_lines_iterator.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "line_count",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/352_h7_lines_iterator.miko"
       ]
     },
     {

@@ -59,7 +59,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 
 ### `split` 不吸收 `\r`，`trim_end` 吸收（H7）
 
-**`split` 是对的。** 它按你给的分隔符切，LF 输入结果正确，给 `"\r\n"` 也正确。**它不处理行尾约定** —— 那是另一件事，而 `stdlib` 没有 `lines()`。
+**`split` 是对的。** 它按你给的分隔符切，LF 输入结果正确，给 `"\r\n"` 也正确。**它不处理行尾约定** —— 那是另一件事。逐行读要用 `line_at`（T108，见下节）。
 
 Windows 文本按 `"\n"` 切，每个字段尾部留一个 `\r`（实测，interp/cpp 一致）：
 
@@ -88,7 +88,7 @@ let line: string = trim_end(parts[i]);      // 吸收 \r
 **两个必须知道的后果：**
 
 1. **`trim_end` 剥的是全部尾部 `White_Space`，不只是 `\r`。** 所以字段 `"a "` 会变成 `"a"` —— 那空格是内容，不是行尾。若要保留内容空白，用 `split(text, "\r\n")` 而不是 `trim_end`。`tests/diff/350` 的 A8 行把这条钉住。
-2. **没有 `lines()`，且短期内不会有。** `lines(): vec<string>` 会继承 `vec` 的 tier-B 边界（自举后端不可用，见能力矩阵），而 `trim_end` 组合已经解决了问题。若将来 `vec` tier B 关闭，`lines()` 才值得加。
+2. **逐行读**用 `line_at` / `line_count`（T108，下节），它们**三引擎可用**（不返回 `vec`）。返回 `vec<string>` 的 `lines()` 会继承 tier-B 边界，所以没有做——建在 `split` 上的版本还会数错行尾换行（见下节实测）。若将来 `vec` tier B 关闭，可以纯增量补一个 `lines()`。
 
 **为什么这不是缺陷而是边界**：`split` 的契约是"按给定分隔符切"。要求它同时吸收 `\r` 会让它无法按需保留行尾 —— 那才是丢能力。这一条由 `tests/diff/350_h7_split_cr_absorbed` 守护（`[backends=interp,cpp-llvm]`，vec 返回值）。
 
@@ -126,6 +126,63 @@ while i < len(s) {
 **它不拒绝畸形 UTF-8。** 底层解码器（`code_point_at`）就是 `reverse` 和 `pad_*` 用的那个，故意只做结构检查：overlong、代理区、超 U+10FFFF 都不检测，所以畸形序列会给出某个数字而不是报错。这与 `is_valid_utf8` 声明的边界相同（`tests/diff/55` 钉着）。要区分就先调 `is_valid_utf8`。
 
 **为什么没有暴露 `code_point_at` / `code_point_step` 那一对**：`code_point_at(text, start, step)` 要求调用方先调 `code_point_step` 拿 `step`，于是公开一个**其接口假设调用方已经调用过一个私有函数**的函数。而且 `step` 是"这个字符占几个字节"，只在遍历内部有意义。所以：私有那对留着给 `trim` 用，公开面只给 `code_point` 与 `code_point_advance`。若将来确实需要字节级控制，正确的形状是 `code_point_advance`（返回下一个索引），而不是重新导出 `code_point_step`。
+
+### 逐行读：`line_at` 是**迭代器**，不是 `vec<string>`（T108）
+
+```miko
+struct LineView {
+    text: string,   // 这一行，已去掉行尾的 \r 与 \n
+    next: i64,      // 下一行起始的字节偏移；作为下一次的 `at`
+    done: bool,     // 没有更多行时为 true
+}
+pub fn line_at(text: string, at: i64): LineView
+pub fn line_count(text: string): i64
+```
+
+```miko
+let at: i64 = 0;
+let going: bool = true;
+while going {
+    let v = line_at(text, at);
+    if v.done { going = false; } else {
+        use(v.text);
+        at = v.next;
+    }
+}
+```
+
+**为什么不是 `lines() -> vec<string>`。** 两条理由,第一条是正确性,第二条才是可用性。
+
+**① 建在 `split(text, "\n")` 上的 `lines()` 会数错。**
+
+```
+输入               split 建法   line_count   Go bufio.Scanner   Python splitlines
+"a\nb\nc"             3            3              3                  3
+"a\nb\nc\n"           4            3              3                  3     ← 错
+""                    1            0              0                  0     ← 错
+```
+
+**行尾换行符"结束"最后一行，不会"开始"一个空行。** 一个以换行结尾的 3 行文件是 3 行，不是 4；空文件是 0 行，不是 1。这不是 Miko 的约定问题——Go 的 `bufio.Scanner`、Python 的 `str.splitlines()`、.NET 的 `StringReader.ReadLine` 三个独立实现全部给出 3/3/0。**这三个外部参照是 `tests/diff/352` 期望值的来源，不是从被测实现上读下来的。**
+
+**② 急式（eager）建法要为"你不会读的行"付费。** 实测 1 MB / 20 万行，只要第一行：
+
+```
+迭代器读第一行      1 ms
+迭代器读前十行      4 ms
+split 出全部行   13097 ms
+```
+
+常见用法是读文件头（第一行、前 N 行、扫到某行为止），所以迭代器在主流用例上反而更快。
+
+**`at` 是字节偏移，不是行号——这是刻意的。** 行号必须从头数起，那正是上面 13097 ms 的急式代价。代价是**没有随机访问**：`line_at` 是 O(从字符串开头到 at 的距离)，没有 `lines[i]`。需要随机访问的调用方自己收集一次（九行代码，见 `tests/diff/353`）——**只有调用方知道自己目标引擎有没有 `vec`**，所以这个决定属于调用点，不属于库。
+
+**`line_count` 为什么单独有**：计数是迭代器唯一天然别扭的操作（要遍历一遍），也恰好是 `split` 建法错得最明显的地方。它的规则只有一句：**以换行结尾的文件，行数等于换行符个数；否则多一行。**
+
+**行尾空白会被 `trim_end` 掉**，这顺带覆盖了 H7 的 `\r` 建议（Windows 文件的行直接是干净的）。代价写清楚：内容本身以空格结尾的行会丢掉那些空格。要逐字节保留字段的，用 `split`。
+
+**三引擎可用**（`vec`-free，这是选这个形状的全部理由）。守护：`tests/diff/352`（三引擎，语义）+ `353`（两引擎，收集的逃生舱）。
+
+**若 T89 关掉 `vec` tier B**，可以在不改 `line_at` 的前提下纯增量加一个 `lines(): vec<string>`。迭代器不必被推翻——这是现在选它的安全性质。
 
 **`is_alpha_char` / `is_digit_char` 的单位没有变，这是决定不是遗漏。** 变成码点感知需要 Unicode 字母类别表——那是几千个带洞的区间，而码点感知后 `is_alpha_char(233)`（é）**仍然是 `false`**，也就是错得一样，却看起来像修过了。用原地改单位换一次 H3 那样的 API 断裂、而不换来任何正确性，是最差的交易。所以：ASCII-only 保持不变，`code_point` 提供工具，真正的字母表要等 T107（`to_string_code_point`）与它之后的表工作。
 

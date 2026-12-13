@@ -249,6 +249,8 @@ function Get-ProbeSpecs {
         @('string', 'is_alpha_char', '97', 'bool'),
         @('string', 'code_point', '"ab", 0', 'i64'),
         @('string', 'code_point_advance', '"ab", 0', 'i64'),
+        @('string', 'line_count', '"a\nb"', 'i64'),
+        @('string', 'line_at', '"a\nb", 0', 'struct'),
         @('string', 'trim_start', '" a"', 'string'),
         @('string', 'trim_end', '"a "', 'string'),
         @('string', 'trim', '" a "', 'string'),
@@ -334,6 +336,10 @@ function New-ProbeSource {
         'bool'   { "    let v = $call;`n    print(to_string_bool(v));" }
         'vec'    { "    let v = $call;`n    print(to_string_i64(len(v)));" }
         'void'   { "    $call;`n    print(""ok"");" }
+        # A struct return: bind it and read a field the type is known to have. Field
+        # access, not printing the struct, because Miko has no struct printer and a
+        # probe that failed to compile would be counted as "unavailable on this engine".
+        'struct' { "    let v = $call;`n    print(to_string_bool(v.done));" }
     }
     if ($ArgList -eq '@TYPEDVEC') {
         # vec_new() needs a declared element type or codegen cannot size the header.

@@ -1,0 +1,64 @@
+// T108: a caller who wants a materialised vec<string> builds one at the CALL SITE.
+//
+// This is the escape hatch the iterator proposal accepted as its cost, and it is here as
+// its own case rather than as a row in 352 for a mechanical reason: this program uses
+// vec, so the self backend refuses it at codegen (P0-STD-003 tier B). Putting these rows
+// in 352 would have made the whole case self-dead, which would have destroyed 352's only
+// reason to exist - that the ITERATOR runs on all three engines.
+//
+// So the split is: 352 proves line_at/line_count are available everywhere (vec-free,
+// three engines); this case proves the nine-line collection loop works where vec exists
+// (two engines). The two claims are different and a case can only carry one backends=
+// declaration, so they are two cases.
+//
+// Why the cost belongs at the call site and not in the library: only the caller knows
+// whether their target engine has vec. A library-level lines() -> vec<string> would
+// answer a question two engines can ask and charge the third an eager full-string scan
+// for the privilege - measured in the T108 proposal at 13097 ms vs 1 ms on a 200k-line
+// string.
+import core.string as string;
+
+// The nine lines. This is the whole cost of the iterator shape.
+fn collect(text: string): vec<string> {
+    let out: vec<string> = vec_new();
+    let at: i64 = 0;
+    let going: bool = true;
+    while going {
+        let v = string.line_at(text, at);
+        if v.done {
+            going = false;
+        } else {
+            vec_push(out, v.text);
+            at = v.next;
+        }
+    }
+    return out;
+}
+
+fn main() {
+    // A1: CRLF input comes back clean - no \r, because line_at trims.
+    let a: vec<string> = collect("a\r\nb\r\nc");
+    print("A1_n=" + to_string_i64(len(a)) + "|joined=" + string.join(a, "-"));
+
+    // A2: the trailing-newline rule survives the collection: 3, not 4.
+    let b: vec<string> = collect("a\r\nb\r\nc\r\n");
+    print("A2_trailing_n=" + to_string_i64(len(b)) + "|joined=" + string.join(b, "-"));
+
+    // A3: an empty file collects nothing, rather than one empty element.
+    let c: vec<string> = collect("");
+    print("A3_empty_n=" + to_string_i64(len(c)));
+
+    // A4: an interior blank line is preserved as an empty element. Dropping it would
+    // silently change the shape of a file.
+    let d: vec<string> = collect("a\n\nb");
+    print("A4_blank_n=" + to_string_i64(len(d)) + "|joined=[" + string.join(d, "|") + "]");
+
+    // A5: a single line with no newline still collects as one element.
+    let e: vec<string> = collect("only");
+    print("A5_only_n=" + to_string_i64(len(e)) + "|[" + e[0] + "]");
+
+    // A6: random access works once materialised - this is what the iterator does NOT
+    // give you directly, and it is the reason a caller might pay for the collection.
+    let f: vec<string> = collect("x\ny\nz");
+    print("A6_index1=[" + f[1] + "]|index2=[" + f[2] + "]");
+}

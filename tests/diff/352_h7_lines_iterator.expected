@@ -1,0 +1,16 @@
+[backends=interp,cpp-llvm,self-llvm]
+A1_trailing_nl_count=3
+A2_empty_count=0
+A3_crlf_trailing_count=3
+A4_line0|[a]|len=1
+A4_line1|[b]|len=1
+A4_line2|[c]|len=1
+A5_walk_count=3|line_count=3
+A6_only|[only]|len=4|done=false|next=5
+A7_after_only_done=true|text_len=0
+A9_mid_blank|[]|len=0|done=false
+A10_neg_done=true|past_done=true|at_end_done=true
+C1_simple_count=3
+C2_only_count=1
+C3_blank_mid_count=3
+C4_lf_first|[a]|len=1

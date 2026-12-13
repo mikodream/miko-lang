@@ -1,0 +1,7 @@
+[backends=interp,cpp-llvm]
+A1_n=3|joined=a-b-c
+A2_trailing_n=3|joined=a-b-c
+A3_empty_n=0
+A4_blank_n=3|joined=[a||b]
+A5_only_n=1|[only]
+A6_index1=[y]|index2=[z]
