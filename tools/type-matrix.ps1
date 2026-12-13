@@ -9,29 +9,39 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path $RepoRoot).Path
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-compiler-find.ps1')
 # Private per-invocation scratch. The old fixed out/type-matrix was recursively deleted
 # on startup, which under concurrent runs removed another run's sources mid-compile.
 $work = (New-HarnessWorkDir -RepoRoot $root -Name 'type-matrix').Path
 
-if (-not $CppCompiler) {
-    foreach ($candidate in @(
-        (Join-Path $root "build-vs-llvm/Release/miko$((Get-MikoExeSuffix))"),
-        (Join-Path $root "build-vs-llvm/miko$((Get-MikoExeSuffix))"),
-        (Join-Path $root "build/miko$((Get-MikoExeSuffix))"),
-        (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
-    )) {
-        if (Test-Path $candidate) { $CppCompiler = $candidate; break }
-    }
+# Two compilers, and which one is which is the entire point of this harness.
+#
+# T81: the candidate list used to be a private copy that omitted
+# `build/Release/miko[.exe]` - the layout a Visual Studio build produces. On a
+# VS-only tree every candidate missed and the C++ column fell through to
+# `dist/miko[.exe]`, the self-hosted compiler. The harness then compared the
+# self-hosted front end against itself, reported 0/16 with
+# `decision=True position=False` (decisions all matched because it was the same
+# compiler; positions missing because that compiler does not emit them), and the
+# attribution pointed at the code under test.
+#
+# Both are now resolved through one shared helper that knows every layout and, more
+# importantly, checks what the binary *is* rather than trusting where it was found.
+# A wrong-kind compiler is a refusal here, not a number.
+$cppInfo = Resolve-MikoCompiler -RepoRoot $root -Kind cpp `
+    -Explicit $CppCompiler -ExeSuffix (Get-MikoExeSuffix) -Caller 'type-matrix' `
+    -RequireFlags @('--emit-ir')
+$CppCompiler = $cppInfo.Path
+
+$selfInfo = Resolve-MikoCompiler -RepoRoot $root -Kind self `
+    -Explicit $SelfCompiler -ExeSuffix (Get-MikoExeSuffix) -Caller 'type-matrix:self'
+$SelfCompiler = $selfInfo.Path
+
+# Belt and braces: the two columns must not be the same binary. If they are, the
+# comparison is a tautology and would report perfect agreement.
+if ($CppCompiler -eq $SelfCompiler) {
+    throw "type-matrix: both columns resolved to the same binary ($CppCompiler); this would compare a compiler against itself"
 }
-if (-not $SelfCompiler) {
-    foreach ($candidate in @(
-        (Join-Path $root "dist/miko$((Get-MikoExeSuffix))")
-    )) {
-        if (Test-Path $candidate) { $SelfCompiler = $candidate; break }
-    }
-}
-if (-not (Test-Path $CppCompiler)) { throw "type-matrix: C++ compiler not found" }
-if (-not (Test-Path $SelfCompiler)) { throw "type-matrix: self-hosted compiler not found" }
 
 # The sixteen diagnostic inputs come from static15.ps1, which writes them without
 # running a compiler when its output is redirected. That is still true, and this file

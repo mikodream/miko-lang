@@ -100,6 +100,7 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path $RepoRoot).Path
 
 . (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-compiler-find.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-outcome.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-ir.ps1')
@@ -205,14 +206,19 @@ function Resolve-Compiler([string]$explicit, [string[]]$candidates, [string]$lab
 }
 
 try {
-    $cpp = Resolve-Compiler $CppCompiler @(
-        (Join-Path $root "build-vs-llvm/Release/miko$exeSuffix"),
-        (Join-Path $root "build-vs-llvm/miko$exeSuffix"),
-        (Join-Path $root "build/miko$exeSuffix")
-    ) "C++ compiler"
-    $self = Resolve-Compiler $SelfCompiler @(
-        (Join-Path $root "dist/miko$exeSuffix")
-    ) "self-hosted compiler"
+    # One shared candidate list and a kind check, not a private list that can miss a
+    # layout. T81: every private copy of this list omitted build/Release, so a VS-only
+    # tree fell through to dist/ and the C++ column was silently the self-hosted
+    # compiler. A wrong-kind compiler is now a refusal rather than a number.
+    $cppResult = Resolve-MikoCompiler -RepoRoot $root -Kind cpp `
+        -Explicit $CppCompiler -ExeSuffix $exeSuffix -Caller 'stdlib-diff:cpp' -MissingIsEnvGap
+    if (-not $cppResult) { throw 'ENV_UNREADY: C++ compiler was not found' }
+    $cpp = $cppResult.Path
+
+    $selfResult = Resolve-MikoCompiler -RepoRoot $root -Kind self `
+        -Explicit $SelfCompiler -ExeSuffix $exeSuffix -Caller 'stdlib-diff:self' -MissingIsEnvGap
+    if (-not $selfResult) { throw 'ENV_UNREADY: self-hosted compiler was not found' }
+    $self = $selfResult.Path
 } catch {
     Write-Host "ENV_UNREADY(78): $($_.Exception.Message)"
     exit 78
@@ -519,3 +525,4 @@ $total = $realDefects + $unexpectedPass + $irInvalidCount
 if ($total -gt 0) { exit $total }
 if ($environmentUnready -gt 0) { exit 78 }
 exit 0
+

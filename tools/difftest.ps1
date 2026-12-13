@@ -132,7 +132,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot 'lib/miko-outcome.ps1')
+
 . (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-compiler-find.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-ir.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
 
@@ -181,19 +183,16 @@ function Write-Trace([string]$text) {
 $problems = New-Object System.Collections.Generic.List[object]
 $envState = $null
 
-$cpp = Resolve-MikoExecutable -Explicit $CppCompiler -Candidates @(
-    (Join-Path $script:RepoRoot "build-vs-llvm/Release/miko$($script:exeSuffix)"),
-    (Join-Path $script:RepoRoot "build-vs-llvm/miko$($script:exeSuffix)"),
-    (Join-Path $script:RepoRoot "build/miko$($script:exeSuffix)")
-)
-$self = Resolve-MikoExecutable -Explicit $SelfCompiler -Candidates @(
-    (Join-Path $script:RepoRoot "dist/miko$($script:exeSuffix)"),
-    (Join-Path $script:RepoRoot "build/miko$($script:exeSuffix)")
-)
+$cpp = Resolve-MikoCompiler -RepoRoot $script:RepoRoot -Kind cpp `
+    -Explicit $CppCompiler -ExeSuffix $script:exeSuffix -Caller 'difftest:cpp' -MissingIsEnvGap
+if ($cpp) { $cpp = $cpp.Path }
+$self = Resolve-MikoCompiler -RepoRoot $script:RepoRoot -Kind self `
+    -Explicit $SelfCompiler -ExeSuffix $script:exeSuffix -Caller 'difftest:self' -MissingIsEnvGap
+if ($self) { $self = $self.Path }
 if (-not $cpp) {
     $problems.Add([pscustomobject]@{
         Code    = 'NO_COMPILER'
-        Message = 'the C++ compiler was not found (build-vs-llvm/Release/miko, build/miko)'
+        Message = 'the C++ compiler was not found (tried build-vs-llvm/Release, build/Release, build-vs-llvm/bin, build-vs-llvm, build, dist)'
         Fix     = 'cmake -S . -B build-vs-llvm -DMIKO_ENABLE_LLVM=ON && cmake --build build-vs-llvm --config Release --target miko'
     })
 }
@@ -992,3 +991,4 @@ Complete-HarnessWorkDir -WorkDir $workDirInfo -Keep:$KeepArtifacts
 # Stale entries still fail the run: an out-of-date ledger must stop the gate. They are counted apart
 # so that the message is not in the vocabulary of a defect, not so that they stop mattering.
 exit (Get-MikoRunExitCode -FailCount ($failCount + $staleCount) -EnvUnreadyCount $envCount)
+

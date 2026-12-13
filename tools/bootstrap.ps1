@@ -65,6 +65,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib/miko-outcome.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-env.ps1')
+. (Join-Path $PSScriptRoot 'lib/miko-compiler-find.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-stage0.ps1')
 . (Join-Path $PSScriptRoot 'lib/miko-workdir.ps1')
 
@@ -130,11 +131,17 @@ if (-not (Test-Path $linkScript)) {
 # compiler under test, so it needs to know where that compiler is. Asking for the
 # environment first made a missing artifact look like a missing toolchain.
 if (-not $StartCompiler) { $StartCompiler = Join-Path $RepoRoot "dist/miko$exeSuffix" }
-$hostCompiler = Resolve-MikoExecutable -Candidates @(
-    (Join-Path $RepoRoot "build-vs-llvm/Release/miko$exeSuffix"),
-    (Join-Path $RepoRoot "build-vs-llvm/miko$exeSuffix"),
-    (Join-Path $RepoRoot "build/miko$exeSuffix")
-)
+# The host compiler must be the C++ front end: bootstrap compiles compiler/*.miko
+# with it, and the self-hosted compiler cannot build itself from a cold start. The
+# old list omitted build/Release, so a VS-only tree resolved nothing here.
+$hostInfo = Resolve-MikoCompiler -RepoRoot $RepoRoot -Kind cpp `
+    -ExeSuffix $exeSuffix -Caller 'bootstrap:host' -MissingIsEnvGap
+if (-not $hostInfo) {
+    Write-Host 'bootstrap: ENV_UNREADY(NO_COMPILER): no C++ compiler found'
+    Write-Host '  fix: cmake --build build --config Release --target miko'
+    exit 78
+}
+$hostCompiler = $hostInfo.Path
 
 $failures = New-Object System.Collections.Generic.List[string]
 $transientNote = ''
@@ -534,3 +541,4 @@ if ($SkipCases) {
     Write-Host 'bootstrap: converged, and every generation compiled every case correctly'
 }
 exit 0
+
