@@ -1903,6 +1903,17 @@ void* miko_vec_new(long long header_bytes) {
  * of new_capacity * elem_size bytes as far as it is concerned, which is what keeps it working
  * for every element type without knowing any of them.
  *
+ * MUST NOT CALL ANY GC SAFEPOINT. This is a correctness requirement, not a performance note.
+ * A tier A vec header comes from miko_vec_new (malloc, not the collector) and the generated
+ * code holds it in a register or an alloca between calls; the element buffer is plain malloc
+ * memory the collector never scans. So a collection triggered from here can neither see that
+ * header nor needs to - which is exactly why tier A cannot lose one. Adding miko_gc_step() or
+ * any allocating collector call below would silently change that: the header would then have
+ * to survive a collection while reachable only from a register, and
+ * docs/GC_VISIBILITY_CONTRACT.md section 1.2 records what happens to a reference in that
+ * position. Tier B, whose header IS a collector object, is a different function's problem and
+ * a different tier's risk.
+ *
  * Returns the header, which the caller must store back - realloc may move it. NULL means the
  * allocation failed and the old buffer is still valid. */
 void* miko_vec_reserve(void* header, long long new_capacity, long long elem_size) {
@@ -1922,6 +1933,20 @@ void* miko_vec_reserve(void* header, long long new_capacity, long long elem_size
     long long capacity = new_capacity;
     memcpy((char*)header + 8, &capacity, sizeof(capacity));
     return header;
+}
+
+/* The header size, so a code generator never writes it down.
+ *
+ * Header comment in miko_runtime.h gives the reasoning; the short of it is T46: a target
+ * property (here sizeof(void*)) copied into every emission site is correct until somebody
+ * cross-compiles. This is the single authority, and the generated IR calls it.
+ *
+ * Returns 16 + sizeof(void*): 24 where pointers are 8 bytes, 20 where they are 4. The 16 is
+ * two i64 fields (length at +0, capacity at +8) and does not vary; only the trailing pointer
+ * does. Spelled as sizeof(void*) rather than as a number so a 32-bit build answers 20 without
+ * anyone having to remember this function exists. */
+long long miko_vec_header_bytes(void) {
+    return 16 + (long long)sizeof(void*);
 }
 
 void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {

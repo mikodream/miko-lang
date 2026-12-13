@@ -63,6 +63,20 @@ struct Place {
     ty: string,
 }
 
+// The vec a `vec_*` call operates on. `elem` is the element type as the declaration wrote it
+// (`i32`, `char`, `f64`), `header` is an IR temp holding the header pointer, and `ty` is the
+// whole declared type - kept so a caller can name what it actually found when this is not a
+// vec, instead of reporting a generic mismatch.
+//
+// `elem` == "" means this is not a declared vec, and the empty case is not an error here: it
+// is how the caller learns which message to emit.
+struct VecTarget {
+    state: GenState,
+    elem: string,
+    header: string,
+    ty: string,
+}
+
 // A zero of some declared type, ready to be stored: the IR text of the value plus
 // the state it was built in. `intern_string` can allocate a global, so building a
 // zero is not always a constant - the state has to travel with the text.
@@ -394,6 +408,25 @@ fn normalize_type_text(ty: string): string {
 // So an unrecognised name is now a compile error at this layer. It must not be left for clang to
 // report: an IR file full of `i64` is well formed, so clang would accept it, and a caller would have
 // been told nothing.
+// Whether a type spelling is a `vec<T>`, in any of the spellings that reach this layer.
+//
+// Three forms exist and all three have been observed: `vec < i64 >` (the AST's space-rendered
+// form, which most declaration paths produce), `vec<i64>` (compact), and `vec<vec<i64>>`
+// (compact with the inner brackets that make balancing necessary). No single canonical form
+// was ever written down, so this predicate has to accept all of them rather than pick one and
+// hope.
+//
+// Requiring the `<` is what keeps `vector` and `vecx` from matching: a name that merely starts
+// with "vec" is an identifier, not a container, and treating it as one would make
+// `unknown type 'vector'` come out as a successful `ptr`.
+fn vec_type_is(ty: string): bool {
+    let t = normalize_type_text(ty);
+    if !starts_with_at(t, 0, "vec") {
+        return false;
+    }
+    return find_char(t, 3, '<') == 3;
+}
+
 fn ir_type_for(ty: string): string {
     let t = normalize_type_text(ty);
     // Already an IR type name: pass it through unchanged.
@@ -466,21 +499,33 @@ fn ir_type_for(ty: string): string {
     if t == "void" {
         return "void";
     }
-    // A vec reaching code generation is the P0-STD-003 boundary, and saying "unknown type"
-    // about it is the wrong story twice over: `vec<T>` is a real part of the language that
-    // the C++ backend accepts, and it is not unknown to this compiler either - the declaration
-    // check just upstream recognises it and refuses it with a message that names the element
-    // type and says which tier it is in.
+    // A vec reaching here is still the P0-STD-003 boundary for the tiers this backend cannot
+    // lower, and saying "unknown type" about it is the wrong story twice over: `vec<T>` is a
+    // real part of the language that the C++ backend accepts, and it is not unknown to this
+    // compiler either - the declaration check just upstream recognises it and refuses it with
+    // a message that names the element type and says which tier it is in.
     //
-    // This branch exists because that check does not see every vec. A vec used as a RETURN
-    // type is not a `Let` declaration, so it reaches here instead, and before this branch it
-    // produced "unknown type 'vec<vec<i64>>', which this backend cannot lower" - a third
-    // phrasing of the same refusal, and the one that reads most like a compiler bug. The
-    // tier detail is not repeated here because ir_type_for has no struct table to decide it
-    // with; pointing at P0-STD-003 is the accurate thing this layer can say.
-    if find_char(ty, 0, '<') >= 0 && starts_with_at(ty, 0, "vec") {
-        eprint("codegen_ll: '" + ty + "' is a vec, which the self-hosted backend does not support yet (P0-STD-003; the declaration check reports which element type and which tier)");
-        exit(1);
+    // This branch exists because that check does not see every vec. A vec used as a PARAMETER
+    // or a STRUCT FIELD declaration is neither a `Let` nor a `ReturnType`, so it reaches here
+    // instead, and before this branch it produced "unknown type 'vec<vec<i64>>', which this
+    // backend cannot lower" - a third phrasing of the same refusal, and the one that reads
+    // most like a compiler bug. The tier detail is not repeated here because ir_type_for has
+    // no struct table to decide it with; pointing at P0-STD-003 is the accurate thing this
+    // layer can say.
+    //
+    // T89: a tier A vec IS lowerable and must not be refused here. In IR terms a vec value is
+    // a POINTER to its header - the layout { i64 length, i64 capacity, ptr data } lives in
+    // malloc'd memory and codegen only ever holds the address - so the IR type of `vec<T>` is
+    // `ptr`, for every element type, including the tiers this backend still refuses at the
+    // declaration layer.
+    //
+    // Returning `ptr` here is therefore not a statement that every element type is supported.
+    // The declaration check refuses tier 2 and tier 3 before code generation is reached, and
+    // this function has no struct table to repeat that judgement. If a tier 2/3 vec ever does
+    // arrive by a route the declaration check misses, the error will come from the call site
+    // that tries to push something with no lowering, not from a wrong type here.
+    if vec_type_is(t) {
+        return "ptr";
     }
     eprint("codegen_ll: unknown type '" + t + "', which this backend cannot lower");
     exit(1);
@@ -1991,7 +2036,12 @@ pub fn is_builtin_name(name: string): bool {
         || name == "str_to_i64" || name == "str_index_of" || name == "str_contains"
         || name == "to_string_f64" || name == "str_to_f64" || name == "f64_to_i64"
         || name == "sqrt_f64" || name == "floor_f64" || name == "ceil_f64" || name == "round_f64"
-        || name == "append_str" || name == "gc_stat";
+        || name == "append_str" || name == "gc_stat"
+        // Vec builtins, T89. Presence here is what routes a call to lower_builtin_call instead
+        // of falling through to a whole-program function lookup and being emitted as
+        // `@program__vec_push` - an undefined symbol clang catches and nobody expects.
+        || name == "vec_new" || name == "vec_push" || name == "vec_pop"
+        || name == "vec_set" || name == "vec_clear" || name == "vec_reserve";
 }
 
 fn is_add_op(tok: string): bool {
@@ -2198,6 +2248,292 @@ fn emit_runtime_check(state: GenState, condition: string, message: string): GenS
     // the callee's void declaration gives the IR no other terminator.
     let s3: GenState = st_terminate(s2, "unreachable");
     return st_label(s3, ok.name);
+}
+
+// ---- vec<T> code generation, tier A (T89) ----------------------------------
+//
+// A vec value is a POINTER to a header in malloc'd memory. The header is
+// `{ i64 length, i64 capacity, ptr data }` and it is the runtime's to define - the same three
+// fields miko_gc_scan_vec reads and the same ones the C++ backend writes. Codegen only ever
+// holds the address, so the IR type of `vec<T>` is `ptr` for every element type; see
+// ir_type_for.
+//
+// TIER A ONLY. The elements this generates code for hold no managed pointer (i64, i32, f64,
+// bool, char, a pointer-free struct), so nothing in the buffer needs marking. The header
+// comes from miko_vec_new, which is malloc - deliberately not the collector, because a
+// malloc'd header is invisible to the collector and therefore never wrongly collected.
+// Tier B (string) would need the header to BE a collector object so miko_gc_scan_vec could
+// be reached, which puts it inside the conservative-scanning contract and inside T84's
+// reach; that is not this round's work and main_ll refuses it before codegen.
+//
+// WHY AN ALLOCA AND NOT A PHI. The grow path and the no-grow path both produce a data
+// pointer for the push, and LLVM requires a value to dominate every use. The C++ backend
+// joins them with a phi. This backend has no phi support at all (three mentions of the word
+// in the whole file are comments and one skip test), and the first draft of this code
+// written phi-style was rejected by clang with "Instruction does not dominate all uses!".
+// The join is a store to an alloca followed by a load, which is the same technique
+// parse_and and parse_or already use for their short-circuit results. No new mechanism.
+//
+// Everything here emits through st_emit/st_terminate/st_alloc, so the DWARF pass gives each
+// instruction a !dbg from the enclosing statement and the T93 zero-location count cannot
+// grow from these calls. Every callee is a miko_* DECLARE, never a function this module
+// defines, which is the other half of why T93 does not move: clang warns only about
+// inlinable calls, i.e. callees with a body in the same module.
+
+// The LLVM type of one element, and its stride in bytes.
+//
+// The stride is needed because miko_vec_reserve takes elem_size and only ever multiplies it
+// - the runtime never looks inside an element. These are written as arithmetic on the type
+// rather than as a table so a wrong entry cannot be typed silently: an element type this
+// backend cannot size answers "" and the caller emits a diagnostic instead of an 8.
+fn vec_elem_ir(table: string, elem: string): string {
+    let t = normalize_type_text(elem);
+    if t == "i64" {
+        return "i64";
+    }
+    if t == "i32" || t == "char" {
+        // char is i32 in IR; see ir_type_for.
+        return "i32";
+    }
+    if t == "f64" {
+        return "double";
+    }
+    if t == "bool" {
+        return "i1";
+    }
+    return "";
+}
+
+fn vec_elem_size(elem: string): i64 {
+    let t = normalize_type_text(elem);
+    if t == "i64" || t == "f64" {
+        return 8;
+    }
+    if t == "i32" || t == "char" {
+        return 4;
+    }
+    if t == "bool" {
+        return 1;
+    }
+    return 0;
+}
+
+// The GEP that addresses field 0 (length), 1 (capacity) or 2 (data) of a vec header.
+//
+// The struct is spelled inline rather than through a named `%miko.vec_header` type so the
+// emitted IR carries no type declaration of its own: the runtime owns the layout, and a
+// named type in generated code is a second copy of that decision waiting to drift. The
+// spelling is the layout the header comment in miko_runtime.h documents.
+fn vec_field_gep(state: GenState, header: string, field: i64): NameResult {
+    let t: NameResult = st_new_temp(state);
+    let s: GenState = st_emit(t.state, t.name + " = getelementptr { i64, i64, ptr }, ptr "
+        + header + ", i32 0, i32 " + number_to_text(field));
+    return NameResult { state: s, name: t.name };
+}
+
+// Construction: `vec_new()` where the declared type supplies the element.
+//
+// miko_vec_new takes the header size as a call to miko_vec_header_bytes, which reports
+// 16 + sizeof(void*) - 24 here, 20 on a 32-bit target. Emitting the number would be T46 over
+// again, and this backend has no datalayout to fold a sizeof from (T43).
+fn emit_vec_new(state: GenState): TokResult {
+    let hb: NameResult = st_new_temp(state);
+    let s1: GenState = st_emit(hb.state, hb.name + " = call i64 @miko_vec_header_bytes()");
+    let h: NameResult = st_new_temp(s1);
+    let s2: GenState = st_emit(h.state, h.name + " = call ptr @miko_vec_new(i64 " + hb.name + ")");
+    return TokResult { state: s2, pos: 0, value: h.name, ty: "vec" };
+}
+
+// Length of a vec: one load from field 0. The result is i64 because the header stores i64 -
+// this is a header field, not an index, and it is i64 in the runtime on every target.
+fn emit_vec_len(state: GenState, header: string): TokResult {
+    let lp: NameResult = vec_field_gep(state, header, 0);
+    let t: NameResult = st_new_temp(lp.state);
+    let s: GenState = st_emit(t.state, t.name + " = load i64, ptr " + lp.name);
+    return TokResult { state: s, pos: 0, value: t.name, ty: "i64" };
+}
+
+fn emit_vec_data(state: GenState, header: string): TokResult {
+    let dp: NameResult = vec_field_gep(state, header, 2);
+    let t: NameResult = st_new_temp(dp.state);
+    let s: GenState = st_emit(t.state, t.name + " = load ptr, ptr " + dp.name);
+    return TokResult { state: s, pos: 0, value: t.name, ty: "ptr" };
+}
+
+fn emit_vec_elem_index(state: GenState, elem_ty: string, data: string, index: string): TokResult {
+    let t: NameResult = st_new_temp(state);
+    let s: GenState = st_emit(t.state, t.name + " = getelementptr " + elem_ty + ", ptr "
+        + data + ", i64 " + index);
+    return TokResult { state: s, pos: 0, value: t.name, ty: "ptr" };
+}
+
+// The bounds check every read and write goes through, with the message the C++ backend uses
+// so a program aborts with the same words on both engines.
+fn emit_vec_bounds_check(state: GenState, index: string, length: string): GenState {
+    let lo: NameResult = st_new_temp(state);
+    let s1: GenState = st_emit(lo.state, lo.name + " = icmp sge i64 " + index + ", 0");
+    let hi: NameResult = st_new_temp(s1);
+    let s2: GenState = st_emit(hi.state, hi.name + " = icmp slt i64 " + index + ", " + length);
+    let both: NameResult = st_new_temp(s2);
+    let s3: GenState = st_emit(both.state, both.name + " = and i1 " + lo.name + ", " + hi.name);
+    return emit_runtime_check(s3, both.name, "vec index out of bounds");
+}
+
+// push(v, value): grow if full, then store at [length] and length += 1.
+//
+// The growth policy lives here, not in the runtime: miko_vec_reserve applies the capacity the
+// CALLER decided, because only codegen knows the current one. Doubling from 0 starts at 4,
+// matching the C++ backend so the two produce the same capacities for the same sequence of
+// pushes - which is what lets a test compare them at all.
+//
+// The OOM test is `capacity after the call >= the capacity asked for`, not `the return
+// pointer is non-null`. miko_vec_reserve returns the header either way and leaves the
+// capacity untouched on failure, so the capacity is the honest signal; the C++ backend
+// tests realloc's return value instead, because it calls realloc directly.
+fn emit_vec_push(state: GenState, header: string, elem: string, value: string, value_ty: string): GenState {
+    let elem_ty = vec_elem_ir(state.structs, elem);
+    let elem_size = number_to_text(vec_elem_size(elem));
+    let coerced: TokResult = coerce_value(state, value, value_ty, elem);
+    let s0 = coerced.state;
+
+    let lp: NameResult = vec_field_gep(s0, header, 0);
+    let s1 = lp.state;
+    let cp: NameResult = vec_field_gep(s1, header, 1);
+    let s2 = cp.state;
+    let dp: NameResult = vec_field_gep(s2, header, 2);
+    let s3 = dp.state;
+    let len_r: NameResult = st_new_temp(s3);
+    let s4: GenState = st_emit(len_r.state, len_r.name + " = load i64, ptr " + lp.name);
+    let cap_r: NameResult = st_new_temp(s4);
+    let s5: GenState = st_emit(cap_r.state, cap_r.name + " = load i64, ptr " + cp.name);
+    let dat_r: NameResult = st_new_temp(s5);
+    let s6: GenState = st_emit(dat_r.state, dat_r.name + " = load ptr, ptr " + dp.name);
+
+    let has: NameResult = st_new_temp(s6);
+    let s7: GenState = st_emit(has.state, has.name + " = icmp slt i64 " + len_r.name + ", " + cap_r.name);
+
+    // The join slot for the data pointer. Written on both paths, read after the join.
+    let slot: NameResult = st_new_temp(s7);
+    let s8: GenState = st_alloc(slot.state, slot.name + " = alloca ptr");
+
+    let grow: NameResult = st_new_label(s8, "vec.grow.");
+    let have: NameResult = st_new_label(grow.state, "vec.have.");
+    let join: NameResult = st_new_label(have.state, "vec.push.");
+    let fail: NameResult = st_new_label(join.state, "vec.oom.");
+
+    let s9: GenState = st_terminate(fail.state, "br i1 " + has.name + ", label %" + have.name + ", label %" + grow.name);
+
+    // ---- grow path
+    let s10: GenState = st_label(s9, grow.name);
+    let x2: NameResult = st_new_temp(s10);
+    let s11: GenState = st_emit(x2.state, x2.name + " = mul i64 " + cap_r.name + ", 2");
+    let isz: NameResult = st_new_temp(s11);
+    let s12: GenState = st_emit(isz.state, isz.name + " = icmp eq i64 " + cap_r.name + ", 0");
+    let next: NameResult = st_new_temp(s12);
+    let s13: GenState = st_emit(next.state, next.name + " = select i1 " + isz.name + ", i64 4, i64 " + x2.name);
+    let hdr2: NameResult = st_new_temp(s13);
+    let s14: GenState = st_emit(hdr2.state, hdr2.name + " = call ptr @miko_vec_reserve(ptr " + header
+        + ", i64 " + next.name + ", i64 " + elem_size + ")");
+    let cp2: NameResult = vec_field_gep(s14, hdr2.name, 1);
+    let s15 = cp2.state;
+    let dp2: NameResult = vec_field_gep(s15, hdr2.name, 2);
+    let s16 = dp2.state;
+    let cap2: NameResult = st_new_temp(s16);
+    let s17: GenState = st_emit(cap2.state, cap2.name + " = load i64, ptr " + cp2.name);
+    let dat2: NameResult = st_new_temp(s17);
+    let s18: GenState = st_emit(dat2.state, dat2.name + " = load ptr, ptr " + dp2.name);
+    let grew: NameResult = st_new_temp(s18);
+    let s19: GenState = st_emit(grew.state, grew.name + " = icmp sge i64 " + cap2.name + ", " + next.name);
+    let s20: GenState = st_emit(s19, "store ptr " + dat2.name + ", ptr " + slot.name);
+    let s21: GenState = st_terminate(s20, "br i1 " + grew.name + ", label %" + join.name + ", label %" + fail.name);
+
+    // ---- no-grow path
+    let s22: GenState = st_label(s21, have.name);
+    let s23: GenState = st_emit(s22, "store ptr " + dat_r.name + ", ptr " + slot.name);
+    let s24: GenState = st_terminate(s23, "br label %" + join.name);
+
+    // ---- failure path: the runtime does not return, and unreachable closes the block
+    let s25: GenState = st_label(s24, fail.name);
+    let msg: NameResult = intern_string(s25, "\"failed to grow vec\"");
+    let s26: GenState = st_emit(msg.state, "call void @miko_runtime_fail(ptr null, ptr " + msg.name + ", ptr null)");
+    let s27: GenState = st_terminate(s26, "unreachable");
+
+    // ---- join: one store at [length], then length += 1
+    let s28: GenState = st_label(s27, join.name);
+    let d: NameResult = st_new_temp(s28);
+    let s29: GenState = st_emit(d.state, d.name + " = load ptr, ptr " + slot.name);
+    let eslot: TokResult = emit_vec_elem_index(s29, elem_ty, d.name, len_r.name);
+    let s30: GenState = st_emit(eslot.state, "store " + elem_ty + " " + coerced.value + ", ptr " + eslot.value);
+    let lnext: NameResult = st_new_temp(s30);
+    let s31: GenState = st_emit(lnext.state, lnext.name + " = add i64 " + len_r.name + ", 1");
+    return st_emit(s31, "store i64 " + lnext.name + ", ptr " + lp.name);
+}
+
+// pop(v): length -= 1 first, then load the old last element. The decrement comes first so the
+// slot is no longer inside the vec if the load faults; the C++ backend does the same.
+fn emit_vec_pop(state: GenState, header: string, elem: string): TokResult {
+    let elem_ty = vec_elem_ir(state.structs, elem);
+    let lp: NameResult = vec_field_gep(state, header, 0);
+    let s1 = lp.state;
+    let dp: NameResult = vec_field_gep(s1, header, 2);
+    let s2 = dp.state;
+    let len_r: NameResult = st_new_temp(s2);
+    let s3: GenState = st_emit(len_r.state, len_r.name + " = load i64, ptr " + lp.name);
+    let dat_r: NameResult = st_new_temp(s3);
+    let s4: GenState = st_emit(dat_r.state, dat_r.name + " = load ptr, ptr " + dp.name);
+    let ne: NameResult = st_new_temp(s4);
+    let s5: GenState = st_emit(ne.state, ne.name + " = icmp sgt i64 " + len_r.name + ", 0");
+    let s6: GenState = emit_runtime_check(s5, ne.name, "vec_pop from empty vec");
+    let last: NameResult = st_new_temp(s6);
+    let s7: GenState = st_emit(last.state, last.name + " = sub i64 " + len_r.name + ", 1");
+    let s8: GenState = st_emit(s7, "store i64 " + last.name + ", ptr " + lp.name);
+    let eslot: TokResult = emit_vec_elem_index(s8, elem_ty, dat_r.name, last.name);
+    let v: NameResult = st_new_temp(eslot.state);
+    let s9: GenState = st_emit(v.state, v.name + " = load " + elem_ty + ", ptr " + eslot.value);
+    return TokResult { state: s9, pos: 0, value: v.name, ty: elem };
+}
+
+// get v[i]: bounds-check, then load the element.
+fn emit_vec_get(state: GenState, header: string, elem: string, index: string, index_ty: string): TokResult {
+    let elem_ty = vec_elem_ir(state.structs, elem);
+    let widened: TokResult = coerce_i64(state, index, index_ty);
+    let len_r: TokResult = emit_vec_len(widened.state, header);
+    let s1: GenState = emit_vec_bounds_check(len_r.state, widened.value, len_r.value);
+    let dat_r: TokResult = emit_vec_data(s1, header);
+    let eslot: TokResult = emit_vec_elem_index(dat_r.state, elem_ty, dat_r.value, widened.value);
+    let v: NameResult = st_new_temp(eslot.state);
+    let s2: GenState = st_emit(v.state, v.name + " = load " + elem_ty + ", ptr " + eslot.value);
+    return TokResult { state: s2, pos: 0, value: v.name, ty: elem };
+}
+
+// set v[i] = x: bounds-check, then store the element.
+fn emit_vec_set(state: GenState, header: string, elem: string, index: string, index_ty: string, value: string, value_ty: string): GenState {
+    let elem_ty = vec_elem_ir(state.structs, elem);
+    let widened: TokResult = coerce_i64(state, index, index_ty);
+    let stored: TokResult = coerce_value(widened.state, value, value_ty, elem);
+    let len_r: TokResult = emit_vec_len(stored.state, header);
+    let s1: GenState = emit_vec_bounds_check(len_r.state, widened.value, len_r.value);
+    let dat_r: TokResult = emit_vec_data(s1, header);
+    let eslot: TokResult = emit_vec_elem_index(dat_r.state, elem_ty, dat_r.value, widened.value);
+    return st_emit(eslot.state, "store " + elem_ty + " " + stored.value + ", ptr " + eslot.value);
+}
+
+// clear(v): length = 0. The buffer is kept, matching the C++ backend and the documented
+// meaning of "clears elements while preserving vector identity".
+fn emit_vec_clear(state: GenState, header: string): GenState {
+    let lp: NameResult = vec_field_gep(state, header, 0);
+    return st_emit(lp.state, "store i64 0, ptr " + lp.name);
+}
+
+// reserve(v, n): hand the requested capacity to the runtime, which only grows when asked for
+// more than the vec already has.
+fn emit_vec_reserve(state: GenState, header: string, elem: string, want: string, want_ty: string): GenState {
+    let elem_size = number_to_text(vec_elem_size(elem));
+    let widened: TokResult = coerce_i64(state, want, want_ty);
+    let t: NameResult = st_new_temp(widened.state);
+    let s: GenState = st_emit(t.state, t.name + " = call ptr @miko_vec_reserve(ptr " + header
+        + ", i64 " + widened.value + ", i64 " + elem_size + ")");
+    return s;
 }
 
 // Whether `op` on these two operand types is computed in 32 bits, for T55 S5a.
@@ -2546,6 +2882,43 @@ fn param_ty_at(param_tys: string, k: i64): string {
 // into builtin blocks, takes the last argument referenced in each, and reports any
 // conversion that starts from a different argument's state. Run against the pre-T56
 // sources it reports exactly those two sites.
+// Resolves the vec a `vec_*` call operates on: its element type and the header pointer.
+//
+// The element type comes from the SYMBOL TABLE, not from the loaded value. A vec value's IR
+// type is `ptr`, and `ptr` says nothing about what is in the buffer - so the type has to be
+// read from where the binding was declared, which is exactly what st_find_sym stores. The
+// first argument must be a bare identifier for this to work; anything else (a call result, a
+// field) has no declared element type at this layer and is reported as such rather than
+// guessed.
+//
+// Returns elem "" when the target is not a declared vec. The caller then emits a diagnostic
+// naming the type it actually found, because "not a vec" and "a vec this backend cannot
+// lower" are different messages about different mistakes.
+fn vec_call_target(state: GenState, first_toks: string): VecTarget {
+    let toks = trim_spaces(first_toks);
+    let p = tok_next(toks, 0);
+    if tok_peek(toks, p) != "" {
+        // More than one token: `v [ 0 ]`, `s.f`, `f(x)`. No declared element type here.
+        return VecTarget { state: state, elem: "", header: "", ty: "" };
+    }
+    let lookup = st_find_sym(state, toks);
+    if lookup == "" {
+        return VecTarget { state: state, elem: "", header: "", ty: "" };
+    }
+    let colon = find_char(lookup, 0, ':');
+    let ty = substring(lookup, 0, colon);
+    let slot = substring(lookup, colon + 1, len(lookup) - colon - 1);
+    let elem = types.vec_elem_type(ty);
+    if elem == "" {
+        return VecTarget { state: state, elem: "", header: "", ty: ty };
+    }
+    // The slot holds the header pointer. Loading it here is one load, shared by every
+    // operation below instead of each one reloading.
+    let h: NameResult = st_new_temp(state);
+    let s: GenState = st_emit(h.state, h.name + " = load ptr, ptr " + slot);
+    return VecTarget { state: s, elem: elem, header: h.name, ty: ty };
+}
+
 fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokResult {
     let first_toks = tokenize_flat(group_at(arg_groups, 0));
     let first: TokResult = parse_or(state, first_toks, 0);
@@ -2600,12 +2973,66 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         let s3: GenState = st_emit(w.state, w.name + " = sext i32 " + t.name + " to i64");
         return TokResult { state: s3, pos: 0, value: w.name, ty: "i64" };
     }
+    if callee == "vec_new" {
+        // Construction. The element type is NOT an argument - `vec_new()` takes nothing and
+        // Sema infers the element from where the result is used - so this emits only the
+        // header and leaves the element type to the binding that stores it. That is why the
+        // result is tagged `vec` rather than `vec<T>`: the tag says "a vec whose element type
+        // is not known at this node", and the declared type of the target supplies it later.
+        return emit_vec_new(state);
+    }
+    if callee == "vec_push" {
+        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        if target.elem == "" {
+            eprint("codegen_ll: vec_push needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
+            exit(1);
+        }
+        let s: GenState = emit_vec_push(target.state, target.header, target.elem, second.value, second.ty);
+        return TokResult { state: s, pos: 0, value: "0", ty: "void" };
+    }
+    if callee == "vec_pop" {
+        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        if target.elem == "" {
+            eprint("codegen_ll: vec_pop needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
+            exit(1);
+        }
+        return emit_vec_pop(target.state, target.header, target.elem);
+    }
+    if callee == "vec_set" {
+        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        if target.elem == "" {
+            eprint("codegen_ll: vec_set needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
+            exit(1);
+        }
+        let s: GenState = emit_vec_set(target.state, target.header, target.elem, second.value, second.ty, third.value, third.ty);
+        return TokResult { state: s, pos: 0, value: "0", ty: "void" };
+    }
+    if callee == "vec_clear" {
+        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        if target.elem == "" {
+            eprint("codegen_ll: vec_clear needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
+            exit(1);
+        }
+        let s: GenState = emit_vec_clear(target.state, target.header);
+        return TokResult { state: s, pos: 0, value: "0", ty: "void" };
+    }
+    if callee == "vec_reserve" {
+        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        if target.elem == "" {
+            eprint("codegen_ll: vec_reserve needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
+            exit(1);
+        }
+        let s: GenState = emit_vec_reserve(target.state, target.header, target.elem, second.value, second.ty);
+        return TokResult { state: s, pos: 0, value: "0", ty: "void" };
+    }
     if callee == "len" {
-        // `len` on a fixed array is a compile-time constant; on a string it is
-        // strlen. On anything else - a vec, most importantly - the backend has
-        // no lowering, and emitting strlen against a non-pointer produces IR
-        // that only fails later, inside clang, with a message that points at
-        // the generated .ll instead of at the source line responsible.
+        // `len` on a fixed array is a compile-time constant; on a string it is strlen; on a
+        // vec it is a load from the header's length field.
+        //
+        // The vec case is decided from the SYMBOL TABLE, not from first.ty: a vec value's IR
+        // type is `ptr`, which is indistinguishable from a string's. Reading the declared
+        // type is what tells the two apart, and getting it wrong in the len direction is how
+        // `len(v)` used to call miko_str_len on a vec header.
         if is_array_type(first.ty) {
             let n = array_count(first.ty);
             let n_ty = array_elem_type(first.ty);
@@ -2614,9 +3041,12 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
                 return TokResult { state: t.state, pos: 0, value: number_to_text(n), ty: "i64" };
             }
         }
+        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        if target.elem != "" {
+            return emit_vec_len(target.state, target.header);
+        }
         if first.ty != "ptr" {
             eprint("codegen_ll: `len` applied to a value of type '" + first.ty + "', which this backend cannot lower");
-            eprint("codegen_ll: vec<T> is not supported by the LLVM IR backend (no runtime support yet)");
             exit(1);
         }
         let t: NameResult = st_new_temp(first.state);
@@ -2890,6 +3320,42 @@ fn parse_place(state: GenState, toks: string, pos: i64): Place {
     let done = false;
     while !done {
         let dot = tok_peek(toks, cursor);
+        // `name[i]` on a vec (T89). The container holds a header POINTER, not the elements,
+        // so this is not a GEP on an aggregate: load the header, load length and data from
+        // it, bounds-check, then GEP into the buffer. The result is the ELEMENT type, which
+        // is what makes `v[0]` type as i32 for a vec<i32> and lets the caller's load read a
+        // scalar.
+        //
+        // Placed before the array arm and gated on the element type being non-empty:
+        // is_array_type tests the first character, and a vec's declared type starts with
+        // 'v', so the two cases cannot collide - measured, not assumed (T87).
+        if dot == "[" && types.vec_elem_type(ty) != "" {
+            let velem = types.vec_elem_type(ty);
+            let idx: TokResult = parse_or(state, toks, tok_next(toks, cursor));
+            let close = idx.pos;
+            if tok_peek(toks, close) == "]" {
+                close = tok_next(toks, close);
+            }
+            // The header pointer lives in `slot`; load it, then use the vec helpers.
+            let h: NameResult = st_new_temp(idx.state);
+            let s0: GenState = st_emit(h.state, h.name + " = load ptr, ptr " + slot);
+            let elem_ir = vec_elem_ir(state.structs, velem);
+            if elem_ir == "" {
+                eprint("codegen_ll: vec<" + velem + "> element type has no IR spelling in this backend");
+                exit(1);
+            }
+            // The subscript is itself a place, so this leaves an ADDRESS and lets the
+            // caller's load/store do the access - the same contract the array arm keeps.
+            let widened: TokResult = coerce_i64(s0, idx.value, idx.ty);
+            let len_r: TokResult = emit_vec_len(widened.state, h.name);
+            let checked: GenState = emit_vec_bounds_check(len_r.state, widened.value, len_r.value);
+            let dat_r: TokResult = emit_vec_data(checked, h.name);
+            let eslot: TokResult = emit_vec_elem_index(dat_r.state, elem_ir, dat_r.value, widened.value);
+            state = eslot.state;
+            slot = eslot.value;
+            ty = velem;
+            cursor = close;
+        } else {
         if dot == "[" && is_array_type(ty) {
             // `name[expr]` on a fixed array: address the element with a GEP and
             // leave `ty` as the element type, so the caller's `load` reads a
@@ -2938,6 +3404,7 @@ fn parse_place(state: GenState, toks: string, pos: i64): Place {
                     cursor = tok_next(toks, tok_next(toks, cursor));
                 }
             }
+        }
         }
     }
     return Place { state: state, pos: cursor, slot: slot, ty: ty };
@@ -3838,11 +4305,36 @@ fn lower_stmt_text(state: GenState, text: string): GenState {
                 return lower_let_array(state, toks, name, vpos, declared_type_in_stmt(text));
             }
         }
+        // The declared type, when the statement has one, is what the symbol table must
+        // record - NOT the type the reference parser inferred from the initialiser.
+        //
+        // The reference parser types `vec_new()` on its own, and on its own a `vec_new()`
+        // with no context has no element type: it answers `vec`, or for an unannotated
+        // `let u = vec_new();` it answers nothing and the value is emitted as i64. The
+        // declaration is the only place the element type is written down, so a `vec<i64>`
+        // binding recorded as `vec` loses it - and then every later `vec_push(v, 1)` has no
+        // element type to check or size the store by. Measured: `let v: vec<i64> =
+        // vec_new(); vec_push(v, 1);` emitted "vec_push needs a declared vec ... (found
+        // 'ptr')" because the symbol said only `vec`.
+        //
+        // Arrays keep their existing path: their tag carries the SOURCE spelling of the
+        // element and lower_let_array is what writes it, so overriding here would undo it.
+        let decl = declared_type_in_stmt(text);
         let value: TokResult = parse_or(state, toks, tok_next(toks, tok_next(toks, tok_next(toks, 0))));
+        let sym_ty = value.ty;
+        if decl != "" {
+            if types.vec_elem_type(decl) != "" {
+                sym_ty = decl;
+            } else {
+                if is_array_type(decl) && is_array_type(value.ty) {
+                    sym_ty = value.ty;
+                }
+            }
+        }
         let slot: NameResult = st_new_temp(value.state);
-        let s: GenState = st_alloc(slot.state, slot.name + " = alloca " + ir_type_for(value.ty));
-        let s2: GenState = st_emit(s, "store " + ir_type_for(value.ty) + " " + value.value + ", ptr " + slot.name);
-        return st_put_sym(s2, name, value.ty, slot.name);
+        let s: GenState = st_alloc(slot.state, slot.name + " = alloca " + ir_type_for(sym_ty));
+        let s2: GenState = st_emit(s, "store " + ir_type_for(sym_ty) + " " + value.value + ", ptr " + slot.name);
+        return st_put_sym(s2, name, sym_ty, slot.name);
     }
     if tok1 == "=" && tok2 != "=" {
         let name = tok0;
@@ -3937,6 +4429,17 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare double @floor(double)\n");
     out = append_str(out, "declare double @ceil(double)\n");
     out = append_str(out, "declare double @round(double)\n");
+    // Vec runtime, T89. The self-hosted backend's IR calls nothing but miko_* functions and
+    // this keeps that true for vec: no malloc, no realloc, no memcpy appear in its output.
+    //
+    // miko_vec_header_bytes is a CALL, not the constant 24, because the header is
+    // 16 + sizeof(void*) and this backend emits no target triple or datalayout (T43) - so
+    // the only number it could write down is the one for the machine that built it. That is
+    // T46's shape exactly: a target property copied into an emission site, right until
+    // somebody cross-compiles.
+    out = append_str(out, "declare i64 @miko_vec_header_bytes()\n");
+    out = append_str(out, "declare ptr @miko_vec_new(i64)\n");
+    out = append_str(out, "declare ptr @miko_vec_reserve(ptr, i64, i64)\n");
     out = append_str(out, "\n");
     return out;
 }
@@ -4676,6 +5179,25 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
                 final_ty = value.ty;
                 state = slot.state;
             }
+            // A vec declaration records the SOURCE spelling in the symbol table, not the IR
+            // type. For every other type the two are interchangeable here - `ty` allocas a
+            // slot and coerces a value, and `ptr` is the right IR type for a vec in both of
+            // those. But the symbol table is read by later statements to answer "what is this
+            // variable", and `ptr` cannot say what the ELEMENTS are: a vec_push on a symbol
+            // recorded as `ptr` has no element type to size a store by or to check against.
+            // Measured: `let v: vec<i64> = vec_new(); vec_push(v, 1);` failed with
+            // "vec_push needs a declared vec ... (found 'ptr')".
+            //
+            // Same reasoning the array path already follows - lower_let_array is handed
+            // raw_ty for exactly this reason.
+            //
+            // This is deliberately AFTER the branch above, not before it: placing it earlier
+            // read `final_ty` before the initialiser had supplied it, so every unannotated
+            // declaration recorded "" and 33 cases failed with "unknown type ''".
+            let sym_ty = final_ty;
+            if ty != "" && types.vec_elem_type(raw_ty) != "" {
+                sym_ty = raw_ty;
+            }
             if !has_value {
                 // A declaration with no initialiser must keep the type it declared.
                 //
@@ -4699,7 +5221,7 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             }
             let s1: GenState = st_alloc(state, slot.name + " = alloca " + ir_type_for(final_ty));
             let s2: GenState = st_emit(s1, "store " + ir_type_for(final_ty) + " " + value_text + ", ptr " + slot.name);
-            state = st_put_sym(s2, name, final_ty, slot.name);
+            state = st_put_sym(s2, name, sym_ty, slot.name);
             if has_value {
                 i = value.next;
             } else {

@@ -228,6 +228,25 @@ void miko_gc_mark(void* object);
 void* miko_vec_new(long long header_bytes);
 void* miko_vec_reserve(void* header, long long new_capacity, long long elem_size);
 
+/* The header size, as a call instead of a number.
+ *
+ * miko_vec_new takes header_bytes because the header is 16 + sizeof(void*) - 24 on a 64-bit
+ * target, 20 on a 32-bit one - and a code generator cannot compute that. The self-hosted
+ * backend in particular emits no target triple and no datalayout (T43), so it has no
+ * ptrtoint/sizeof expression it could fold, and the only number it could write down is the
+ * one for the machine that built it. Writing 24 into the IR is exactly T46 again: a target
+ * property copied into every emission site, where it is correct until somebody cross-compiles
+ * and then silently wrong. MIKO_HEADER_SIZE reached 2294 copies of a literal 16 the same way.
+ *
+ * So the one place that knows the size answers, and the generated IR calls it. The call is
+ * one per vec construction and the value never changes for a given process; a codegen that
+ * wants to cache it in a local does not need anyone's permission.
+ *
+ * Deliberately NOT a macro or a constant folded at codegen time. A constant would move the
+ * decision back to the compiler that emits it, which is the arrangement this function exists
+ * to end. */
+long long miko_vec_header_bytes(void);
+
 /* The collector follows pointers held inside heap objects, not only those it finds on thread
  * stacks: a container header allocated through miko_gc_alloc_object() carries a scan callback,
  * and marking consults it. Reachability therefore has more than one source, and a tool that wants

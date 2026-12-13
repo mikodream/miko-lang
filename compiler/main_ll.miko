@@ -751,6 +751,295 @@ fn count_char_at_depth(text: string, from: i64, to: i64, target: char, want: i64
 // The walk advances one brace at a time on purpose, including braces nested inside the literal it
 // just finished: the inner literal needs its own count checked against its own type, and skipping
 // past it would leave exactly the gap this closes.
+// ---- vec_* argument type checks (T89) ---------------------------------------
+//
+// cpp checks the arguments of vec_push / vec_set / vec_reserve (Sema.cpp:902-983). The
+// self-hosted front end did not. nr_is_vec_api (below) exists only so that `unknown
+// function 'vec_push'` does not fire - it returns true for a NAME and never looks at an
+// argument, which is the whole of self's handling of these eight builtins.
+//
+// The gap was invisible until T89 removed the tier gate that refused `vec<i32>` outright:
+// examples/vec_type_error.miko (`vec_push(v, "hello")` into a `vec<i32>`) had been passing
+// on the wrong reason - "vec<i32> is not available" - since before vec code generation
+// existed. Removing that reason did not create the gap; it revealed one. Same shape as
+// T78, where cpp refuses a narrowing that self accepts.
+//
+// The wording is copied from cpp rather than paraphrased. Three sentences already exist in
+// this project's vocabulary and a fourth phrasing of the same error is a documentation
+// defect waiting to happen.
+//
+// A check that only rejects is half a check, so the acceptance cases are asserted by the
+// tests this ships with: `vec_push(v, 1)` into a `vec<i32>` must still compile, and a
+// `vec<string>` push must still reach the tier-B refusal rather than this one.
+//
+// What is deliberately NOT checked here: whether the first argument is a vec at all
+// ("vec_push expects a vec, got 'i32'"). That is a different message about a different
+// mistake, and adding it would put two causes behind one red. The element comparison below
+// is skipped when the first argument is not a vec with a known element type, so this check
+// stays silent there rather than guessing.
+
+// The element type of a `vec<T>` value, or "" when the value is not a vec or its type is
+// not known at this point. "" means "say nothing" - an unknown type must not produce a
+// diagnostic, because inference may simply not have reached it.
+fn vec_arg_elem_type(text: string, locals: string, structs: string, fns: string): string {
+    let t = trim_line(text);
+    if t == "" {
+        return "";
+    }
+    let ty = tc_type_of(t, locals, structs, fns);
+    if ty == "" {
+        return "";
+    }
+    return types.vec_elem_type(ty);
+}
+
+// Whether `arg'` can be pushed into a vec whose declared element type is `elem'`. Empty
+// answers mean "cannot tell" and are accepted, matching tc_compatible's treatment of an
+// unknown type: piling a second error onto an inference failure names the wrong thing.
+fn vec_elem_accepts(arg_text: string, elem: string, locals: string, structs: string, fns: string): bool {
+    if elem == "" {
+        return true;
+    }
+    let have = tc_type_of(arg_text, locals, structs, fns);
+    if have == "" {
+        return true;
+    }
+    // `canImplicitlyConvert` in cpp is what tc_compatible already models for this front
+    // end: same type, or a numeric widening. Narrowing is refused by tc_compatible, which
+    // is why `vec_push(v_i32, an_i64)` is refused here and allowed by cpp - a difference
+    // that is already T78's and is not re-decided in this function.
+    //
+    // Measured, and deliberately left alone: `vec_push(v_i32, 1.5)` is ACCEPTED here and
+    // REFUSED by cpp ("cannot push 'f64' into vec of type 'vec<i32>'"). The reason is
+    // tc_compatible's numeric branch, which says any two numeric types agree - the defect
+    // T78 names. This check inherits it rather than duplicating it: re-deriving the float/
+    // integer rule here would put the same decision in a second place, and a red would then
+    // be reportable as either. Same silence for `vec_push(v_i64, an_i32)`, which cpp allows
+    // and this refuses - also tc_compatible, in the other direction.
+    return tc_compatible(have, elem);
+}
+
+// Index of `)` closing the `(` at `open`, or len(line) when it does not close.
+fn vec_paren_close(line: string, open: i64): i64 {
+    let n = len(line);
+    let depth: i64 = 0;
+    let quote: char = ' ';
+    let i = open;
+    while i < n {
+        let ch = char_at(line, i);
+        if quote != ' ' {
+            if ch == quote {
+                quote = ' ';
+            }
+            i = i + 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = ch;
+        } else if ch == '(' {
+            depth = depth + 1;
+        } else if ch == ')' {
+            depth = depth - 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// Checks one `Call <name> ( args ) @pos` line, or returns "".
+//
+// The line arrives already stripped (imp_line_at removes the "@pos"), and the argument list
+// is everything between the first '(' and its partner. tc_split_top is reused rather than a
+// second comma splitter being written: it already tracks nesting and quotes, and this
+// compiler has had four separate bugs from a linear scan standing in for a structural one.
+fn check_vec_call_args(tree: string, i: i64, line: string, locals: string, structs: string, fns: string): string {
+    if !imp_starts(line, "Call ") {
+        return "";
+    }
+    let rest = substring(line, 5, len(line) - 5);
+    let open = find_char_in(rest, 0, '(');
+    if open >= len(rest) {
+        return "";
+    }
+    let name = trim_line(substring(rest, 0, open));
+    let want_args: i64 = 0;
+    if name == "vec_push" {
+        want_args = 2;
+    } else if name == "vec_set" {
+        want_args = 3;
+    } else if name == "vec_reserve" {
+        want_args = 2;
+    } else {
+        return "";
+    }
+    let close = vec_paren_close(rest, open);
+    let inner = substring(rest, open + 1, close - open - 1);
+    let parts = tc_split_top(inner, ',');
+    if vec_count_parts(parts) != want_args {
+        // Arity is nr_check_arity_in_text's job and it has its own wording. Answering here
+        // too would give one mistake two messages.
+        return "";
+    }
+    let first = vec_part_at(parts, 0);
+    let elem = vec_arg_elem_type(first, locals, structs, fns);
+    if elem == "" {
+        return "";
+    }
+    if name == "vec_push" {
+        let value = vec_part_at(parts, 1);
+        if !vec_elem_accepts(value, elem, locals, structs, fns) {
+            let have = tc_type_of(value, locals, structs, fns);
+            return at_node("cannot push '" + have + "' into vec of type 'vec<" + elem + ">'", tree, i);
+        }
+        return "";
+    }
+    if name == "vec_set" {
+        let index = vec_part_at(parts, 1);
+        let index_ty = tc_type_of(index, locals, structs, fns);
+        if index_ty != "" && !tc_is_integer_ty(index_ty) {
+            return at_node("vec index must be an integer, got '" + index_ty + "'", tree, i);
+        }
+        let value = vec_part_at(parts, 2);
+        if !vec_elem_accepts(value, elem, locals, structs, fns) {
+            let have = tc_type_of(value, locals, structs, fns);
+            return at_node("cannot assign '" + have + "' to vec element of type '" + elem + "'", tree, i);
+        }
+        return "";
+    }
+    // vec_reserve
+    let capacity = vec_part_at(parts, 1);
+    let cap_ty = tc_type_of(capacity, locals, structs, fns);
+    if cap_ty != "" && !tc_is_integer_ty(cap_ty) {
+        return at_node("vec_reserve expects an integer capacity, got '" + cap_ty + "'", tree, i);
+    }
+    return "";
+}
+
+// Whether a type name is an INTEGER, as distinct from merely numeric.
+//
+// This deliberately does not reuse tc_is_numeric, and the difference is the whole reason it
+// exists: tc_is_numeric answers true for `f32` and `f64`. A float is a number but it is not an
+// index, not a capacity, and not a count. Collapsing the two predicates answers "is this a
+// number" where the question is "can this be used as a position", and the two wrong answers
+// are opposite: a float index would be accepted, an integer would be right by accident.
+//
+// `char` IS an integer here. A character's IR type is i32 and `s[c]` is a normal thing to
+// write; excluding it would refuse code that every other part of this compiler accepts.
+// `bool` is NOT an integer here, matching cpp's Type::isInteger(), and a bool index is a
+// mistake worth naming rather than coercing.
+//
+// There is one existing site that asks tc_is_numeric this question and gets it wrong -
+// check_types' subscript check at the `array index must be an integer` branch, which
+// therefore accepts `a[f]` where f is f64. That is a pre-existing self/cpp divergence in the
+// same family as T78 and it is NOT fixed here: changing it would move an array-index rule
+// during a vec task, and the two would be indistinguishable in a red. Recorded instead.
+fn tc_is_integer_ty(name: string): bool {
+    return name == "i32" || name == "i64" || name == "char";
+}
+
+// Number of entries in a tc_split_top result, which is newline-separated text.
+fn vec_count_parts(parts: string): i64 {
+    let n = len(parts);
+    let count: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let e = find_char_in(parts, i, '\n');
+        if e > i {
+            count = count + 1;
+        }
+        if e >= n {
+            i = n;
+        } else {
+            i = e + 1;
+        }
+    }
+    return count;
+}
+
+// The k-th entry of a tc_split_top result, or "".
+fn vec_part_at(parts: string, k: i64): string {
+    let n = len(parts);
+    let i: i64 = 0;
+    let seen: i64 = 0;
+    while i < n {
+        let e = find_char_in(parts, i, '\n');
+        let piece = trim_line(substring(parts, i, e - i));
+        if e > i {
+            if seen == k {
+                return piece;
+            }
+            seen = seen + 1;
+        }
+        if e >= n {
+            i = n;
+        } else {
+            i = e + 1;
+        }
+    }
+    return "";
+}
+
+// Every vec_* call in the program, checked with the locals in scope at that point.
+//
+// This runs as its own pass rather than inside check_types because check_types tracks
+// `locals` for the type rules it owns and threading a second table through it would couple
+// two checks that fail for different reasons. The cost is a second walk; the benefit is
+// that a regression in one is not reported as a regression in the other.
+fn check_vec_call_args_pass(tree: string): string {
+    let structs = tc_struct_table(tree);
+    let fns = tc_fn_table(tree);
+    let locals = "";
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let line = imp_line_at(tree, i);
+        if imp_starts(line, "Function ") || imp_starts(line, "Module ") {
+            locals = "";
+        }
+        if imp_starts(line, "Param ") {
+            let spec = const_line_name(line, 6);
+            let colon = find_char_in(spec, 0, ':');
+            if colon < len(spec) {
+                let pname = trim_line(substring(spec, 0, colon));
+                let raw_type = trim_line(substring(spec, colon + 1, len(spec) - colon - 1));
+                if pname != "" && raw_type != "" {
+                    locals = locals + pname + ":" + raw_type + "\n";
+                }
+            }
+        }
+        if imp_starts(line, "Let ") || imp_starts(line, "Const ") {
+            let offset: i64 = 4;
+            if imp_starts(line, "Const ") {
+                offset = 6;
+            }
+            let name = const_line_name(line, offset);
+            // The declared type, when there is one, is a child `Type` line. Without it the
+            // binding is recorded from the initialiser's type, which is what makes
+            // `let v: vec<i32> = vec_new();` a vec below and `let v = vec_new();` unknown.
+            let declared = "";
+            let j: i64 = imp_next_line(tree, i);
+            if j < n && tc_indent_at(tree, j) > tc_indent_at(tree, i) {
+                let child = imp_line_at(tree, j);
+                if imp_starts(child, "Type ") {
+                    declared = trim_line(substring(child, 5, len(child) - 5));
+                }
+            }
+            if name != "" && declared != "" {
+                locals = locals + name + ":" + declared + "\n";
+            }
+        }
+        let verdict = check_vec_call_args(tree, i, line, locals, structs, fns);
+        if verdict != "" {
+            return verdict;
+        }
+        i = imp_next_line(tree, i);
+    }
+    return "";
+}
+
 fn check_struct_literals(tree: string): string {
     let counts = struct_field_counts(tree);
     let i: i64 = 0;
@@ -1898,7 +2187,7 @@ fn tc_atom_type(text: string, locals: string, structs: string, fns: string): str
             if len(current) > 0 && char_at(current, 0) == '[' {
                 current = tc_declared_type(current);
             } else {
-                let elem = tc_vec_elem_type(current);
+                let elem = types.vec_elem_type(current);
                 if elem != "" {
                     current = elem;
                 }
@@ -2240,80 +2529,22 @@ fn tc_check_operator(op: string, left_text: string, right_text: string,
     return tc_check_expr(right_text, operator_locals, structs, fns);
 }
 
-// The declared type in a `Type ...` node: "i32", "Point", "[ i32 ; 3 ]".
-// Index of the '>' matching the '<' at `open`, or len(text) when there is none.
+// The element type of a declared `vec<T>` lives in type.miko as `vec_elem_type`, and this
+// module reaches it as `types.vec_elem_type`.
 //
-// This exists because tc_match_paren does NOT treat angle brackets as brackets: it counts
-// '(' '[' '{' only. For a type like `vec<[i64; 2]>` that means the '>' could not be located
-// with it, and for `vec<vec<i64>>` the inner '>' would be found first and the element type
-// would come out truncated. Types are the one place in this compiler where `<` really is a
-// bracket, so the balancing is done here rather than by widening tc_match_paren - that
-// helper is also used for value expressions, where `<` is the less-than operator and must
-// not open a group.
-fn tc_match_angle(text: string, open: i64): i64 {
-    let n = len(text);
-    let depth: i64 = 0;
-    let i = open;
-    while i < n {
-        let ch = char_at(text, i);
-        if ch == '<' {
-            depth = depth + 1;
-        } else if ch == '>' {
-            depth = depth - 1;
-            if depth == 0 {
-                return i;
-            }
-        }
-        i = i + 1;
-    }
-    return n;
-}
-
-// The element type of a declared `vec<T>`, or "" when `type_text` is not one.
+// Its old name here was `tc_vec_elem_type` and it had its own body: a balanced-angle scan over
+// the type text. It moved because codegen_ll needs the same answer and codegen_ll cannot import
+// this module - main_ll imports codegen_ll, so the dependency only goes one way.
 //
-// Three text shapes reach here, measured rather than assumed:
+// A call to a name a module cannot resolve does NOT fail at compile time. It mangles into a
+// module-local symbol, the type checker gives the call its default return type i64, and the
+// result is IR whose only defect is a `define` that does not exist. `--self` succeeds and the
+// linker discovers it a generation later, as `'%t14160' defined with type 'ptr' but expected
+// 'i64'` in a 4.9 MB file. Moving the function to where both callers can see it is the fix.
 //
-//     vec < string >     space-rendered - the form most declaration paths produce
-//     vec<string>        compact
-//     vec<vec<i64>>      compact, with the angle brackets that make balancing necessary
-//
-// Finding the '<' is done with find_char_in and the closing '>' with tc_match_angle, so
-// nesting works and a space-rendered form works with the same code. Nothing here cuts at a
-// space: `vec < [ i64 ; 2 ] >` has spaces inside the element type, and cutting at the first
-// one would return "" instead of the element.
-fn tc_vec_elem_type(type_text: string): string {
-    let t = trim_line(type_text);
-    if len(t) < 4 {
-        return "";
-    }
-    // A leading 'vec' followed by '<' or by whitespace-then-'<'. The whitespace case is the
-    // space-rendered form; requiring it keeps `vector` and `vecx` from matching.
-    let head = substring(t, 0, 3);
-    if head != "vec" {
-        return "";
-    }
-    if t == "vec" || len(t) == 3 {
-        return "";
-    }
-    let after = char_at(t, 3);
-    if after != '<' && after != ' ' {
-        return "";
-    }
-    let open = find_char_in(t, 3, '<');
-    if open >= len(t) {
-        return "";
-    }
-    let close = tc_match_angle(t, open);
-    if close >= len(t) {
-        return "";
-    }
-    let inner = trim_line(substring(t, open + 1, close - open - 1));
-    if inner == "" {
-        return "";
-    }
-    return inner;
-}
-
+// No wrapper is left behind. A one-line forwarder is a second name for one thing, and it cost a
+// DWARF entry of its own: `main_ll__tc_vec_elem_type` was the 56th zero-location function in the
+// --self IR. Deleting it returned that count to where S2 left it.
 // Does a value of this type hold a managed pointer, so that a buffer of them would need a
 // scan callback to keep those pointers alive?
 //
@@ -2334,7 +2565,7 @@ fn tc_type_holds_pointer(type_text: string, structs: string): bool {
         return true;
     }
     // A container's elements live in a buffer the collector does not scan, so follow it.
-    let elem = tc_vec_elem_type(t);
+    let elem = types.vec_elem_type(t);
     if elem != "" {
         // A vec holds a pointer to its buffer plus whatever the elements hold; either way
         // one of these under a vec is not something the one generic callback can mark.
@@ -2425,6 +2656,96 @@ fn tc_vec_refusal(elem: string, structs: string): string {
         return "vec<" + elem + "> is not GC-safe in the self-hosted backend: an element that holds managed pointers needs a per-type scan callback, and only string elements and pointer-free elements can be wired up (P0-STD-003)";
     }
     return "vec<" + elem + "> is not available in the self-hosted backend yet: this element type is one that can be supported, and the code generation is what is missing (P0-STD-003, a gap rather than a boundary)";
+}
+
+// Which tier a `vec<T>` element belongs to: 1 = A, 2 = B, 3 = C. T89.
+//
+// The tier is decided in ONE place so the three refusal sites cannot disagree about it. Before
+// this existed each site asked its own question ("is the element string or pointer-free") and
+// the answer was the same everywhere only because the question was simple.
+//
+// The boundary, and what each tier needs:
+//
+//   tier 1 (A)  pointer-free: i64 i32 f64 bool char, an enum, a struct with no managed
+//               pointer. The element buffer is malloc'd and the collector never scans it,
+//               and there is nothing in an element that would need marking. Code
+//               generation is all that is missing, and T89 supplies it.
+//   tier 2 (B)  string. Every element is a pointer of the SAME shape, so one generic
+//               callback (miko_gc_scan_vec) can mark them all - but the vec HEADER has to
+//               become a collector object for that callback to be reached, which puts it
+//               inside the conservative-scanning contract (docs/GC_VISIBILITY_CONTRACT.md
+//               section 1.2). Still a gap, and NOT T89's.
+//   tier 3 (C)  a struct holding a pointer, a nested vec, an array element, or a type this
+//               front end cannot resolve. The pointer offsets inside an element are known
+//               only to that element's type, so each needs its own callback. This is a
+//               BOUNDARY, and 44_vec_struct_element_rejected measured the cost of getting
+//               it wrong: 64 items across one collection read back as 376 instead of 175.
+//
+// Unknown answers 3 on purpose. tc_type_holds_pointer already refuses to guess in the
+// permissive direction, and a tier guessed too low is a wrong answer under load rather than a
+// diagnostic.
+//
+// THE THREE DELIBERATE EXCLUSIONS, each of which looks like tier 1 and is not:
+//
+//   enum  rewrite_enum_types (codegen_ll) replaces a type with `Type i64` only when the whole
+//         line IS the enum name. A `vec<Color>` declaration renders as `vec < Color >`, which
+//         is not equal to `Color`, so it is not rewritten - the element stays `Color` and
+//         reaches ir_type_for, which has no case for it. Measured before writing this: the
+//         rewrite matches whole-type lines only (codegen_ll.miko:1640-1644).
+//
+//         So an enum element would need ir_type_for to resolve `Color` to i64 on its own. That
+//         is a codegen change with a width decision attached - cpp uses i32 for an enum and
+//         self uses i64 - and the width one is exactly the divergence recorded in
+//         docs/T89_PLAN_SELF_VEC_CODEGEN.md section 5.4. T89 keeps enum OUT of tier A and
+//         leaves the existing tier C refusal, rather than half-delivering a stride that
+//         disagrees with the other engine.
+//   f32   ir_type_for maps it to `float` and tc_is_primitive accepts it, so it reads like a
+//         pointer-free scalar. But is_float_ty (codegen_ll) recognises only `f64`, so a
+//         float element would reach arithmetic paths that treat anything unrecognised as
+//         integer. Letting f32 in would move T86b - a defect about that predicate - into the
+//         vec code path, where it would surface as a wrong value rather than a diagnostic.
+//         T86's own lesson applies: enumerate the types a fallback can receive instead of
+//         discovering them one at a time.
+//   [T; N]  cpp reports `cannot convert '[i32; 2]' to '[i64; 2]' in native codegen` for an
+//         array element, so there is no reference behaviour for a three-engine comparison.
+//         A tier that cannot be checked against another engine is not being delivered, it is
+//         being guessed. Re-open when cpp's array-element conversion works.
+fn tc_vec_tier(elem: string, structs: string): i64 {
+    let t = trim_line(elem);
+    if t == "" {
+        return 3;
+    }
+    if t == "string" {
+        return 2;
+    }
+    if t == "f32" {
+        return 3;
+    }
+    if char_at(t, 0) == '[' {
+        return 3;
+    }
+    // A nested vec, and the balanced-bracket parser is the only thing that reads these.
+    if types.vec_elem_type(t) != "" {
+        return 3;
+    }
+    if t == "i64" || t == "i32" || t == "f64" || t == "bool" || t == "char" {
+        return 1;
+    }
+    // An enum name is not tier 1 - see the enum note above. Falling through to the struct
+    // lookup below answers 3 for it, which is the refusal this round intends.
+    if tc_is_primitive(t) {
+        // Any remaining primitive (void) is not a usable element.
+        return 3;
+    }
+    let fields = tc_lookup(structs, t);
+    if fields == "" {
+        // Not a primitive and not a struct this front end knows. Do not guess downward.
+        return 3;
+    }
+    if tc_type_holds_pointer(t, structs) {
+        return 3;
+    }
+    return 1;
 }
 
 fn tc_declared_type(type_text: string): string {
@@ -2997,8 +3318,15 @@ fn check_types(tree: string): string {
             // codegen_ll keeps its own vec guard as a backstop: a vec can also arrive there by
             // a route this check does not cover, and a backstop that says the wrong words is
             // better than an "unknown type" that reads like a compiler bug.
-            let ret_elem = tc_vec_elem_type(raw_ret);
-            if ret_elem != "" {
+            //
+            // T89: tier A is admitted. The refusal below now fires only for tier 2 (string) and
+            // tier 3 (a pointer-bearing element), which are the two cases this backend still
+            // cannot make safe - not because code generation is missing for them but because
+            // tier 2 needs the header inside the collector and tier 3 needs a callback per
+            // element layout. Tier 1's refusal said "a gap rather than a boundary", and T89
+            // closes that gap; the boundary it did not name is left exactly where it was.
+            let ret_elem = types.vec_elem_type(raw_ret);
+            if ret_elem != "" && tc_vec_tier(ret_elem, structs) > 1 {
                 return at_node(tc_vec_refusal(ret_elem, structs), tree, i);
             }
         }
@@ -3053,7 +3381,7 @@ fn check_types(tree: string): string {
             // for `vec < string >`; tc_vec_elem_type answers the element. Both are needed
             // below and keeping them apart is the whole point of A: the declared type says
             // whether the type is supported at all, the element type says which tier.
-            let vec_elem = tc_vec_elem_type(type_text);
+            let vec_elem = types.vec_elem_type(type_text);
             if want != "" && type_text != "" {
                 let known = tc_is_primitive(want) || tc_lookup(structs, want) != "" || tc_enum_exists(tree, want);
                 if !known {
@@ -3066,24 +3394,21 @@ fn check_types(tree: string): string {
                     // tiers differ by element and "unsupported" alone does not tell a
                     // reader whether their case is the one that is coming or the one that
                     // stays out of scope.
-                        if want == "vec" {
-                        // Two answers, not one, because the two cases are refused for
-                        // different reasons and a reader deserves to know which one they are
-                        // looking at.
+                    if want == "vec" {
+                        // T89: only tier 2 and tier 3 are refused here. See tc_vec_tier for
+                        // what each tier needs and for the three exclusions (enum, f32,
+                        // [T; N]) that look like tier 1 and are not.
                         //
-                        // The line is NOT "does the element hold a pointer". `string` holds
-                        // one and is supported, because every element of a vec<string> is a
-                        // pointer of the same shape, so one generic callback
-                        // (miko_gc_scan_vec) marks them all. What is not supported is an
-                        // element whose pointer layout only that element type knows - a
-                        // struct with a string field, or a vec of vecs - because then each
-                        // element type needs its own callback. This is the same boundary cpp
-                        // states in its own diagnostic, and it is why the test below is
-                        // "is this string or pointer-free" rather than "does this hold a
-                        // pointer".
-                        return at_node(tc_vec_refusal(vec_elem, structs), tree, i);
+                        // A tier 1 vec falls through to the checks below like any other known
+                        // type. It must NOT reach the "unknown type" line: `vec` is not an
+                        // unknown type, it is a container whose element decides whether this
+                        // backend can lower it, and that decision has just been made.
+                        if tc_vec_tier(vec_elem, structs) > 1 {
+                            return at_node(tc_vec_refusal(vec_elem, structs), tree, i);
+                        }
+                    } else {
+                        return at_node("unknown type '" + want + "' for variable '" + name + "'", tree, i);
                     }
-                    return at_node("unknown type '" + want + "' for variable '" + name + "'", tree, i);
                 }
             }
             if want != "" && value_text != "" {
@@ -3127,7 +3452,30 @@ fn check_types(tree: string): string {
                 if bound == "" && value_text != "" {
                     bound = tc_type_of(tc_payload(value_text), locals, structs, fns);
                 }
-                locals = locals + name + ":" + bound + "\n";
+                // A vec binding is recorded with its element type, not the bare word `vec`.
+                //
+                // `locals` had the same asymmetry the Param branch documents: a parameter
+                // declared `vec<i64>` was stored as written, while a `let v: vec<i64>` was
+                // stored as tc_declared_type's reduction - the word `vec`. Anything that then
+                // asked the table for the element of `v` got "" and fell back to treating the
+                // subscript as the CONTAINER:
+                //
+                //     let v: vec<i32> = vec_new();
+                //     let t: i32 = v[0];     -> "cannot initialize variable 't' of type
+                //                               'i32' with 'vec'"
+                //
+                // Measured on self; cpp accepts it. The Assign path already reached for
+                // operator_locals to work around this one, which is the tell that locals was
+                // wrong rather than the readers.
+                //
+                // tc_vec_elem_type answers "" for every non-vec type, so this changes nothing
+                // for any other declaration - including arrays, which keep their own
+                // reduction because tc_declared_type conflates `[ T ; N ]` with T by design.
+                let stored = bound;
+                if types.vec_elem_type(type_text) != "" {
+                    stored = trim_line(type_text);
+                }
+                locals = locals + name + ":" + stored + "\n";
                 let operator_bound = type_text;
                 if operator_bound == "" {
                     operator_bound = bound;
@@ -3211,18 +3559,36 @@ fn check_types(tree: string): string {
                         // array element" for `a[1] = v` and "... to variable" for
                         // `a = v`. One defect should not read as two defects.
                         let is_element = find_char_in(lhs, 0, '[') < len(lhs);
+                        // `v[i] = x` on a VEC writes into an element of the declared element
+                        // type, not into the container.
+                        //
+                        // The element type has to be read from operator_locals, not from
+                        // locals: a vec local is recorded in `locals` as the REDUCTION
+                        // tc_declared_type produces - the bare word `vec` - while
+                        // operator_locals holds the type as written. That is the same
+                        // asymmetry the Param branch already documents (a parameter declared
+                        // `vec<i64>` recorded as `vec` left a subscript with no element type
+                        // to fall back to); the Let branch simply never joined it.
+                        // operator_locals is what the subscript rules use, so it is the table
+                        // that has the element type.
+                        let declared_full = tc_lookup_local(operator_locals, name);
+                        let vec_elem_of_target = types.vec_elem_type(declared_full);
+                        let dest = declared;
+                        if is_element && vec_elem_of_target != "" {
+                            dest = vec_elem_of_target;
+                        }
                         let have = tc_type_of(rhs, locals, structs, fns);
-                        if declared != "" && !tc_compatible(have, declared) {
+                        if dest != "" && !tc_compatible(have, dest) {
                             // A value that does not fit is reported as a range error,
                             // not a type error, because that is what the other two
                             // engines say and this is the same check the declaration
                             // position already performs.
-                            let range_error = types.literal_range_error(rhs, declared);
+                            let range_error = types.literal_range_error(rhs, dest);
                             if range_error != "" {
                                 return at_node(range_error, tree, i);
                             }
                             if is_element {
-                                return at_node("cannot assign '" + have + "' to array element of type '" + declared + "'", tree, i);
+                                return at_node("cannot assign '" + have + "' to array element of type '" + dest + "'", tree, i);
                             }
                             return at_node("cannot assign '" + have + "' to variable '" + name + "' of type '" + declared + "'", tree, i);
                         }
@@ -3325,6 +3691,10 @@ fn check_static_rules(tree: string): string {
         return error;
     }
     error = check_array_lengths(tree);
+    if error != "" {
+        return error;
+    }
+    error = check_vec_call_args_pass(tree);
     if error != "" {
         return error;
     }

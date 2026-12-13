@@ -34,6 +34,81 @@ int main(int argc, char** argv) {
 
     const long long header_bytes = 16 + (long long)sizeof(void*);
 
+    /* miko_vec_header_bytes() must report the size this test computes for itself from the
+     * same layout, stated twice in two independent ways. The generated IR has no datalayout
+     * to derive the size from (T43), so this function is the only authority, and a test that
+     * merely called it and compared it with itself would assert nothing.
+     *
+     * The first statement is the LAYOUT: two i64 fields then a pointer.
+     * The second is the ARITHMETIC: 16 bytes of i64s, then one pointer.
+     *
+     * They are not the same assertion written twice. A function returning `16 + sizeof(void*)`
+     * for a header that was, say, three i64s plus a pointer - 32 bytes where 24 is correct -
+     * satisfies the second and fails the first. A function returning `2 * 8 + sizeof(void*)`
+     * for a header that put its fields at the wrong offsets would satisfy the first and, at
+     * 24, the second too - which is why the offsets are read back below with read_header()
+     * rather than trusted.
+     *
+     * Both are written as arithmetic rather than literals FOR A REASON THAT WAS MEASURED, not
+     * assumed. This comment used to stand above an assertion reading `16 + 8 * (sizeof(void*) / 8)`,
+     * and that expression is 16 + 8*(4/8) = 16 on a 32-bit target - not the 20 the function
+     * returns. Proven with _Static_assert at --target=i686-pc-windows-msvc:
+     *
+     *     error: static assertion failed ... note: expression evaluates to '20 == 16'
+     *
+     * So it passed on every 64-bit machine this project runs on and would have failed on the
+     * one target the exercise is about. That is T46 reproduced inside the test written to
+     * prevent T46: a target property committed in a form that is correct only at one width.
+     * `2 * 8 + sizeof(void*)` holds at both. */
+    const long long reported = miko_vec_header_bytes();
+    printf("vec-alloc: miko_vec_header_bytes() -> %lld (16 + sizeof(void*) = %lld)\n",
+           reported, header_bytes);
+    check(reported == 2 * 8 + (long long)sizeof(void*), "header size is two i64s plus a pointer");
+    check(reported == 16 + (long long)sizeof(void*), "the pointer is counted at its real width");
+
+    /* The pair is exercised together, the way the generated IR uses them: allocate with the
+     * size the function reports, then use the header.
+     *
+     * WHAT THIS BLOCK DOES AND DOES NOT DETECT. Measured, not assumed. Calibrating it by
+     * making miko_vec_header_bytes under-report by 8 (returning 16 where 24 is correct) left
+     * the write below PASSING: a 16-byte request still writes `{i64, i64, ptr}` where the
+     * pointer slot is bytes 16..23, which is out of the request but inside the allocator's
+     * rounded-up chunk, so the value reads back and no assertion fires. The write-back is
+     * therefore NOT the detector for a short header, and it is not relied on as one.
+     *
+     * The detectors are the two size assertions above, which did go red in that same run.
+     * This block stays because it catches a different fault the size assertions cannot: a
+     * header whose size is right but whose field OFFSETS have moved, which is the fault
+     * read_header's fixed offsets exist to pin.
+     *
+     * Writing the size assertion first makes that explicit rather than implicit: if the
+     * reported size is too small for the layout, the test says so by name instead of leaving
+     * the fault to a memory write that malloc's rounding hides. */
+    check(reported >= 2 * 8 + (long long)sizeof(void*), "reported size is large enough for the layout");
+    void* sized = miko_vec_new(reported);
+    check(sized != NULL, "a header of the reported size is allocated");
+    if (sized != NULL) {
+        long long l = -1, c = -1;
+        char* d = (char*)1;
+        read_header(sized, &l, &c, &d);
+        check(l == 0 && c == 0 && d == NULL, "the reported size covers all three fields");
+
+        /* Reserve into it, then write the last element the capacity allows. Belt and braces
+         * against relocated field offsets - see the note above on why this is not the
+         * detector for an undersized header. */
+        void* r = miko_vec_reserve(sized, 2, 8);
+        check(r == sized, "reserve keeps the header identity for a reported-size header");
+        read_header(sized, &l, &c, &d);
+        check(c == 2, "capacity is 2 after reserve(2)");
+        if (d != NULL) {
+            long long sentinel = 0x5EED5EEDLL;
+            memcpy(d + 1 * 8, &sentinel, sizeof(sentinel));
+            long long back = 0;
+            memcpy(&back, d + 1 * 8, sizeof(back));
+            check(back == sentinel, "the last slot of a reported-size header is writable (belt and braces)");
+        }
+    }
+
     /* A new header is three zeroed words, and nothing else. */
     void* header = miko_vec_new(header_bytes);
     check(header != NULL, "miko_vec_new must return a header");
