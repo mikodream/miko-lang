@@ -1,0 +1,13 @@
+// T104: two i32 operands give an i32 result, the same width rule as arithmetic.
+// `let c: i32 = a & b;` is accepted only when the result really is i32: a
+// result computed in i64 would be a T78 narrowing and the C++ front end would
+// refuse it. `1 << 31` lands exactly on the i32 sign bit.
+fn main() {
+    let a: i32 = 2147483647;
+    let b: i32 = 2147483647;
+    let c: i32 = a & b;
+    print("and_i32=" + to_string_i64(c));
+    print("or_i32=" + to_string_i64(a | 0));
+    print("xor_i32=" + to_string_i64(a ^ 0));
+    print("shl_i32=" + to_string_i64(1 << 31));
+}

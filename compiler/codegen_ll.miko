@@ -1979,7 +1979,7 @@ fn char_literal_code(literal: string): i64 {
 // ---- tokenizer ---------------------------------------------------------------
 
 fn is_special_char(ch: char): bool {
-    let specials = "()[\\]{}<>=!&|+*/%:,.-";
+    let specials = "()[\\]{}<>=!&|^+*/%:,.-";
     let n = len(specials);
     let i: i64 = 0;
     while i < n {
@@ -2020,7 +2020,8 @@ fn tokenize_flat(text: string): string {
         if i + 2 <= n {
             two = substring(text, i, 2);
         }
-        if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||" || two == "::" {
+        if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||" || two == "::"
+            || two == "<<" || two == ">>" {
             out = append_str(out, two + "\n");
             i = i + 2;
             continue;
@@ -2663,6 +2664,62 @@ fn int_arith_32bit(op: string, left_ty: string, right_ty: string): bool {
 }
 
 fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): EmitResult {
+    // T104 bitwise operators and shifts.
+    //
+    // Width follows the common type, same as arithmetic: both operands i32 ->
+    // the operation is done in i32 (it wraps there); any i64 -> the wide path.
+    // Shift counts are masked to the width's low bits (i32 & 31, i64 & 63):
+    // LLVM's shl/ashr are poison for a count >= width, and masking makes the
+    // operation total with one instruction, matching the other two engines.
+    // `>>` is an arithmetic (sign-filling) right shift.
+    if op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" {
+        if left.ty == "i32" && right.ty == "i32" {
+            if op == "&" || op == "|" || op == "^" {
+                let bop = "and";
+                if op == "|" {
+                    bop = "or";
+                }
+                if op == "^" {
+                    bop = "xor";
+                }
+                let t: NameResult = st_new_temp(state);
+                let s: GenState = st_emit(t.state, t.name + " = " + bop + " i32 " + left.value + ", " + right.value);
+                return EmitResult { state: s, value: t.name, ty: "i32" };
+            }
+            let cnt: NameResult = st_new_temp(state);
+            let s1: GenState = st_emit(cnt.state, cnt.name + " = and i32 " + right.value + ", 31");
+            let bop2 = "shl";
+            if op == ">>" {
+                bop2 = "ashr";
+            }
+            let t2: NameResult = st_new_temp(s1);
+            let s2: GenState = st_emit(t2.state, t2.name + " = " + bop2 + " i32 " + left.value + ", " + cnt.name);
+            return EmitResult { state: s2, value: t2.name, ty: "i32" };
+        }
+        let lc: TokResult = coerce_i64(state, left.value, left.ty);
+        let rc: TokResult = coerce_i64(lc.state, right.value, right.ty);
+        if op == "&" || op == "|" || op == "^" {
+            let bop = "and";
+            if op == "|" {
+                bop = "or";
+            }
+            if op == "^" {
+                bop = "xor";
+            }
+            let t: NameResult = st_new_temp(rc.state);
+            let s: GenState = st_emit(t.state, t.name + " = " + bop + " i64 " + lc.value + ", " + rc.value);
+            return EmitResult { state: s, value: t.name, ty: "i64" };
+        }
+        let cnt: NameResult = st_new_temp(rc.state);
+        let s1: GenState = st_emit(cnt.state, cnt.name + " = and i64 " + rc.value + ", 63");
+        let bop2 = "shl";
+        if op == ">>" {
+            bop2 = "ashr";
+        }
+        let t2: NameResult = st_new_temp(s1);
+        let s2: GenState = st_emit(t2.state, t2.name + " = " + bop2 + " i64 " + lc.value + ", " + cnt.name);
+        return EmitResult { state: s2, value: t2.name, ty: "i64" };
+    }
     if op == "+" && (left.ty == "ptr" || right.ty == "ptr") {
         let lc: TokResult = coerce_value(state, left.value, left.ty, "ptr");
         let rc: TokResult = coerce_value(lc.state, right.value, right.ty, "ptr");
@@ -3916,6 +3973,23 @@ fn parse_mul(state: GenState, toks: string, pos: i64): TokResult {
     return running;
 }
 
+fn parse_shift(state: GenState, toks: string, pos: i64): TokResult {
+    let left: TokResult = parse_add(state, toks, pos);
+    let running = left;
+    let guard: i64 = 0;
+    while guard < 100000 {
+        guard = guard + 1;
+        let tok = tok_peek(toks, running.pos);
+        if tok != "<<" && tok != ">>" {
+            break;
+        }
+        let right: TokResult = parse_add(running.state, toks, tok_next(toks, running.pos));
+        let combined: EmitResult = emit_binop(right.state, tok, running, right);
+        running = TokResult { state: combined.state, pos: right.pos, value: combined.value, ty: combined.ty };
+    }
+    return running;
+}
+
 fn parse_add(state: GenState, toks: string, pos: i64): TokResult {
     let left: TokResult = parse_mul(state, toks, pos);
     let running = left;
@@ -3934,7 +4008,7 @@ fn parse_add(state: GenState, toks: string, pos: i64): TokResult {
 }
 
 fn parse_rel(state: GenState, toks: string, pos: i64): TokResult {
-    let left: TokResult = parse_add(state, toks, pos);
+    let left: TokResult = parse_shift(state, toks, pos);
     let running = left;
     let guard: i64 = 0;
     while guard < 100000 {
@@ -3943,7 +4017,7 @@ fn parse_rel(state: GenState, toks: string, pos: i64): TokResult {
         if !is_rel_op(tok) {
             break;
         }
-        let right: TokResult = parse_add(running.state, toks, tok_next(toks, running.pos));
+        let right: TokResult = parse_shift(running.state, toks, tok_next(toks, running.pos));
         let combined: EmitResult = emit_binop(right.state, tok, running, right);
         running = TokResult { state: combined.state, pos: right.pos, value: combined.value, ty: combined.ty };
     }
@@ -3967,6 +4041,57 @@ fn parse_eq(state: GenState, toks: string, pos: i64): TokResult {
     return running;
 }
 
+fn parse_bitand(state: GenState, toks: string, pos: i64): TokResult {
+    let left: TokResult = parse_eq(state, toks, pos);
+    let running = left;
+    let guard: i64 = 0;
+    while guard < 100000 {
+        guard = guard + 1;
+        let tok = tok_peek(toks, running.pos);
+        if tok != "&" {
+            break;
+        }
+        let right: TokResult = parse_eq(running.state, toks, tok_next(toks, running.pos));
+        let combined: EmitResult = emit_binop(right.state, tok, running, right);
+        running = TokResult { state: combined.state, pos: right.pos, value: combined.value, ty: combined.ty };
+    }
+    return running;
+}
+
+fn parse_bitxor(state: GenState, toks: string, pos: i64): TokResult {
+    let left: TokResult = parse_bitand(state, toks, pos);
+    let running = left;
+    let guard: i64 = 0;
+    while guard < 100000 {
+        guard = guard + 1;
+        let tok = tok_peek(toks, running.pos);
+        if tok != "^" {
+            break;
+        }
+        let right: TokResult = parse_bitand(running.state, toks, tok_next(toks, running.pos));
+        let combined: EmitResult = emit_binop(right.state, tok, running, right);
+        running = TokResult { state: combined.state, pos: right.pos, value: combined.value, ty: combined.ty };
+    }
+    return running;
+}
+
+fn parse_bitor(state: GenState, toks: string, pos: i64): TokResult {
+    let left: TokResult = parse_bitxor(state, toks, pos);
+    let running = left;
+    let guard: i64 = 0;
+    while guard < 100000 {
+        guard = guard + 1;
+        let tok = tok_peek(toks, running.pos);
+        if tok != "|" {
+            break;
+        }
+        let right: TokResult = parse_bitxor(running.state, toks, tok_next(toks, running.pos));
+        let combined: EmitResult = emit_binop(right.state, tok, running, right);
+        running = TokResult { state: combined.state, pos: right.pos, value: combined.value, ty: combined.ty };
+    }
+    return running;
+}
+
 // `&&` and `||` short-circuit: the right operand is only evaluated when the
 // left one does not already decide the result. Folding them into `and i1` /
 // `or i1` would evaluate both sides eagerly, so a guard such as
@@ -3974,11 +4099,12 @@ fn parse_eq(state: GenState, toks: string, pos: i64): TokResult {
 //
 // Each operator threads its result through an i1 slot instead of a phi node,
 // matching the alloca-based style used throughout this backend. The right
-// operand is parsed at its own precedence level: `&&` takes an equality
-// expression, `||` takes a full and-expression, so `a || b && c` groups as
-// `a || (b && c)`.
+// operand is parsed at its own precedence level: the level just below `&&`
+// (now the bitwise or/and/xor/equality chain), and `||` takes a full
+// and-expression, so `a || b && c` groups as `a || (b && c)` and
+// `a | b & c` as `a | (b & c)`.
 fn parse_and(state: GenState, toks: string, pos: i64): TokResult {
-    let left: TokResult = parse_eq(state, toks, pos);
+    let left: TokResult = parse_bitor(state, toks, pos);
     let running = left;
     let guard: i64 = 0;
     while guard < 100000 {
@@ -3995,7 +4121,7 @@ fn parse_and(state: GenState, toks: string, pos: i64): TokResult {
         let done_l: NameResult = st_new_label(rhs_l.state, "land.end.");
         let s3: GenState = st_terminate(done_l.state, "br i1 " + lc.value + ", label %" + rhs_l.name + ", label %" + done_l.name);
         let s4: GenState = st_label(s3, rhs_l.name);
-        let right: TokResult = parse_eq(s4, toks, tok_next(toks, running.pos));
+        let right: TokResult = parse_bitor(s4, toks, tok_next(toks, running.pos));
         let rc: TokResult = coerce_value(right.state, right.value, right.ty, "i1");
         let s5: GenState = st_emit(rc.state, "store i1 " + rc.value + ", ptr " + slot.name);
         let s6: GenState = st_terminate(s5, "br label %" + done_l.name);

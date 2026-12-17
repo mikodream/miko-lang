@@ -95,7 +95,9 @@ fn is_expr_end(kind: string, end1: string, end2: string, end3: string): bool {
 fn is_binary_op(kind: string): bool {
     return kind == "Plus" || kind == "Minus" || kind == "Star" || kind == "Slash" || kind == "Percent"
         || kind == "EqualEqual" || kind == "BangEqual" || kind == "Less" || kind == "LessEqual"
-        || kind == "Greater" || kind == "GreaterEqual" || kind == "AndAnd" || kind == "OrOr";
+        || kind == "Greater" || kind == "GreaterEqual" || kind == "AndAnd" || kind == "OrOr"
+        || kind == "Ampersand" || kind == "Pipe" || kind == "Caret"
+        || kind == "ShiftLeft" || kind == "ShiftRight";
 }
 
 fn empty_cursor(index: i64): Cursor {

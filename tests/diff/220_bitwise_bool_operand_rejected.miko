@@ -1,0 +1,7 @@
+// T104: a bool operand must be rejected by the bitwise operators. bool has a
+// numeric conversion (bool -> i32) in canImplicitlyConvert, so this would pass
+// if the operand check used "numeric-ish" instead of "is i32 or i64".
+fn main() {
+    let b: bool = true;
+    print(to_string_bool(b & b));
+}

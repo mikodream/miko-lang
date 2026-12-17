@@ -1,0 +1,5 @@
+// T104: string operands are not integer operands.
+fn main() {
+    let s: string = "a";
+    print(to_string_i64(s & s));
+}

@@ -1,0 +1,20 @@
+// T104: shift edge cases. The count is masked to the result width's low bits
+// (i32 & 31, i64 & 63), so -1 -> width-1, 32 on i32 -> 0, 64 on i64 -> 0.
+// `1 << 31` and `1 << 63` set the sign bit exactly; `>>` is arithmetic.
+fn main() {
+    let a: i32 = 1;
+    print("l32_32=" + to_string_i64(a << 32));
+    print("l32_33=" + to_string_i64(a << 33));
+    print("l32_31=" + to_string_i64(a << 31));
+    print("l32_neg1=" + to_string_i64(a << -1));
+    print("r32_32=" + to_string_i64(256 >> 32));
+    print("r32_sign=" + to_string_i64(-8 >> 1));
+
+    let one: i64 = 1;
+    print("l64_64=" + to_string_i64(one << 64));
+    print("l64_63=" + to_string_i64(one << 63));
+    print("l64_neg1=" + to_string_i64(one << -1));
+    let neg: i64 = -1;
+    print("r64_63=" + to_string_i64(neg >> 63));
+    print("r64_64=" + to_string_i64(neg >> 64));
+}

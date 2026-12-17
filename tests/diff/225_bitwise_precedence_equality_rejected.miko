@@ -1,0 +1,6 @@
+// T104: precedence witness. With C precedence, `==` (6) binds tighter than `|`
+// (3), so this parses as `1 | (2 == 3)` -> right operand bool -> rejected.
+// A `|`-tighter-than-`==` implementation would accept it as (1 | 2) == 3 = true.
+fn main() {
+    print(to_string_i64(1 | 2 == 3));
+}
