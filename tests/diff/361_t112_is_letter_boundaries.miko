@@ -1,0 +1,18 @@
+// T112: is_letter boundaries. Expected values are from the .NET 10 Unicode 16.0
+// Rune.GetUnicodeCategory oracle (Lu/Ll/Lt/Lm/Lo), not from the implementation.
+// 0xFFFF is NOT a surrogate; U+D800..U+DFFF are. Both are false, for different
+// reasons: 0xFFFF is simply not a letter, a surrogate is not a scalar value.
+// 0x110000 and -1 are outside 0..0x10FFFF and must return false, not crash.
+import core.string as string;
+fn main() {
+    print("FFFF_not_surrogate_not_letter=" + to_string_bool(string.is_letter(65535)));
+    print("D800_high_surrogate=" + to_string_bool(string.is_letter(55296)));
+    print("DFFF_low_surrogate=" + to_string_bool(string.is_letter(57343)));
+    print("D7FF_before_surrogates=" + to_string_bool(string.is_letter(55295)));
+    print("E000_after_surrogates=" + to_string_bool(string.is_letter(57344)));
+    print("110000_out_of_range=" + to_string_bool(string.is_letter(1114112)));
+    print("negative_one=" + to_string_bool(string.is_letter(-1)));
+    print("10000_linear_b_letter=" + to_string_bool(string.is_letter(65536)));
+    print("3134A_last_letter=" + to_string_bool(string.is_letter(201546)));
+    print("3134B_past_last_letter=" + to_string_bool(string.is_letter(201547)));
+}

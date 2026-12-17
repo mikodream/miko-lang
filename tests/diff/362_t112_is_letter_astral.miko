@@ -1,0 +1,12 @@
+// T112: astral half of the 677-range table (297 ranges above 0xFFFF).
+// Expected values from the .NET 10 Unicode 16.0 Rune.GetUnicodeCategory oracle.
+// A 380-range BMP-only table returns false for 10400/20000/3134A; an over-wide
+// table returns true for 1F600. Both directions are asserted here.
+import core.string as string;
+fn main() {
+    print("10400_deseret_capital=" + to_string_bool(string.is_letter(66560)));
+    print("10000_linear_b=" + to_string_bool(string.is_letter(65536)));
+    print("20000_cjk_ext_b=" + to_string_bool(string.is_letter(131072)));
+    print("3134A_cjk_ext_h_last=" + to_string_bool(string.is_letter(201546)));
+    print("1F600_emoji_not_letter=" + to_string_bool(string.is_letter(128512)));
+}

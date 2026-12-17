@@ -2039,7 +2039,8 @@
       "consumers_external": [
         "examples/std_string.miko",
         "tests/diff/351_h5_classify_units.miko",
-        "tests/diff/354_t110_classifier_coupling.miko"
+        "tests/diff/354_t110_classifier_coupling.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
       ]
     },
     {
@@ -2056,7 +2057,8 @@
       "consumers_external": [
         "examples/std_string.miko",
         "tests/diff/351_h5_classify_units.miko",
-        "tests/diff/354_t110_classifier_coupling.miko"
+        "tests/diff/354_t110_classifier_coupling.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
       ]
     },
     {
@@ -2113,7 +2115,11 @@
       "pure": false,
       "reaches_libc": true,
       "reaches_own_runtime": true,
-      "consumers_external": []
+      "consumers_external": [
+        "tests/diff/361_t112_is_letter_boundaries.miko",
+        "tests/diff/362_t112_is_letter_astral.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
+      ]
     },
     {
       "module": "core.string",
@@ -2131,7 +2137,11 @@
       "pure": false,
       "reaches_libc": false,
       "reaches_own_runtime": true,
-      "consumers_external": []
+      "consumers_external": [
+        "tests/diff/361_t112_is_letter_boundaries.miko",
+        "tests/diff/362_t112_is_letter_astral.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
+      ]
     },
     {
       "module": "core.string",

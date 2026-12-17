@@ -238,11 +238,13 @@ fn is_ident_start(cp: i64): bool {
 | `95`（`_`）、`48`（`5`）、`0x301`（组合音标） | `false` | `false` | 两者都不是字母；词法器的 `is_alpha('_')` 是**标识符**规则，答案是 `true`，不要拿来回答字母问题 |
 | `0xD800`、`0xFFFF`、`0x110000`、`-1` | `false` | `false` | 新函数先排除非标量；`0xFFFF` 不是代理项，但也不在字母表里 |
 
-**喂给 `is_letter` 的必须是码点，不是字节。** 字符串先 `code_point(s, i)` 解码，再 `is_letter(cp)`；直接传 `char_at(s, i)` 拿到的字节仍然会得到错误的 `false`，这与 `is_alpha_char` 的字节契约不是一回事。表按二分查找实现，四个函数局部数组共 677 项；不提供 380 段的 BMP-only 缩减版，星形平面在表的定义里。实现注释记录了为什么不是一个 `[i64; 677]` 数组：clang 为该栈帧插入 `__chkstk`，而 difftest 的 mingw gcc 链接器没有这个符号，实测 18 个 cpp 用例链接失败。
+**喂给 `is_letter` 的必须是码点，不是字节。** 字符串先 `code_point(s, i)` 解码，再 `is_letter(cp)`；直接传 `char_at(s, i)` 拿到的字节仍然会得到错误的 `false`，这与 `is_alpha_char` 的字节契约不是一回事。
+
+**实现与 T112 规格的一处偏离，实测后作出。** 规格里的形式是一个函数局部 `[i64; 677]` 数组；它能编译，`clang -c` 也接受 IR，但 677 项带来 >5 KB 栈帧，clang 以 msvc target 发出 `__chkstk` 调用，而 difftest 的 mingw gcc 链接器没有该符号：实测 18 个导入 core.string 的 cpp 用例全部链接失败。尺寸探针显示 170 项能链接、340 项不能。所以同样 677 个打包区间拆成 170/170/170/167 四个函数局部数组，各自二分查找（is_letter 本体 9 行）。区间、覆盖范围和查找算法不变；本机 self IR 为 108 112 B（bare core.string probe 3 298 B，33×），远低于 677 项 if 链的 942 808 B。这个偏离不是省略星形平面：297 段星形区间全部留在表里。
 
 `digit_value(cp)` 裁定为不加。 它现在没有消费者（T92 的依赖图会把它记成无调用者），等 Unicode 数字解析器真被需要时随之一起出现。
 
-守护：`tests/diff/351_h5_classify_units`（`[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言）。
+守护：`tests/diff/351_h5_classify_units`、`361_t112_is_letter_boundaries`、`362_t112_is_letter_astral`、`363_t112_letter_vs_alpha_char`（均为 `[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言；361/362 的期望值来自 .NET 10 Unicode 16.0 oracle）。
 
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
 

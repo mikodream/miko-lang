@@ -1,0 +1,11 @@
+// T112: the boundary docs/STDLIB_API.md now states. is_alpha_char takes a BYTE
+// and answers only the 52 ASCII letters; is_letter takes a CODE POINT and answers
+// Unicode Letter categories. E-acute is the smallest input that separates them.
+// Expected values from the documented contracts and the .NET 10 Unicode oracle.
+import core.string as string;
+fn main() {
+    print("alpha_of_e9=" + to_string_bool(string.is_alpha_char(0xE9)));
+    print("letter_of_e9=" + to_string_bool(string.is_letter(0xE9)));
+    print("alpha_of_65=" + to_string_bool(string.is_alpha_char(65)));
+    print("letter_of_65=" + to_string_bool(string.is_letter(65)));
+}

@@ -1,0 +1,11 @@
+[backends=interp,cpp-llvm,self-llvm]
+FFFF_not_surrogate_not_letter=false
+D800_high_surrogate=false
+DFFF_low_surrogate=false
+D7FF_before_surrogates=false
+E000_after_surrogates=false
+110000_out_of_range=false
+negative_one=false
+10000_linear_b_letter=true
+3134A_last_letter=true
+3134B_past_last_letter=false
