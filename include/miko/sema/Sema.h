@@ -68,6 +68,17 @@ private:
     // operand spine is walked by inferExpr's loop, not by nested calls.
     Type inferUnaryResult(const UnaryExpr& unary, Type operand);
 
+    // T117e / T117f. The access counterparts of the two helpers above: the type an
+    // index or a field access produces from an ALREADY inferred target type, with
+    // the diagnostics that belong to that decision.
+    //
+    // The target spine of `a[i][i]…` and `s.f.f…` is folded by a loop in inferExpr.
+    // These are the only places the rules live, so the loop and the old recursive
+    // walk cannot drift. They take the already-inferred operand types rather than
+    // recursing, which is what removes the stack frame per level.
+    Type inferIndexResult(const IndexExpr& index, Type target, Type indexType);
+    Type inferFieldResult(const FieldAccessExpr& field, Type target);
+
     // T55 S2. An integer literal carries a value, and a value has a range; the
     // type checker is the only place that can say so before codegen runs.
     //

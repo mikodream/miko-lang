@@ -857,6 +857,35 @@ Value Interpreter::applyUnary(const UnaryExpr& unary, const Value& operand) {
     throw std::runtime_error("unsupported unary operator '" + unary.op() + "'");
 }
 
+// T117e / T117f: the one index rule and the one field rule, used by the access-spine
+// loop in evalExpr. Both take the target ALREADY evaluated; the index operand is
+// evaluated inside applyIndex, so the side-effect order of a chain is the same as the
+// recursive code's (target, then index, innermost level first).
+Value Interpreter::applyIndex(const IndexExpr& index, const Value& target) {
+    const long long elementIndex = evalExpr(index.index()).asInteger();
+    if (target.kind() == ValueKind::Vec) {
+        const auto& elements = target.asVec();
+        if (elementIndex < 0 || static_cast<std::size_t>(elementIndex) >= elements.size()) {
+            throw std::runtime_error("vec index out of bounds");
+        }
+        return elements[static_cast<std::size_t>(elementIndex)];
+    }
+    const auto& elements = target.asArray();
+    if (elementIndex < 0 || static_cast<std::size_t>(elementIndex) >= elements.size()) {
+        throw std::runtime_error("array index out of bounds");
+    }
+    return elements[static_cast<std::size_t>(elementIndex)];
+}
+
+Value Interpreter::applyField(const FieldAccessExpr& field, const Value& target) {
+    const auto& fields = target.asStructFields();
+    const auto found = fields.find(field.field());
+    if (found == fields.end()) {
+        throw std::runtime_error("struct '" + target.structTypeName() + "' has no field '" + field.field() + "'");
+    }
+    return found->second;
+}
+
 Value Interpreter::evalExpr(const Expr& expression) {
     if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
         return Value::integer(parseIntegerLiteral(integer->value()));
@@ -901,31 +930,40 @@ Value Interpreter::evalExpr(const Expr& expression) {
         return Value::array(std::move(elements));
     }
 
-    if (const auto* index = dynamic_cast<const IndexExpr*>(&expression)) {
-        const Value target = evalExpr(index->target());
-        const long long elementIndex = evalExpr(index->index()).asInteger();
-        if (target.kind() == ValueKind::Vec) {
-            const auto& elements = target.asVec();
-            if (elementIndex < 0 || static_cast<std::size_t>(elementIndex) >= elements.size()) {
-                throw std::runtime_error("vec index out of bounds");
+    // T117e / T117f: an index or field chain is walked, not recursed.
+    //
+    // Both kinds continue through `target`, and a chain can cross them
+    // (`c.a[0][0]...`), so one walk handles both - a fix for a single kind would
+    // leave one recursive frame per level of the other. The innermost target is
+    // evaluated once, then each level from the inside out applies its own rule.
+    if (dynamic_cast<const IndexExpr*>(&expression) || dynamic_cast<const FieldAccessExpr*>(&expression)) {
+        struct AccessLevel {
+            const IndexExpr* index;
+            const FieldAccessExpr* field;
+        };
+        std::vector<AccessLevel> spine;
+        const Expr* cursor = &expression;
+        for (;;) {
+            if (const auto* inner = dynamic_cast<const IndexExpr*>(cursor)) {
+                spine.push_back({inner, nullptr});
+                cursor = &inner->target();
+                continue;
             }
-            return elements[static_cast<std::size_t>(elementIndex)];
+            if (const auto* inner = dynamic_cast<const FieldAccessExpr*>(cursor)) {
+                spine.push_back({nullptr, inner});
+                cursor = &inner->target();
+                continue;
+            }
+            break;
         }
-        const auto& elements = target.asArray();
-        if (elementIndex < 0 || static_cast<std::size_t>(elementIndex) >= elements.size()) {
-            throw std::runtime_error("array index out of bounds");
-        }
-        return elements[static_cast<std::size_t>(elementIndex)];
-    }
 
-    if (const auto* field = dynamic_cast<const FieldAccessExpr*>(&expression)) {
-        Value target = evalExpr(field->target());
-        const auto& fields = target.asStructFields();
-        const auto found = fields.find(field->field());
-        if (found == fields.end()) {
-            throw std::runtime_error("struct '" + target.structTypeName() + "' has no field '" + field->field() + "'");
+        Value accumulator = evalExpr(*cursor);
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            const AccessLevel& level = spine[index];
+            accumulator = (level.index != nullptr) ? applyIndex(*level.index, accumulator)
+                                                   : applyField(*level.field, accumulator);
         }
-        return found->second;
+        return accumulator;
     }
 
     if (const auto* literal = dynamic_cast<const StructLiteralExpr*>(&expression)) {

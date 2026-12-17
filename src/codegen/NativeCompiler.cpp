@@ -1358,42 +1358,17 @@ private:
         return {alloca, type, true};
     }
 
-    ValueInfo emitFieldAccess(const FieldAccessExpr& expression) {
-        ValueInfo target = emitExpr(expression.target());
-        if (target.type.kind() != TypeKind::Struct || !target.isAddress) {
-            throw std::runtime_error("cannot access field on non-struct value");
-        }
-
-        const StructInfo& info = lookupStructInfo(target.type.structName());
-        const auto found = info.fieldIndices.find(expression.field());
-        if (found == info.fieldIndices.end()) {
-            throw std::runtime_error("struct '" + target.type.name() + "' has no field '" + expression.field() + "'");
-        }
-
-        Type fieldType = typeFromName(info.fields[found->second].type());
-        llvm::Value* ptr = structFieldPointer(target.value, target.type, found->second);
-        if (fieldType.isArray() || fieldType.kind() == TypeKind::Struct) {
-            return {ptr, fieldType, true};
-        }
-        return {builder_.CreateLoad(llvmType(fieldType), ptr, "struct.field.load"), fieldType};
-    }
-
-    llvm::Value* structFieldPointer(llvm::Value* structAddress, Type structType, std::size_t fieldIndex) {
-        llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0, true);
-        llvm::Value* index = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), static_cast<long long>(fieldIndex), true);
-        return builder_.CreateInBoundsGEP(llvmType(structType), structAddress, {zero, index}, "struct.field");
-    }
-
-    const StructInfo& lookupStructInfo(const std::string& name) const {
-        const auto found = structs_.find(name);
-        if (found == structs_.end()) {
-            throw std::runtime_error("unknown struct type '" + name + "'");
-        }
-        return found->second;
-    }
-
-    ValueInfo emitIndex(const IndexExpr& expression) {
-        ValueInfo target = emitExpr(expression.target());
+    // T117e / T117f: the single decision point for an index or field access whose
+    // TARGET has already been evaluated. The spine walk below calls one of these per
+    // level; neither keeps a second copy of the vec/array split, the bounds checks or
+    // the aggregate-vs-load rule.
+    //
+    // The per-level operand (the index expression) is evaluated HERE, inside the op,
+    // rather than being collected up front. That is deliberate: the recursive code
+    // evaluated target then index at each level, innermost level first, and the order
+    // of side effects in an index expression is observable. Collecting every index
+    // first and folding afterwards would be the same value and a different program.
+    ValueInfo emitIndexOp(const IndexExpr& expression, ValueInfo target) {
         if (target.type.isVec()) {
             Type elementType = target.type.elementType();
             llvm::Value* index = convertValue(emitExpr(expression.index()), Type(TypeKind::I64)).value;
@@ -1418,6 +1393,93 @@ private:
             return {elementPtr, elementType, true};
         }
         return {builder_.CreateLoad(llvmType(elementType), elementPtr, "array.load"), elementType};
+    }
+
+    ValueInfo emitFieldOp(const FieldAccessExpr& expression, ValueInfo target) {
+        if (target.type.kind() != TypeKind::Struct || !target.isAddress) {
+            throw std::runtime_error("cannot access field on non-struct value");
+        }
+
+        const StructInfo& info = lookupStructInfo(target.type.structName());
+        const auto found = info.fieldIndices.find(expression.field());
+        if (found == info.fieldIndices.end()) {
+            throw std::runtime_error("struct '" + target.type.name() + "' has no field '" + expression.field() + "'");
+        }
+
+        Type fieldType = typeFromName(info.fields[found->second].type());
+        llvm::Value* ptr = structFieldPointer(target.value, target.type, found->second);
+        if (fieldType.isArray() || fieldType.kind() == TypeKind::Struct) {
+            return {ptr, fieldType, true};
+        }
+        return {builder_.CreateLoad(llvmType(fieldType), ptr, "struct.field.load"), fieldType};
+    }
+
+    // T117e / T117f: walk an index/field chain instead of recursing through it.
+    //
+    // emitExpr -> emitIndex -> emitExpr(target) cost one frame pair per level, so 84
+    // levels of `a[i][i]…` or `s.f.f…` killed the process with STATUS_STACK_OVERFLOW
+    // (exit -1073741571) and no diagnostic, in both --compile and --run.
+    //
+    // Both node kinds continue through `target`, and a chain can cross them
+    // (`c.a[0][0]…`), so ONE walk handles both: flattening a single kind leaves the
+    // other as a recursive frame per level, which is why the mixed shape died at 81
+    // while both pure spines died at 83. The level tag selects the helper.
+    //
+    // Evaluation order is preserved exactly: the innermost target is emitted once,
+    // then each level from the inside out emits its own index operand and applies.
+    ValueInfo emitAccessChain(const Expr& expression) {
+        struct AccessLevel {
+            const IndexExpr* index;
+            const FieldAccessExpr* field;
+        };
+        std::vector<AccessLevel> spine;
+        const Expr* cursor = &expression;
+        for (;;) {
+            if (const auto* inner = dynamic_cast<const IndexExpr*>(cursor)) {
+                spine.push_back({inner, nullptr});
+                cursor = &inner->target();
+                continue;
+            }
+            if (const auto* inner = dynamic_cast<const FieldAccessExpr*>(cursor)) {
+                spine.push_back({nullptr, inner});
+                cursor = &inner->target();
+                continue;
+            }
+            break;
+        }
+
+        ValueInfo accumulator = emitExpr(*cursor);
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            const AccessLevel& level = spine[index];
+            accumulator = (level.index != nullptr) ? emitIndexOp(*level.index, accumulator)
+                                                   : emitFieldOp(*level.field, accumulator);
+        }
+        return accumulator;
+    }
+
+    ValueInfo emitFieldAccess(const FieldAccessExpr& expression) {
+        return emitAccessChain(expression);
+    }
+
+    llvm::Value* structFieldPointer(llvm::Value* structAddress, Type structType, std::size_t fieldIndex) {
+        llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0, true);
+        llvm::Value* index = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), static_cast<long long>(fieldIndex), true);
+        return builder_.CreateInBoundsGEP(llvmType(structType), structAddress, {zero, index}, "struct.field");
+    }
+
+    const StructInfo& lookupStructInfo(const std::string& name) const {
+        const auto found = structs_.find(name);
+        if (found == structs_.end()) {
+            throw std::runtime_error("unknown struct type '" + name + "'");
+        }
+        return found->second;
+    }
+
+    ValueInfo emitIndex(const IndexExpr& expression) {
+        // T117e: same spine walk as emitFieldAccess - see emitAccessChain. Kept as a
+        // named entry point because emitExpr's dispatch and IndexAssignStmt both
+        // reach it by name, but it holds no decision of its own.
+        return emitAccessChain(expression);
     }
 
     // Bounds-check a dynamic index into a fixed-length array.
@@ -2867,45 +2929,115 @@ private:
         }
 
         if (const auto* array = dynamic_cast<const ArrayExpr*>(&expression)) {
-            if (array->elements().empty()) {
-                throw std::runtime_error("cannot infer type for empty array literal");
+            // T117f: same explicit-stack fold as Sema::inferExpr's array branch. A
+            // nested literal is one ArrayExpr node per level, so the recursive form
+            // cost a frame per level; `c.a[0][0]...` needs one to initialise `a`.
+            struct ArrayLevel {
+                const ArrayExpr* array;
+                std::size_t next;
+                Type accumulated;
+            };
+            std::vector<ArrayLevel> levels;
+            levels.push_back({array, 0, Type::unknown()});
+
+            for (;;) {
+                ArrayLevel& level = levels.back();
+                if (level.next >= level.array->elements().size()) {
+                    if (level.array->elements().empty()) {
+                        throw std::runtime_error("cannot infer type for empty array literal");
+                    }
+                    Type result = Type::arrayOf(level.accumulated, level.array->elements().size());
+                    levels.pop_back();
+                    if (levels.empty()) {
+                        return result;
+                    }
+                    ArrayLevel& parent = levels.back();
+                    if (parent.next == 0) {
+                        parent.accumulated = result;
+                    } else {
+                        Type common = commonType(parent.accumulated, result);
+                        if (common.isUnknown()) {
+                            if (!canImplicitlyConvert(result, parent.accumulated)) {
+                                throw std::runtime_error("array literal has incompatible element types");
+                            }
+                        } else {
+                            parent.accumulated = common;
+                        }
+                    }
+                    parent.next++;
+                    continue;
+                }
+
+                const Expr* element = level.array->elements()[level.next].get();
+                if (const auto* nested = dynamic_cast<const ArrayExpr*>(element)) {
+                    levels.push_back({nested, 0, Type::unknown()});
+                    continue;
+                }
+                Type result = inferExprType(*element);
+                if (level.next == 0) {
+                    level.accumulated = result;
+                } else {
+                    Type common = commonType(level.accumulated, result);
+                    if (common.isUnknown()) {
+                        if (!canImplicitlyConvert(result, level.accumulated)) {
+                            throw std::runtime_error("array literal has incompatible element types");
+                        }
+                    } else {
+                        level.accumulated = common;
+                    }
+                }
+                level.next++;
+            }
+        }
+
+        // T117e / T117f: the type-side twin of emitAccessChain. `let v = a[i][i]…;`
+        // has no declared type, so emitStmt asks inferExprType before emitExpr ever
+        // sees the chain; a recursive walk here would be the next stack overflow once
+        // the emit side is fixed. Same walk, same cross-kind tag, same innermost-first
+        // order. Field levels need only the target type; index levels do not need the
+        // index's type at all, because only the element type survives.
+        if (dynamic_cast<const IndexExpr*>(&expression) || dynamic_cast<const FieldAccessExpr*>(&expression)) {
+            struct AccessLevel {
+                const IndexExpr* index;
+                const FieldAccessExpr* field;
+            };
+            std::vector<AccessLevel> spine;
+            const Expr* cursor = &expression;
+            for (;;) {
+                if (const auto* inner = dynamic_cast<const IndexExpr*>(cursor)) {
+                    spine.push_back({inner, nullptr});
+                    cursor = &inner->target();
+                    continue;
+                }
+                if (const auto* inner = dynamic_cast<const FieldAccessExpr*>(cursor)) {
+                    spine.push_back({nullptr, inner});
+                    cursor = &inner->target();
+                    continue;
+                }
+                break;
             }
 
-            Type elementType = inferExprType(*array->elements().front());
-            for (std::size_t i = 1; i < array->elements().size(); ++i) {
-                Type current = inferExprType(*array->elements()[i]);
-                Type common = commonType(elementType, current);
-                if (common.isUnknown()) {
-                    if (!canImplicitlyConvert(current, elementType)) {
-                        throw std::runtime_error("array literal has incompatible element types");
+            Type target = inferExprType(*cursor);
+            for (std::size_t index = spine.size(); index-- > 0;) {
+                const AccessLevel& level = spine[index];
+                if (level.index != nullptr) {
+                    if (!target.isArray() && !target.isVec()) {
+                        throw std::runtime_error("cannot index non-array value");
                     }
+                    target = target.elementType();
                 } else {
-                    elementType = common;
+                    if (target.kind() != TypeKind::Struct) {
+                        throw std::runtime_error("cannot access field on non-struct value");
+                    }
+                    const StructInfo& info = lookupStructInfo(target.structName());
+                    const auto found = info.fieldIndices.find(level.field->field());
+                    if (found == info.fieldIndices.end()) {
+                        throw std::runtime_error("struct '" + target.name() + "' has no field '" + level.field->field() + "'");
+                    }
+                    target = Type::fromName(info.fields[found->second].type());
                 }
             }
-
-            return Type::arrayOf(elementType, array->elements().size());
-        }
-
-        if (const auto* index = dynamic_cast<const IndexExpr*>(&expression)) {
-            Type target = inferExprType(index->target());
-            if (!target.isArray() && !target.isVec()) {
-                throw std::runtime_error("cannot index non-array value");
-            }
-            return target.elementType();
-        }
-
-        if (const auto* field = dynamic_cast<const FieldAccessExpr*>(&expression)) {
-            Type target = inferExprType(field->target());
-            if (target.kind() != TypeKind::Struct) {
-                throw std::runtime_error("cannot access field on non-struct value");
-            }
-            const StructInfo& info = lookupStructInfo(target.structName());
-            const auto found = info.fieldIndices.find(field->field());
-            if (found == info.fieldIndices.end()) {
-                throw std::runtime_error("struct '" + target.name() + "' has no field '" + field->field() + "'");
-            }
-            return Type::fromName(info.fields[found->second].type());
+            return target;
         }
 
         if (const auto* literal = dynamic_cast<const StructLiteralExpr*>(&expression)) {

@@ -62,6 +62,12 @@ private:
     // T117d: the unary decision, taking an ALREADY evaluated operand. The
     // operand spine is walked by evalExpr, so this is the only operator rule.
     static Value applyUnary(const UnaryExpr& unary, const Value& operand);
+    // T117e / T117f: the index and field decisions, taking an ALREADY evaluated
+    // target. The target spine of `a[i][i]...` and `s.f.f...` is walked by evalExpr;
+    // applyIndex evaluates the index operand itself, so the side-effect order of a
+    // chain is unchanged.
+    Value applyIndex(const IndexExpr& index, const Value& target);
+    static Value applyField(const FieldAccessExpr& field, const Value& target);
     static std::string unquoteString(const std::string& value);
     static char unquoteChar(const std::string& value);
 
