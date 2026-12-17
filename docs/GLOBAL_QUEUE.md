@@ -102,6 +102,7 @@ self : 2  20013  20013  1
 | **T112** | **`is_letter(cp)` 二分查找形式** | stdlib | 677 区间，函数局部 `[i64; 677]` 数组，15 行源码，109× IR。**依赖已撤回** | **本轮** |
 | **T117b** | **算术链 `+ - * / %` 的 `emitBinary` 左递归** | toolchain（跨域） | 700 项崩溃。短路链的扁平化不适用于算术链：每层必须求值两个操作数。**判据含结合性（`-`）与混合优先级** | **本轮** |
 | **T117c** | `Interpreter::evalExpr` 递归 | frontend | 1000 通过 / 2000 崩溃。**单独任务，不与 T117b 合并** | 待 |
+| **T117d** | **codegen 的 mitUnary 递归**（NativeCompiler.cpp:1655）：unary !×500 在 --compile 与 --run 都 exit -1073741571；天花板 60 过 / 100 崩 | toolchain? | **新，本轮 toolchain3 的矩阵探针撞出**——frontend 上报的「500 项 16/16」在这一格是错的 | 待 |
 | **T4c** | `commonType` 同类型短路先于非数值拒绝 | frontend | 咬过两次（`enum`、`ptr`），第二次让一张评审表出现错格 | 待 |
 | **T108** | `f64` 数组下标在 self 被接受 | frontend | `check_types` 问 `tc_is_numeric`，应问「能不能当位置」 | T4c 之后 |
 | **T114** | **19 个重复私有函数，零判据** | frontend | 10 个逐字节相同、9 个不同；`is_space` 是唯一同引擎不同答案的两个 | T108 之后 |
