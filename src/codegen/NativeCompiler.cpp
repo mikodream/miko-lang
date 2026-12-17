@@ -530,7 +530,7 @@ private:
         strIndexOf_ = getOrDeclare("miko_str_index_of", strIndexOfType);
 
         auto* strContainsType = llvm::FunctionType::get(int32Type, {ptrType, ptrType}, false);
-        strContains_ = llvm::Function::Create(strContainsType, llvm::Function::ExternalLinkage, "miko_str_contains", module_.get());
+        strContains_ = getOrDeclare("miko_str_contains", strContainsType);
 
         auto* clockMsType = llvm::FunctionType::get(int64Type, {}, false);
         clockMs_ = llvm::Function::Create(clockMsType, llvm::Function::ExternalLinkage, "miko_clock_ms", module_.get());

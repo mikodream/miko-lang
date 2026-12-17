@@ -41,6 +41,84 @@ fn miko_write_file(path: string, content: string) {
     file_close(handle);
 }
 
+// ---- T95b: formatting, parsing and search --------------------------------
+//
+// Two functions that T94 graded `needs-ffi`, moved here with ZERO new extern
+// declarations. That is not a coincidence worth glossing over: T94 graded by
+// transitive closure, so these inherited `miko_str_alloc` -> slab -> collector,
+// and got the most expensive tier on that chain. But the closure is satisfied by
+// a Miko function CALLING a C function - `append_str` and `substring` already do
+// exactly that - so nothing here needs Miko to allocate for itself.
+//
+// What stays in C, and why. Measured language boundaries and contracts, not
+// preferences:
+//
+//   miko_to_string_i64   It allocates exactly one block of 56 + len + 1 bytes,
+//                        and 39_gc_counters pins that delta while
+//                        270_t105_global_string_across_gc pins the single live
+//                        block it leaves. Miko's string building is incremental
+//                        (append_str + to_string_char allocate one block per
+//                        digit and reallocate the accumulator), measured at 546
+//                        bytes for to_string_i64(12345) vs the C function's 62.
+//                        alloc_bytes is cumulative, so no collection restores
+//                        it. Moving this function changes the allocation
+//                        contract, which is a behaviour change, not a migration.
+//
+//   miko_to_string_char   Its single-byte construction needs the `to_string_char`
+//                         builtin, and that builtin lowers to @miko_to_string_char
+//                         - the very symbol being defined. Defining the function
+//                         here and calling the builtin inside it is infinite
+//                         recursion. Measured: the cpp backend refuses outright
+//                         with "function 'miko_to_string_char' is already
+//                         declared". There is also no i64 -> i32 conversion in the
+//                         language (probed: to_i32, i32(v), cast, as_i32, trunc -
+//                         all absent), so an i64 parameter cannot reach the i32
+//                         the builtin takes.
+//
+//   miko_str_to_i64       Parsing needs i64 accumulation, and getting the i32
+//                         char_at digit into i64 is a `zext i32 to i64`.
+//                         tools/vec-ir-check.ps1 forbids that instruction
+//                         anywhere in the self backend's output (a negative i32
+//                         would turn into 4294967295), so this function cannot
+//                         reach the emitter. Measured: removing it drops the
+//                         zext count in the 250_vec_i64_all_ops IR from 4 to 0.
+//
+//   miko_to_string_f64    "%.12g" is libc semantics. A Miko reimplementation would
+//   miko_str_to_f64       be a DIFFERENT ANSWER, not the same one spelled
+//                         differently. strtod's correct rounding likewise.
+//                         Moving them trades a C function for a Miko function that
+//                         calls a C function - the `print_*` shape T95 excluded,
+//                         where the C file does not shrink.
+
+// "true" or "false".
+//
+// The parameter is i32, not bool, because the C function it replaces took `int`
+// and the generated IR calls it with an i32 argument. A `bool` parameter here
+// would be i1 in the signature and the two would no longer agree.
+//
+// The return is a literal, and that is safe here in a way it was not in C: a
+// Miko string literal is emitted as a managed global carrying a header, so
+// len(to_string_bool(true)) reads 4. The C version had to copy through
+// miko_str_adopt precisely because a bare C literal has no header.
+fn miko_to_string_bool(value: i32): string {
+    if value != 0 {
+        return "true";
+    }
+    return "false";
+}
+
+// 1 when `needle` occurs in `text`, 0 otherwise.
+//
+// i32 in and out, matching the C function it replaces: the generated IR calls
+// `call i32 @miko_str_contains` and compares the result to zero. A `bool`
+// return here would be i1 in the signature and clang would reject the mismatch.
+fn miko_str_contains(text: string, needle: string): i32 {
+    if miko_str_index_of(text, needle) >= 0 {
+        return 1;
+    }
+    return 0;
+}
+
 // First byte offset of `needle` in `text`, or -1. Both lengths come from the
 // managed string header, so an embedded NUL is just another byte.
 fn miko_str_index_of(text: string, needle: string): i64 {

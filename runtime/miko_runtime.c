@@ -3437,6 +3437,9 @@ char* miko_input(void) {
  * generated IR uses for its own checks.
  */
 
+/* Stays in C (T95b): it makes exactly one allocation of 56 + len + 1 bytes, and
+ * 39_gc_counters / 270_t105_global_string_across_gc pin that. Miko's incremental
+ * string building measured 546 bytes instead of 62. See miko_runtime.miko. */
 char* miko_to_string_i64(long long value) {
     char raw[32];
     int written = snprintf(raw, sizeof raw, "%lld", value);
@@ -3444,12 +3447,6 @@ char* miko_to_string_i64(long long value) {
     char* text = miko_str_alloc((size_t)written);
     memcpy(text, raw, (size_t)written);
     return text;
-}
-
-char* miko_to_string_bool(int value) {
-    /* Copied into a managed string instead of returning a static literal:
-     * len(to_string_bool(true)) reads the header. */
-    return miko_str_adopt(value ? "true" : "false");
 }
 
 char* miko_to_string_char(int value) {
@@ -3528,6 +3525,9 @@ char* miko_to_string_code_point(long long value) {
     return text;
 }
 
+/* Stays in C (T95b): parsing needs a zext i32->i64, which vec-ir-check.ps1
+ * assertion 23 forbids in the self backend's output. See miko_runtime.miko. */
+
 /* Whole-string integer parse: the entire text has to be consumed, so "12x" and
  * "" are both errors rather than partial reads. */
 long long miko_str_to_i64(const char* text) {
@@ -3560,16 +3560,8 @@ int miko_str_cmp(const char* a, const char* b) {
     return na < nb ? -1 : 1;
 }
 
-/* miko_str_index_of moved to compiler/miko_runtime.miko (T95). The generated
- * module defines the symbol; this C file no longer carries the sliding window. */
-
-/* Implemented in compiler/miko_runtime.miko (T95); the generated module defines
- * the symbol, so this TU only needs the prototype for miko_str_contains below. */
-long long miko_str_index_of(const char* text, const char* needle);
-
-int miko_str_contains(const char* text, const char* needle) {
-    return miko_str_index_of(text, needle) >= 0;
-}
+/* miko_str_index_of and miko_str_contains moved to compiler/miko_runtime.miko
+ * (T95, T95b). The generated module defines both symbols. */
 
 /* Wall-clock milliseconds since the Unix epoch. miko_mono_ms above is the
  * monotonic counterpart; this one is for reporting a calendar time. */
