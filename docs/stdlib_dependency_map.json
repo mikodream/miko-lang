@@ -58,21 +58,21 @@
   ],
   "summary": {
     "cpp-llvm": {
-      "exports": 66,
-      "available": 66,
+      "exports": 67,
+      "available": 67,
       "unavailable": 0,
       "transitively_pure": 18,
       "impure_libc_only": 1,
       "impure_own_only": 38,
-      "impure_both": 9
+      "impure_both": 10
     },
     "self-llvm": {
-      "exports": 66,
-      "available": 46,
-      "unavailable": 20,
-      "transitively_pure": 14,
+      "exports": 67,
+      "available": 62,
+      "unavailable": 5,
+      "transitively_pure": 16,
       "impure_libc_only": 0,
-      "impure_own_only": 32,
+      "impure_own_only": 46,
       "impure_both": 0
     }
   },
@@ -111,13 +111,18 @@
       "module": "core.collections",
       "function": "int_map_get",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko",
         "tests/diff/51_int_map_lookup_zero.miko"
@@ -156,13 +161,18 @@
       "module": "core.collections",
       "function": "int_map_get_or",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko"
       ]
@@ -193,13 +203,18 @@
       "module": "core.collections",
       "function": "int_map_has",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": []
     },
     {
@@ -221,11 +236,11 @@
       "module": "core.collections",
       "function": "int_map_keys",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
       "trans_c": [],
-      "pure": null,
+      "pure": true,
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": [
@@ -251,13 +266,23 @@
       "module": "core.collections",
       "function": "int_map_len",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
-      "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko"
       ]
@@ -303,13 +328,18 @@
       "module": "core.collections",
       "function": "int_map_lookup",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "tests/diff/51_int_map_lookup_zero.miko"
       ]
@@ -360,13 +390,31 @@
       "module": "core.collections",
       "function": "int_map_new",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
-      "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_vec_header_bytes",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_new",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_vec_header_bytes",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_new",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko",
         "tests/diff/51_int_map_lookup_zero.miko"
@@ -404,7 +452,7 @@
       "function": "int_map_remove",
       "engine": "self-llvm",
       "available": false,
-      "reason_id": "tier-b-vec",
+      "reason_id": "other",
       "direct_c": [],
       "trans_c": [],
       "pure": null,
@@ -455,7 +503,7 @@
       "function": "int_map_set",
       "engine": "self-llvm",
       "available": false,
-      "reason_id": "tier-b-vec",
+      "reason_id": "other",
       "direct_c": [],
       "trans_c": [],
       "pure": null,
@@ -500,13 +548,18 @@
       "module": "core.collections",
       "function": "map_get",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko",
         "tests/diff/50_map_lookup_absent_vs_empty.miko"
@@ -545,13 +598,18 @@
       "module": "core.collections",
       "function": "map_get_or",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko"
       ]
@@ -584,13 +642,18 @@
       "module": "core.collections",
       "function": "map_has",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko"
       ]
@@ -612,11 +675,11 @@
       "module": "core.collections",
       "function": "map_keys",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
       "trans_c": [],
-      "pure": null,
+      "pure": true,
       "reaches_libc": false,
       "reaches_own_runtime": false,
       "consumers_external": []
@@ -641,13 +704,23 @@
       "module": "core.collections",
       "function": "map_len",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
-      "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko",
         "tests/diff/52_map_lookup_after_remove.miko"
@@ -695,13 +768,18 @@
       "module": "core.collections",
       "function": "map_lookup",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
+      "available": true,
+      "reason_id": null,
       "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "trans_c": [
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "tests/diff/50_map_lookup_absent_vs_empty.miko",
         "tests/diff/52_map_lookup_after_remove.miko"
@@ -746,13 +824,31 @@
       "module": "core.collections",
       "function": "map_new",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
-      "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_vec_header_bytes",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_new",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_vec_header_bytes",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_new",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_collections.miko",
         "tests/diff/50_map_lookup_absent_vs_empty.miko",
@@ -794,7 +890,7 @@
       "function": "map_remove",
       "engine": "self-llvm",
       "available": false,
-      "reason_id": "tier-b-vec",
+      "reason_id": "other",
       "direct_c": [],
       "trans_c": [],
       "pure": null,
@@ -849,7 +945,7 @@
       "function": "map_set",
       "engine": "self-llvm",
       "available": false,
-      "reason_id": "tier-b-vec",
+      "reason_id": "other",
       "direct_c": [],
       "trans_c": [],
       "pure": null,
@@ -1943,7 +2039,8 @@
       "consumers_external": [
         "examples/std_string.miko",
         "tests/diff/351_h5_classify_units.miko",
-        "tests/diff/354_t110_classifier_coupling.miko"
+        "tests/diff/354_t110_classifier_coupling.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
       ]
     },
     {
@@ -1960,7 +2057,8 @@
       "consumers_external": [
         "examples/std_string.miko",
         "tests/diff/351_h5_classify_units.miko",
-        "tests/diff/354_t110_classifier_coupling.miko"
+        "tests/diff/354_t110_classifier_coupling.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
       ]
     },
     {
@@ -1995,6 +2093,54 @@
         "examples/std_string.miko",
         "tests/diff/351_h5_classify_units.miko",
         "tests/diff/354_t110_classifier_coupling.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "is_letter",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [],
+      "trans_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_runtime_error",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": true,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/361_t112_is_letter_boundaries.miko",
+        "tests/diff/362_t112_is_letter_astral.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "is_letter",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [],
+      "trans_c": [
+        {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/361_t112_is_letter_boundaries.miko",
+        "tests/diff/362_t112_is_letter_astral.miko",
+        "tests/diff/363_t112_letter_vs_alpha_char.miko"
       ]
     },
     {
@@ -3097,13 +3243,79 @@
       "module": "core.string",
       "function": "split",
       "engine": "self-llvm",
-      "available": false,
-      "reason_id": "tier-b-vec",
-      "direct_c": [],
-      "trans_c": [],
-      "pure": null,
+      "available": true,
+      "reason_id": null,
+      "direct_c": [
+        {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_header_bytes",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_new",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_reserve",
+          "surface": "own-runtime"
+        }
+      ],
+      "trans_c": [
+        {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_index_of",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_len",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_header_bytes",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_new",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_vec_reserve",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
       "reaches_libc": false,
-      "reaches_own_runtime": false,
+      "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
         "tests/diff/350_h7_split_cr_absorbed.miko"

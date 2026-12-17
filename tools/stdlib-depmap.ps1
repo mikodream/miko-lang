@@ -247,6 +247,9 @@ function Get-ProbeSpecs {
         @('string', 'is_space_char', '32', 'bool'),
         @('string', 'is_digit_char', '53', 'bool'),
         @('string', 'is_alpha_char', '97', 'bool'),
+        # T112: a BMP letter (CJK U+4E2D). ASCII would pass even a broken table, so the
+        # probe deliberately asks a question only the real table answers.
+        @('string', 'is_letter', '20013', 'bool'),
         @('string', 'code_point', '"ab", 0', 'i64'),
         @('string', 'code_point_advance', '"ab", 0', 'i64'),
         @('string', 'line_count', '"a\nb"', 'i64'),

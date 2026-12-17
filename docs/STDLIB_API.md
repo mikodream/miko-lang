@@ -196,7 +196,7 @@ line_count("\r")          == 1        一行，内容为空
 
 **若 T89 关掉 `vec` tier B**，可以在不改 `line_at` 的前提下纯增量加一个 `lines(): vec<string>`。迭代器不必被推翻——这是现在选它的安全性质。
 
-**`is_alpha_char` / `is_digit_char` 的单位没有变，这是决定不是遗漏。** 码点感知后 `is_alpha_char(233)`（é）**仍然是 `false`**，也就是错得一样，却看起来像修过了。用原地改单位换一次 H3 那样的 API 断裂、而不换来任何正确性，是最差的交易。所以 ASCII-only 保持不变，`code_point` 提供工具，真正的字母表要等 T107（`to_string_code_point`）与它之后的表工作。
+**`is_alpha_char` / `is_digit_char` 的单位没有变，这是决定不是遗漏。** 码点感知后 `is_alpha_char(233)`（é）**仍然是 `false`**，也就是错得一样，却看起来像修过了。用原地改单位换一次 H3 那样的 API 断裂、而不换来任何正确性，是最差的交易。所以 ASCII-only 保持不变，`code_point` 提供工具，真正的字母表由新增的 `is_letter(cp)` 回答（T112），不改任何旧函数。
 
 ### 两个 ASCII-only 分类函数到底答什么（T110）
 
@@ -225,11 +225,26 @@ fn is_ident_start(cp: i64): bool {
 
 **`is_digit_char` 的窄是正当的，因为它的消费者也窄。** 实测 `str_to_i64` 拒收阿拉伯-印度数字（`١٢٣`）与全角数字（`１２３`），接受前导空格与 `+`/`-`，拒收尾随空格、十六进制、下划线。所以对 `١` 返回 `false` 是**对"能不能解析"这个问题的正确答案**；把它放宽会让 `if is_digit_char(cp) { str_to_i64(...) }` 走进一个必然抛错的分支。**一个因为消费者窄而窄的分类函数不是缺陷。**
 
-**字母侧没有等价物，也不该现在有。** 一个正确的字母分类器要 **677** 个区间（BMP 48 973 个字母 380 段 + 星形平面 92 055 个字母 297 段；T110 更正了 T106 那个未实测的"几千"）。它现在做不成一张表——Miko 没有模块级数组字面量，`vec` 在自举后端不可用——所以 677 个区间只能是 677 行手写 `if`。**T107（`to_string_code_point`）正好改变这一点：表可以由工具生成成源码。** 星形平面按裁定**计入表的定义**（92 055 / 140 000 个字母、297 / 677 段），实现阶段若因体积砍掉要在评审里看得见，而不是悄悄缩范围。
+**字母侧的答案由新函数 `is_letter(cp)` 给出，它与 `is_alpha_char` 的边界如下（T112）。**
 
-**`digit_value(cp)` 裁定为不加。** 它现在没有消费者（T92 的依赖图会把它记成无调用者），等 Unicode 数字解析器真被需要时随之一起出现。
+> **`is_letter(cp)`**：当且仅当 `cp` 是 Unicode 字母通用类别 **L**（`Lu`/`Ll`/`Lt`/`Lm`/`Lo`）中的一个**码点**时为真，**含星形平面**。表来自 .NET 10 携带的 **Unicode 16.0** 字符数据库：677 个连续区间、141 028 个码点（BMP 380 段 / 48 973 个，星形平面 297 段 / 92 055 个）。`cp < 0`、`cp > 0x10FFFF` 与代理项 U+D800..U+DFFF 都返回 `false`，不抛错。
+>
+> **`is_alpha_char(code)`**：见上文，**入参是字节**，答案只有 52 个 ASCII 字母。两个函数同名不同域，谁也不能代替谁。
 
-守护：`tests/diff/351_h5_classify_units`（`[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言）。
+| 输入 | `is_letter(cp)` | `is_alpha_char(code)` | 说明 |
+|---|---|---|---|
+| `65` / `97`（`A` / `a`） | `true` | `true` | 两者重叠，唯一一致的区域 |
+| `233`（é）、`945`（α）、`20013`（中）、`0x10400`（𐐀） | `true` | `false` | 旧函数不是 Unicode 分类器 |
+| `95`（`_`）、`48`（`5`）、`0x301`（组合音标） | `false` | `false` | 两者都不是字母；词法器的 `is_alpha('_')` 是**标识符**规则，答案是 `true`，不要拿来回答字母问题 |
+| `0xD800`、`0xFFFF`、`0x110000`、`-1` | `false` | `false` | 新函数先排除非标量；`0xFFFF` 不是代理项，但也不在字母表里 |
+
+**喂给 `is_letter` 的必须是码点，不是字节。** 字符串先 `code_point(s, i)` 解码，再 `is_letter(cp)`；直接传 `char_at(s, i)` 拿到的字节仍然会得到错误的 `false`，这与 `is_alpha_char` 的字节契约不是一回事。
+
+**实现与 T112 规格的一处偏离，实测后作出。** 规格里的形式是一个函数局部 `[i64; 677]` 数组；它能编译，`clang -c` 也接受 IR，但 677 项带来 >5 KB 栈帧，clang 以 msvc target 发出 `__chkstk` 调用，而 difftest 的 mingw gcc 链接器没有该符号：实测 18 个导入 core.string 的 cpp 用例全部链接失败。尺寸探针显示 170 项能链接、340 项不能。所以同样 677 个打包区间拆成 170/170/170/167 四个函数局部数组，各自二分查找（is_letter 本体 9 行）。区间、覆盖范围和查找算法不变；本机 self IR 为 108 112 B（bare core.string probe 3 298 B，33×），远低于 677 项 if 链的 942 808 B。这个偏离不是省略星形平面：297 段星形区间全部留在表里。
+
+`digit_value(cp)` 裁定为不加。 它现在没有消费者（T92 的依赖图会把它记成无调用者），等 Unicode 数字解析器真被需要时随之一起出现。
+
+守护：`tests/diff/351_h5_classify_units`、`361_t112_is_letter_boundaries`、`362_t112_is_letter_astral`、`363_t112_letter_vs_alpha_char`（均为 `[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言；361/362 的期望值来自 .NET 10 Unicode 16.0 oracle）。
 
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
 

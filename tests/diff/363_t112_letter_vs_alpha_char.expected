@@ -1,0 +1,5 @@
+[backends=interp,cpp-llvm,self-llvm]
+alpha_of_e9=false
+letter_of_e9=true
+alpha_of_65=true
+letter_of_65=true

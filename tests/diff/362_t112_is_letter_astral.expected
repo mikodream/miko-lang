@@ -1,0 +1,6 @@
+[backends=interp,cpp-llvm,self-llvm]
+10400_deseret_capital=true
+10000_linear_b=true
+20000_cjk_ext_b=true
+3134A_cjk_ext_h_last=true
+1F600_emoji_not_letter=false
