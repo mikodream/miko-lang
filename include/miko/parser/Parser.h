@@ -62,6 +62,7 @@ private:
     std::unique_ptr<StructDecl> parseStruct(bool isPublic = false);
     std::unique_ptr<EnumDecl> parseEnum(bool isPublic = false);
     std::unique_ptr<FunctionDecl> parseFunction();
+    std::unique_ptr<GlobalDecl> parseGlobalDecl();
     // `extern fn name(params): ret;` - a declaration with no body. Separate from
     // parseFunction because the two differ in what terminates them: a definition is
     // followed by a block, a declaration by a semicolon, and sharing one path would

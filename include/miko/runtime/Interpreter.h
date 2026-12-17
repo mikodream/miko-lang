@@ -78,6 +78,10 @@ private:
      * compared through asStructFields, which is unordered. */
     std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> structs_;
     std::vector<std::unordered_map<std::string, VariableInfo>> scopes_;
+    /* T105: top-level `let` storage. It is not in scopes_ because scopes_ belongs
+     * to the call stack; every function body sees these (lookupVariable falls
+     * through to this map after the lexical scopes). */
+    std::unordered_map<std::string, VariableInfo> globals_;
     std::vector<std::string> errors_;
     long long rngSeed_;
 

@@ -328,6 +328,38 @@ bool LetStmt::isConst() const {
     return isConst_;
 }
 
+GlobalDecl::GlobalDecl(std::string name, std::string explicitType, ExprPtr initializer)
+    : name_(std::move(name)), explicitType_(std::move(explicitType)), initializer_(std::move(initializer)) {
+}
+
+void GlobalDecl::dump(std::ostream& out, int indent) const {
+    writeIndent(out, indent);
+    out << "GlobalDecl " << name_;
+    if (!explicitType_.empty()) {
+        out << ": " << explicitType_;
+    }
+    out << '\n';
+    if (initializer_) {
+        initializer_->dump(out, indent + 2);
+    }
+}
+
+const std::string& GlobalDecl::name() const {
+    return name_;
+}
+
+const std::string& GlobalDecl::explicitType() const {
+    return explicitType_;
+}
+
+void GlobalDecl::setExplicitType(std::string explicitType) {
+    explicitType_ = std::move(explicitType);
+}
+
+const Expr* GlobalDecl::initializer() const {
+    return initializer_.get();
+}
+
 AssignStmt::AssignStmt(std::string name, ExprPtr value) : name_(std::move(name)), value_(std::move(value)) {
 }
 
@@ -753,6 +785,9 @@ void Program::dump(std::ostream& out, int indent) const {
     for (const auto& enumeration : enums_) {
         enumeration->dump(out, indent + 2);
     }
+    for (const auto& global : globals_) {
+        global->dump(out, indent + 2);
+    }
     for (const auto& function : functions_) {
         function->dump(out, indent + 2);
     }
@@ -774,6 +809,10 @@ const std::vector<std::unique_ptr<FunctionDecl>>& Program::functions() const {
     return functions_;
 }
 
+const std::vector<std::unique_ptr<GlobalDecl>>& Program::globals() const {
+    return globals_;
+}
+
 std::vector<std::unique_ptr<StructDecl>> Program::takeStructs() {
     return std::move(structs_);
 }
@@ -786,8 +825,16 @@ std::vector<std::unique_ptr<FunctionDecl>> Program::takeFunctions() {
     return std::move(functions_);
 }
 
+std::vector<std::unique_ptr<GlobalDecl>> Program::takeGlobals() {
+    return std::move(globals_);
+}
+
 void Program::addEnum(std::unique_ptr<EnumDecl> enumeration) {
     enums_.push_back(std::move(enumeration));
+}
+
+void Program::addGlobal(std::unique_ptr<GlobalDecl> global) {
+    globals_.push_back(std::move(global));
 }
 
 } // namespace miko

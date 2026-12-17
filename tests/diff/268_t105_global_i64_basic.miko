@@ -1,0 +1,17 @@
+// T105: a top-level `let` is module-scope storage. Every function sees the same
+// slot - a write in one is read in another - and its literal initializer is
+// written before main runs.
+let counter: i64 = 0;
+
+fn bump() {
+    counter = counter + 1;
+}
+
+fn main() {
+    print(counter);
+    bump();
+    bump();
+    print(counter);
+    counter = counter + 10;
+    print(counter);
+}

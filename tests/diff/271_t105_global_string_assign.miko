@@ -1,0 +1,15 @@
+// T105: a global string can be reassigned and appended to (it is a normal
+// module-scope variable, not a constant).
+let label: string = "start";
+
+fn replace() {
+    label = "replaced";
+}
+
+fn main() {
+    print(label);
+    replace();
+    print(label);
+    label = label + "!";
+    print(label);
+}

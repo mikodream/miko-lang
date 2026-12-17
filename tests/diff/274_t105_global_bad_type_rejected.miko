@@ -1,0 +1,6 @@
+// T105 v1: a global must be one of the six allowed scalar types; an array is not.
+let a: [i64; 2] = [1, 2];
+
+fn main() {
+    print(1);
+}

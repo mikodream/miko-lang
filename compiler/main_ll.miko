@@ -1495,6 +1495,9 @@ fn check_name_resolution(tree: string): string {
         if imp_starts(line, "Struct ") {
             globals = globals + const_line_name(line, 7) + "\n";
         }
+        if imp_starts(line, "Global ") {
+            globals = globals + nr_prefix_name(const_line_name(line, 7)) + "\n";
+        }
         if imp_starts(line, "Enum ") {
             globals = globals + const_line_name(line, 5) + "\n";
         }
@@ -1518,6 +1521,9 @@ fn check_name_resolution(tree: string): string {
         let line = imp_line_at(tree, i);
         if imp_starts(line, "Function ") {
             // A body cannot see another body's bindings.
+            locals = "\n";
+        }
+        if imp_starts(line, "Global ") {
             locals = "\n";
         }
         if imp_starts(line, "Param ") {
@@ -3523,6 +3529,7 @@ fn tc_condition_text(tree: string, index: i64, indent: i64): string {
 fn check_types(tree: string): string {
     let structs = tc_struct_table(tree);
     let fns = tc_fn_table(tree);
+    let global_locals = gd_global_locals(tree);
     let locals = "";
     let operator_locals = "";
     let cur_ret = "void";
@@ -3540,10 +3547,15 @@ fn check_types(tree: string): string {
                 return at_node("function '" + fname + "' is defined more than once", tree, i);
             }
             seen_fns = seen_fns + fname + "\n";
-            locals = "";
-            operator_locals = "";
+            locals = global_locals;
+            operator_locals = global_locals;
             cur_ret = "void";
             loop_depth = 0;
+        }
+
+        if imp_starts(line, "Global ") {
+            locals = global_locals;
+            operator_locals = global_locals;
         }
 
         if imp_starts(line, "Param ") {
@@ -4070,11 +4082,141 @@ fn first_parser_error(tree: string): string {
                 if imp_starts(line, p) {
                     rest = substring(line, len(p), len(line) - len(p));
                     message = "an extern declaration must end with ';': '" + rest + "'";
+                } else {
+                    p = "TopLevelConstError ";
+                    if imp_starts(line, p) {
+                        message = "top-level const is not supported: use let";
+                    } else {
+                        p = "GlobalNeedsType ";
+                        if imp_starts(line, p) {
+                            rest = substring(line, len(p), len(line) - len(p));
+                            message = "top-level let '" + rest + "' needs a type annotation";
+                        } else {
+                            p = "GlobalNeedsInit ";
+                            if imp_starts(line, p) {
+                                rest = substring(line, len(p), len(line) - len(p));
+                                message = "top-level let '" + rest + "' needs an initializer";
+                            }
+                        }
+                    }
                 }
             }
         }
         if message != "" {
             return at_node(message, tree, i);
+        }
+        i = imp_next_line(tree, i);
+    }
+    return "";
+}
+
+// ---- T105 top-level let (global) static rules --------------------------------
+// v1: type must be a single-word scalar (D2), initializer must be a literal
+// constant (D3), and the name must be unique among globals.
+
+fn gd_is_allowed_type(t: string): bool {
+    return t == "i64" || t == "i32" || t == "f64" || t == "bool" || t == "char" || t == "string";
+}
+
+fn gd_is_literal_text(text: string): bool {
+    let n = len(text);
+    if n == 0 { return false; }
+    if text == "true" || text == "false" { return true; }
+    if n >= 2 {
+        if char_at(text, 0) == '"' && char_at(text, n - 1) == '"' { return true; }
+        if char_at(text, 0) == '\'' && char_at(text, n - 1) == '\'' { return true; }
+    }
+    let i: i64 = 0;
+    if char_at(text, 0) == '-' {
+        i = 1;
+        while i < n && char_at(text, i) == ' ' { i = i + 1; }
+    }
+    if i >= n { return false; }
+    if !(char_at(text, i) >= '0' && char_at(text, i) <= '9') { return false; }
+    while i < n {
+        let c = char_at(text, i);
+        if c == ' ' || c == '\t' { return false; }
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+            || c == '.' || c == '_' || c == '+' || c == '-') {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Every global's name:type as a `locals`-shaped table, so a function body can
+// resolve them (same string shape `locals` uses).
+fn gd_global_locals(tree: string): string {
+    let out = "\n";
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let line = imp_line_at(tree, i);
+        if imp_starts(line, "Global ") {
+            let name = const_line_name(line, 7);
+            let child = imp_line_at(tree, imp_next_line(tree, i));
+            if imp_starts(child, "Type ") {
+                out = out + name + ":" + trim_line(substring(child, 5, len(child) - 5)) + "\n";
+            }
+        }
+        i = imp_next_line(tree, i);
+    }
+    return out;
+}
+
+fn check_global_decls(tree: string): string {
+    let seen = "\n";
+    let structs = tc_struct_table(tree);
+    let fns = tc_fn_table(tree);
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let line = imp_line_at(tree, i);
+        if imp_starts(line, "Global ") {
+            let name = const_line_name(line, 7);
+            if imp_loaded(seen, name) {
+                return at_node("top-level let '" + name + "' is declared more than once", tree, i);
+            }
+            seen = seen + name + "\n";
+            let indent = tc_indent_at(tree, i);
+            let type_text = "";
+            let value_text = "";
+            let j = imp_next_line(tree, i);
+            let stop = false;
+            while j < n && !stop {
+                let d = tc_indent_at(tree, j);
+                if d <= indent { stop = true; } else {
+                    let child = imp_line_at(tree, j);
+                    if d == indent + 2 {
+                        if imp_starts(child, "Type ") && type_text == "" {
+                            type_text = trim_line(substring(child, 5, len(child) - 5));
+                        }
+                        if value_text == "" && (imp_starts(child, "Expr ") || imp_starts(child, "Call ") || imp_starts(child, "Binary ")) {
+                            value_text = child;
+                        }
+                    }
+                    j = imp_next_line(tree, j);
+                }
+            }
+            if !gd_is_allowed_type(type_text) {
+                return at_node("top-level let '" + name + "' has type '" + type_text + "', which is not a supported global type", tree, i);
+            }
+            if value_text == "" {
+                return at_node("top-level let '" + name + "' needs an initializer", tree, i);
+            }
+            let payload = tc_payload(value_text);
+            if !gd_is_literal_text(payload) {
+                return at_node("top-level let '" + name + "' initializer must be a constant literal", tree, i);
+            }
+            let have = tc_type_of(payload, "\n", structs, fns);
+            if !tc_compatible(have, type_text) {
+                return at_node("cannot initialize variable '" + name + "' of type '" + type_text + "' with '" + have + "'", tree, i);
+            }
+            let range_error = types.literal_range_error(payload, type_text);
+            if range_error != "" {
+                return at_node(range_error, tree, i);
+            }
         }
         i = imp_next_line(tree, i);
     }
@@ -4089,6 +4231,10 @@ fn check_static_rules(tree: string): string {
     let structural = first_parser_error(tree);
     if structural != "" {
         return structural;
+    }
+    let gerror = check_global_decls(tree);
+    if gerror != "" {
+        return gerror;
     }
     let error = check_name_resolution(tree);
     if error != "" {

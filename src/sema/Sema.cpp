@@ -33,6 +33,21 @@ Type annotateResult(Expr* node, Type type) {
     return type;
 }
 
+// T105: the only top-level let initializer form v1 admits is a literal constant.
+bool isLiteralConstant(const Expr& expression) {
+    if (dynamic_cast<const IntegerExpr*>(&expression) != nullptr) return true;
+    if (dynamic_cast<const FloatExpr*>(&expression) != nullptr) return true;
+    if (dynamic_cast<const StringExpr*>(&expression) != nullptr) return true;
+    if (dynamic_cast<const CharExpr*>(&expression) != nullptr) return true;
+    if (dynamic_cast<const BoolExpr*>(&expression) != nullptr) return true;
+    if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
+        if (dynamic_cast<const IntegerExpr*>(&unary->operand()) != nullptr || dynamic_cast<const FloatExpr*>(&unary->operand()) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 bool Sema::analyze(const Program& program) {
@@ -57,9 +72,38 @@ bool Sema::analyze(const Program& program) {
         registerFunction(*function);
     }
 
+    // T105: top-level globals live in the outermost scope (never popped inside a
+    // function's own scope), so a bare name in any body resolves to them.
+    pushScope();
+    for (const auto& global : program.globals()) {
+        Type type = resolveType(Type::fromName(global->explicitType()));
+        bool allowedType = type.kind() == TypeKind::I64 || type.kind() == TypeKind::I32 || type.kind() == TypeKind::F64
+            || type.kind() == TypeKind::Bool || type.kind() == TypeKind::Char || type.kind() == TypeKind::String;
+        if (!allowedType) {
+            report(*global, "top-level let '" + global->name() + "' has a type that is not a supported global type: '" + global->explicitType() + "'");
+        }
+        if (global->initializer() == nullptr) {
+            report(*global, "top-level let '" + global->name() + "' needs an initializer");
+        } else if (!isLiteralConstant(*global->initializer())) {
+            report(*global, "top-level let '" + global->name() + "' initializer must be a constant literal");
+        } else {
+            Type inferred = inferExpr(*global->initializer());
+            if (!canImplicitlyConvert(inferred, type)) {
+                report(*global, "cannot initialize variable '" + global->name() + "' of type '" + type.name() + "' with '" + inferred.name() + "'");
+            }
+        }
+        if (scopes_.back().find(global->name()) != scopes_.back().end()) {
+            report(*global, "symbol '" + global->name() + "' is already declared in this scope");
+        } else {
+            declareSymbol(global->name(), type, false);
+        }
+    }
+
     for (const auto& function : program.functions()) {
         analyzeFunction(*function);
     }
+
+    popScope();
 
     return errors_.empty();
 }

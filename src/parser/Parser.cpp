@@ -69,12 +69,24 @@ std::unique_ptr<Program> Parser::parseProgram() {
     std::vector<std::unique_ptr<StructDecl>> structs;
     std::vector<std::unique_ptr<EnumDecl>> enums;
     std::vector<std::unique_ptr<FunctionDecl>> functions;
+    std::vector<std::unique_ptr<GlobalDecl>> globals;
 
     while (!isAtEnd()) {
         if (check(TokenKind::KwImport)) {
             if (auto import = parseImport()) {
                 imports.push_back(std::move(import));
             }
+        } else if (check(TokenKind::KwLet)) {
+            if (auto global = parseGlobalDecl()) {
+                globals.push_back(std::move(global));
+            }
+        } else if (check(TokenKind::KwConst)) {
+            // T105 v1: top-level const is not supported. Reject, do not recover into a
+            // valid declaration - the program must not compile.
+            const Token offending = current();
+            recordLegacyError(offending, "top-level const is not supported: use let");
+            report(DiagnosticCode::ParseExpectedDeclaration, offending, "top-level const is not supported: use let");
+            synchronizeDeclaration();
         } else if (check(TokenKind::KwStruct)) {
             if (auto structure = parseStruct()) {
                 structs.push_back(std::move(structure));
@@ -121,6 +133,9 @@ std::unique_ptr<Program> Parser::parseProgram() {
     }
 
     auto program = std::make_unique<Program>(std::move(imports), std::move(structs), std::move(enums), std::move(functions));
+    for (auto& global : globals) {
+        program->addGlobal(std::move(global));
+    }
     if (!tokens_.empty()) {
         program->setLocation(tokens_.front().location);
     }
@@ -481,6 +496,34 @@ std::unique_ptr<FunctionDecl> Parser::parseFunction() {
     const SourceLocation declarationEnd = laterEnd(lastConsumedEnd_, *body);
     auto node = makeLocatedNode<FunctionDecl>(location, name.lexeme, std::move(parameters), std::move(returnType), std::move(body), isPublic);
     setNodeSpan(*node, SourceSpan{tokenSpan(functionToken).start, declarationEnd});
+    return node;
+}
+
+// T105: top-level `let name: T = literal;` -> GlobalDecl (Program owns it).
+// v1 requires both the type annotation and an initializer; the semantic
+// restrictions (allowed types, literal-only) live in Sema.
+std::unique_ptr<GlobalDecl> Parser::parseGlobalDecl() {
+    const Token& letToken = consume(TokenKind::KwLet, "expected 'let'");
+    const Token& name = consume(TokenKind::Identifier, "expected variable name");
+    if (!match(TokenKind::Colon)) {
+        report(DiagnosticCode::ParseExpectedDeclaration, name, "top-level let '" + name.lexeme + "' needs a type annotation");
+        synchronizeDeclaration();
+        return nullptr;
+    }
+    std::string explicitType = parseTypeName();
+    if (!match(TokenKind::Equal)) {
+        report(DiagnosticCode::ParseExpectedDeclaration, name, "top-level let '" + name.lexeme + "' needs an initializer");
+        synchronizeDeclaration();
+        return nullptr;
+    }
+    ExprPtr initializer = parseExpression();
+    consume(TokenKind::Semicolon, "expected ';' after top-level let");
+    SourceLocation declarationEnd = lastConsumedEnd_;
+    if (initializer) {
+        declarationEnd = laterEnd(declarationEnd, *initializer);
+    }
+    auto node = makeLocatedNode<GlobalDecl>(letToken.location, name.lexeme, std::move(explicitType), std::move(initializer));
+    setNodeSpan(*node, SourceSpan{tokenSpan(letToken).start, declarationEnd});
     return node;
 }
 

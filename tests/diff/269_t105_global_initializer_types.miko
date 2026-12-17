@@ -1,0 +1,22 @@
+// T105: literal initializers of the six allowed scalar types are in the slot
+// before main starts.
+let a: i64 = -7;
+let b: i32 = 2147483647;
+let c: bool = true;
+let d: f64 = 1.5;
+let e: char = 'A';
+let s: string = "hello";
+
+fn main() {
+    print(a);
+    print(b);
+    print(c);
+    print(d);
+    print(e);
+    print(s);
+    print(a == -7);
+    print(b == 2147483647);
+    print(d == 1.5);
+    print(e == 'A');
+    print(s == "hello");
+}

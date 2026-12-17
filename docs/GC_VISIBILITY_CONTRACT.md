@@ -28,6 +28,7 @@
 | 来源 | 机制 | 代码位置 |
 |---|---|---|
 | 已注册线程的**已提交栈页** | `VirtualQuery`/`miko_gc_learn_stack_bounds` 求范围，逐机器字当作候选指针 | `runtime/miko_runtime.c` 的 `miko_gc_learn_stack_bounds` / `miko_gc_mark_stack` |
+| **已登记的静态根区**（T105） | `miko_gc_register_root_range(low, bytes)` 登记的 `[low, low+bytes)`，逐 8 字节 word 当候选；与栈扫描同一个 `miko_gc_mark_words` | `runtime/miko_runtime.c` 的 `miko_gc_register_root_range` / `miko_gc_collect` 里的 root-range 循环 |
 | **寄存器 spill slot** | `miko_gc_collect` 开头的 `setjmp(registers)` 把寄存器文件摊到栈上 | `miko_gc_collect`（`setjmp` 那一行） |
 | **可达对象的字段** | 对象的 scan 回调（`MikoGcScanFn`）主动 `mark()` 它持有的指针 | `miko_gc_mark_block` → `block->scan(...)` |
 
@@ -35,7 +36,7 @@
 
 | 来源 | 会不会保命 | 实测 |
 |---|---|---|
-| **全局变量 / 静态变量** | **不会** | 见 §3.2，`block_live_after_first_collect=0` |
+| **全局变量 / 静态变量** | **不会**（未登记时） | 见 §3.2，`block_live_after_first_collect=0`。**T105 起编译器发出的 `@miko.globals` 已登记 → 会**；本行的「不会」指未登记的全局 / 裸 C static |
 | **活跃寄存器里的值**（未被 `setjmp` spill 到栈的那部分） | **不确定**，取决于编译器与栈对齐 | 见 §3.1，同样是这个二进制，换文件名长度就变 |
 | **收集器没分配的堆缓冲**（如 `vec` 的元素缓冲区） | **不会** | `docs/PERF_FINDINGS.md` F5 记录过同一件事的另一面 |
 | 已死存储（dead store）里的指针 | **不会** | 编译器可以把它优化掉，扫描读到的是旧值 |
@@ -135,6 +136,11 @@ run 2（fail）: before(f=1 s=1 n=1) after(f=1 s=0 n=0) scan_calls=0
 `first` 两次都活着——它是最近分配的块，还有别的路径能到它，**这一点掩盖了问题**。
 
 ### 3.2 全局变量不保命
+
+> **T105 更新（2026-12-17）**：本节说的是**未登记的**全局 / 静态。T105 起，编译器把顶层
+> `let` 的存储发成一个 `@miko.globals` 数组，在 main 入口用 `miko_gc_register_root_range`
+> 登记；`miko_gc_collect` 的 mark 在栈扫描之后用同一个 `miko_gc_mark_words` 逐字扫它。
+> **登记过的**全局区能保命；裸 C static 仍不保命，本节的反例仍然成立。
 
 把分配放进一个会返回的函数里，让指针只存在于全局变量：
 

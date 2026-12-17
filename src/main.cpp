@@ -957,6 +957,7 @@ ModuleInfo loadProgramRecursive(
     std::vector<std::unique_ptr<miko::StructDecl>>& structs,
     std::vector<std::unique_ptr<miko::EnumDecl>>& enums,
     std::vector<std::unique_ptr<miko::FunctionDecl>>& functions,
+    std::vector<std::unique_ptr<miko::GlobalDecl>>& globals,
     std::unordered_map<std::string, std::string>& sources,
     std::unordered_set<std::string>& loading,
     std::unordered_map<std::string, ModuleInfo>& loadedModules,
@@ -969,12 +970,13 @@ ImportNamespace loadImportNamespace(
     std::vector<std::unique_ptr<miko::StructDecl>>& structs,
     std::vector<std::unique_ptr<miko::EnumDecl>>& enums,
     std::vector<std::unique_ptr<miko::FunctionDecl>>& functions,
+    std::vector<std::unique_ptr<miko::GlobalDecl>>& globals,
     std::unordered_map<std::string, std::string>& sources,
     std::unordered_set<std::string>& loading,
     std::unordered_map<std::string, ModuleInfo>& loadedModules) {
     const std::string resolvedPath = resolveImportPath(import, importerPath);
     const std::string moduleName = moduleNameFromImport(import, resolvedPath);
-    ModuleInfo module = loadProgramRecursive(resolvedPath, structs, enums, functions, sources, loading, loadedModules, false, moduleName);
+    ModuleInfo module = loadProgramRecursive(resolvedPath, structs, enums, functions, globals, sources, loading, loadedModules, false, moduleName);
     return ImportNamespace{module.moduleName, module.exports, module.structExports, module.enumExports};
 }
 
@@ -983,6 +985,7 @@ ModuleInfo loadProgramRecursive(
     std::vector<std::unique_ptr<miko::StructDecl>>& structs,
     std::vector<std::unique_ptr<miko::EnumDecl>>& enums,
     std::vector<std::unique_ptr<miko::FunctionDecl>>& functions,
+    std::vector<std::unique_ptr<miko::GlobalDecl>>& globals,
     std::unordered_map<std::string, std::string>& sources,
     std::unordered_set<std::string>& loading,
     std::unordered_map<std::string, ModuleInfo>& loadedModules,
@@ -1004,7 +1007,7 @@ ModuleInfo loadProgramRecursive(
 
     std::unordered_map<std::string, ImportNamespace> namespaces;
     for (const auto& import : parsed->imports()) {
-        ImportNamespace imported = loadImportNamespace(*import, canonical, structs, enums, functions, sources, loading, loadedModules);
+        ImportNamespace imported = loadImportNamespace(*import, canonical, structs, enums, functions, globals, sources, loading, loadedModules);
         const std::string alias = defaultAliasForImport(*import, imported.moduleName);
         if (namespaces.find(alias) != namespaces.end()) {
             const miko::SourceLocation& location = import->location();
@@ -1043,6 +1046,7 @@ ModuleInfo loadProgramRecursive(
     std::vector<std::unique_ptr<miko::StructDecl>> localStructs = parsed->takeStructs();
     std::vector<std::unique_ptr<miko::EnumDecl>> localEnums = parsed->takeEnums();
     std::vector<std::unique_ptr<miko::FunctionDecl>> localFunctions = parsed->takeFunctions();
+    std::vector<std::unique_ptr<miko::GlobalDecl>> localGlobals = parsed->takeGlobals();
     rewriteModuleDeclarations(localStructs, localEnums, localFunctions, moduleName, isEntryModule, namespaces);
     info.exports = std::move(exports);
     info.structExports = std::move(structExports);
@@ -1063,6 +1067,10 @@ ModuleInfo loadProgramRecursive(
         functions.push_back(std::move(function));
     }
 
+    for (auto& global : localGlobals) {
+        globals.push_back(std::move(global));
+    }
+
     loading.erase(canonical);
     loadedModules[canonical] = info;
     return info;
@@ -1072,6 +1080,7 @@ LoadedProgram loadProgramWithImports(const std::string& inputPath, bool injectRu
     std::vector<std::unique_ptr<miko::StructDecl>> structs;
     std::vector<std::unique_ptr<miko::EnumDecl>> enums;
     std::vector<std::unique_ptr<miko::FunctionDecl>> functions;
+    std::vector<std::unique_ptr<miko::GlobalDecl>> globals;
     std::unordered_map<std::string, std::string> sources;
     std::unordered_set<std::string> loading;
     std::unordered_map<std::string, ModuleInfo> loadedModules;
@@ -1082,11 +1091,14 @@ LoadedProgram loadProgramWithImports(const std::string& inputPath, bool injectRu
     // ask for this injection; only --compile needs the generated definitions.
     if (injectRuntimeFunctions) {
         const std::string runtimePath = "compiler/miko_runtime.miko";
-        loadProgramRecursive(canonicalPath(runtimePath), structs, enums, functions,
+        loadProgramRecursive(canonicalPath(runtimePath), structs, enums, functions, globals,
                              sources, loading, loadedModules, true, "");
     }
-    loadProgramRecursive(canonicalPath(inputPath), structs, enums, functions, sources, loading, loadedModules, true, "");
+    loadProgramRecursive(canonicalPath(inputPath), structs, enums, functions, globals, sources, loading, loadedModules, true, "");
     auto program = std::make_unique<miko::Program>(std::vector<std::unique_ptr<miko::ImportDecl>>{}, std::move(structs), std::move(enums), std::move(functions));
+    for (auto& global : globals) {
+        program->addGlobal(std::move(global));
+    }
     return LoadedProgram{std::move(program), std::move(sources)};
 }
 
