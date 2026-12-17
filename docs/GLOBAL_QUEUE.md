@@ -114,7 +114,7 @@ self : 2  20013  20013  1
 | **T113** | **cpp host 的 `--version` commit 是 configure 期 `-D` 值，代码改动不触发重配 → 陈旧标记**（本轮实测：重编后仍报 `bb63bca-dirty`，重配后才变 `b0de9c1`）。difftest 的 identity 行因此对 cpp 报 `STALE-BUILD`，而那是假象 | toolchain | 与 T102 同族（发布产物读不到自己的身份），但这里是**开发侧**的 cpp host | 待 |
 | **T119** | **self 后端对 `vec_reserve(v, <变量>)` 发出重复的 IR 临时名**（`%t85` 定义两次），`--emit-ir` 报 success、clang 拒绝 `multiple definition of local value` | frontend | `emit_vec_reserve`（codegen_ll.miko:2815-2822）对已由 `coerce_i64` 推进的 state 又调一次 `st_new_temp`。**变量容量零覆盖**（全仓只有字面量 64 一例） | **待** |
 | **T120** | `vec_destroy`：显式归还 `data` 缓冲区 | runtime | T16b 方案 (c)：小改动、低风险，但**不减少任何现存程序的泄漏**——是减损不是修复。方案 (b)（tier A 进收集器）被否：会把可恢复泄漏换成 T84 的 UAF | **待裁** |
-| **T112b** | 未闭合字符串报告 `success` | frontend | 与 T100 同族，从另一条路逃出空失败通道 | 待 |
+| **T112b** | **通道 C（`print("parse error")` 裸打印）全开**：缺 `;`、缺 `}`、括号不匹配、未闭合字符串 **四条全部 `success` exit 0、写出 `.ll`、`clang -c` 通过**（程序确实被编译了，只是不是用户写的那一个）。全仓仅两处：`parser.miko:86`（`expect_kind`，所有文法错误的统一出口）与 `:810` | **stdlib**（跨域授权，写作用域以实际动手的团队为准） | 与 T100 同族且更广：T100 是十个非法字节，这里是所有文法错误。修法：`expect_kind` 的错误接入 `first_parser_error` 记账 + 词法未闭合发 `Invalid`；**不修诊断质量**（那是 T24） | 进行中 |
 | **T121** | `Parser::parseTypeName` 在嵌套数组类型上递归：`mixed` 形状 254 过 / 255 崩，**`--debug-ast` 同崩 ⇒ 栈底在 parser**，早于 sema | frontend | toolchain5 在 T117e/f 中定位；与 T117d「`!`×1400 parser 自崩」同族 | 待 |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
