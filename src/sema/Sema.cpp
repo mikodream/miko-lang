@@ -492,6 +492,42 @@ Type Sema::inferBinaryResult(const BinaryExpr& binary, Type left, Type right) {
     return annotateResult(node, Type::unknown());
 }
 
+// T117d. The unary decision, unchanged from what inferExpr used to do inline.
+//
+// Split out so a chain of unary nodes can be folded by a loop instead of by N
+// nested inferExpr calls. Keeping the decision here is the point: one operator
+// rule (and one T55 annotation) cannot drift between a spine walk and a
+// recursive walk, because there is no second copy.
+Type Sema::inferUnaryResult(const UnaryExpr& unary, Type operand) {
+    // T55 S6: unary minus needs the same annotation as a binary operator, because
+    // the interpreter wraps the result of `-a` at the width of `a`. 64's `neg` line
+    // is exactly this: -(-2147483648) has to wrap to -2147483648, and without a
+    // recorded type the runtime computed it in 64 bits and printed 2147483648.
+    Expr* node = annotatable(unary);
+    if (unary.op() == "!") {
+        if (!canImplicitlyConvert(operand, Type(TypeKind::Bool))) {
+            report(unary, "unary '!' requires a bool-compatible operand, got '" + operand.name() + "'");
+        }
+        return annotateResult(node, Type(TypeKind::Bool));
+    }
+    if (unary.op() == "-") {
+        if (!operand.isNumeric()) {
+            report(unary, "unary '-' requires a numeric operand, got '" + operand.name() + "'");
+        }
+        // T55 S2: the sign participates in typing, exactly as it now does in the
+        // native backend. `-2147483648` must be an i32 even though its
+        // magnitude is not; `-2147483649` must stay an i64.
+        long long negated = 0;
+        if (tryIntegerLiteralValue(unary, negated)) {
+            const Type literalType = (negated >= -2147483648LL && negated <= 2147483647LL) ? Type(TypeKind::I32) : Type(TypeKind::I64);
+            return annotateResult(node, literalType);
+        }
+        return annotateResult(node, operand);
+    }
+    report(unary, "unknown unary operator '" + unary.op() + "'");
+    return annotateResult(node, Type::unknown());
+}
+
 Type Sema::inferExpr(const Expr& expression) {
     if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
         // T55 S2: a literal is typed by its VALUE, not by a fixed default.
@@ -586,35 +622,26 @@ Type Sema::inferExpr(const Expr& expression) {
         return left;
     }
 
-    if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
-        Type operand = inferExpr(unary->operand());
-        // T55 S6: unary minus needs the same annotation as a binary operator, because
-        // the interpreter wraps the result of `-a` at the width of `a`. 64's `neg` line
-        // is exactly this: -(-2147483648) has to wrap to -2147483648, and without a
-        // recorded type the runtime computed it in 64 bits and printed 2147483648.
-        Expr* node = annotatable(expression);
-        if (unary->op() == "!") {
-            if (!canImplicitlyConvert(operand, Type(TypeKind::Bool))) {
-                report(*unary, "unary '!' requires a bool-compatible operand, got '" + operand.name() + "'");
-            }
-            return annotateResult(node, Type(TypeKind::Bool));
+    if (dynamic_cast<const UnaryExpr*>(&expression)) {
+        // T117d: a chain of unary nodes is walked, not recursed.
+        //
+        // The old code called inferExpr(unary->operand()) first, so !!!!!x was one
+        // stack frame per '!' (~13 KB each) and 81 terms killed the process with
+        // STATUS_STACK_OVERFLOW before codegen or the interpreter ever ran.
+        // The operand spine goes on the HEAP; walking back from the innermost
+        // node applies inferUnaryResult once per level, innermost first, which is
+        // exactly the order the recursive calls returned in.
+        std::vector<const UnaryExpr*> spine;
+        const Expr* cursor = &expression;
+        while (const auto* inner = dynamic_cast<const UnaryExpr*>(cursor)) {
+            spine.push_back(inner);
+            cursor = &inner->operand();
         }
-        if (unary->op() == "-") {
-            if (!operand.isNumeric()) {
-                report(*unary, "unary '-' requires a numeric operand, got '" + operand.name() + "'");
-            }
-            // T55 S2: the sign participates in typing, exactly as it now does in
-            // the native backend. `-2147483648` must be an i32 even though its
-            // magnitude is not; `-2147483649` must stay an i64.
-            long long negated = 0;
-            if (tryIntegerLiteralValue(*unary, negated)) {
-                const Type literalType = (negated >= -2147483648LL && negated <= 2147483647LL) ? Type(TypeKind::I32) : Type(TypeKind::I64);
-                return annotateResult(node, literalType);
-            }
-            return annotateResult(node, operand);
+        Type operand = inferExpr(*cursor);
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            operand = inferUnaryResult(*spine[index], operand);
         }
-        report(*unary, "unknown unary operator '" + unary->op() + "'");
-        return annotateResult(node, Type::unknown());
+        return operand;
     }
 
     if (const auto* array = dynamic_cast<const ArrayExpr*>(&expression)) {

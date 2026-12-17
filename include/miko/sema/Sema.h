@@ -62,6 +62,12 @@ private:
     // cannot drift apart.
     Type inferBinaryResult(const BinaryExpr& binary, Type left, Type right);
 
+    // T117d. The unary counterpart: the type a unary operator produces from an
+    // ALREADY inferred operand type, with the diagnostics and T55 annotation
+    // that belong to that decision. One helper, one place for the rules; the
+    // operand spine is walked by inferExpr's loop, not by nested calls.
+    Type inferUnaryResult(const UnaryExpr& unary, Type operand);
+
     // T55 S2. An integer literal carries a value, and a value has a range; the
     // type checker is the only place that can say so before codegen runs.
     //

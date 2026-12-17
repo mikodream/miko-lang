@@ -59,6 +59,9 @@ private:
     // which an integer result is wrapped - the interpreter does not infer types.
     static Value applyBinary(const std::string& op, const Value& left, const Value& right,
                              const std::string& resultType);
+    // T117d: the unary decision, taking an ALREADY evaluated operand. The
+    // operand spine is walked by evalExpr, so this is the only operator rule.
+    static Value applyUnary(const UnaryExpr& unary, const Value& operand);
     static std::string unquoteString(const std::string& value);
     static char unquoteChar(const std::string& value);
 
