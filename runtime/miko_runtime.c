@@ -3277,21 +3277,16 @@ char* miko_str_concat(const char* a, const char* b) {
     return out;
 }
 
-// A byte value in 0..255, not a C `char`.
-//
-// Plain `char` is signed on MSVC and on most other targets, so a UTF-8
-// continuation byte (0x80..0xFF) would come back negative. Anything that does
-// arithmetic on the result - building hex escapes, digit tables - then indexes
-// out of bounds. Strings in this language are UTF-8 byte sequences, so a byte
-// is what char_at means.
-int miko_char_at(const char* text, long long index) {
-    long long n = miko_str_len(text);
-    if (index < 0 || index >= n) {
-        fprintf(stderr, "char_at index out of range: index=%lld length=%lld text=[%.40s]\n",
-                index, n, text);
-        exit(1);
-    }
+// FFI surface for compiler/miko_runtime.miko (T95). Miko owns the bounds
+// check and the control flow; C owns only the byte fetch and the formatted
+// fatal message, which need pointer dereference and printf.
+int miko_char_at_byte(const char* text, long long index) {
     return (int)(unsigned char)text[index];
+}
+
+void miko_char_at_fail(const char* text, long long index, long long length) {
+    fprintf(stderr, "char_at index out of range: index=%lld length=%lld text=[%.40s]\n", index, length, text);
+    exit(1);
 }
 
 char* miko_substring(const char* text, long long start, long long length) {
@@ -3335,7 +3330,7 @@ char* miko_read_file(const char* path) {
 // out/p.ll works whether or not out/ exists. The compiled path has to behave the
 // same way, otherwise `miko prog.miko out\p` fails on a fresh checkout purely
 // because the output directory has not been made yet.
-static void miko_make_parent_dirs(const char* path) {
+void miko_make_parent_dirs(const char* path) {
     size_t n = strlen(path);
     if (n == 0 || n >= 4000) {
         return;
@@ -3370,20 +3365,10 @@ static void miko_make_parent_dirs(const char* path) {
     buf[last] = saved;
 }
 
-void miko_write_file(const char* path, const char* content) {
-    FILE* file = fopen(path, "wb");
-    if (!file) {
-        miko_make_parent_dirs(path);
-        file = fopen(path, "wb");
-    }
-    if (!file) {
-        fprintf(stderr, "failed to open file '%s' for writing\n", path);
-        exit(1);
-    }
-    // A managed string may legitimately contain NUL bytes (read_file of a binary
-    // file), so its length has to come from the header rather than from strlen.
-    fwrite(content, 1, (size_t)miko_str_len(content), file);
-    fclose(file);
+// FFI surface for compiler/miko_runtime.miko (T95): the fatal path needs printf.
+void miko_write_file_fail(const char* path) {
+    fprintf(stderr, "failed to open file '%s' for writing\n", path);
+    exit(1);
 }
 
 char* miko_input(void) {
@@ -3533,29 +3518,12 @@ int miko_str_cmp(const char* a, const char* b) {
     return na < nb ? -1 : 1;
 }
 
-// First byte offset at which `needle` occurs in `text`, or -1.
-//
-// Length-aware rather than strstr for the same reason as miko_str_cmp: strstr
-// stops at the first NUL in both arguments.
-long long miko_str_index_of(const char* text, const char* needle) {
-    long long n = miko_str_len(text);
-    long long m = miko_str_len(needle);
-    if (m == 0) {
-        return 0;
-    }
-    if (m > n) {
-        return -1;
-    }
-    long long last = n - m;
-    long long at = 0;
-    while (at <= last) {
-        if (text[at] == needle[0] && memcmp(text + at, needle, (size_t)m) == 0) {
-            return at;
-        }
-        at = at + 1;
-    }
-    return -1;
-}
+/* miko_str_index_of moved to compiler/miko_runtime.miko (T95). The generated
+ * module defines the symbol; this C file no longer carries the sliding window. */
+
+/* Implemented in compiler/miko_runtime.miko (T95); the generated module defines
+ * the symbol, so this TU only needs the prototype for miko_str_contains below. */
+long long miko_str_index_of(const char* text, const char* needle);
 
 int miko_str_contains(const char* text, const char* needle) {
     return miko_str_index_of(text, needle) >= 0;

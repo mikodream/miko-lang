@@ -40,6 +40,15 @@ main_ll
     return names;
 }
 
+// T95 runtime functions are Miko source. They must be emitted with bare names
+// (no `Module` header), because the generated IR calls @miko_char_at directly.
+fn runtime_functions_ast(): string {
+    let path = "compiler/miko_runtime.miko";
+    let source = read_file(path);
+    let stream = lexer.lex(source);
+    return parser.parse_program(stream);
+}
+
 fn module_at(list: string, index: i64): string {
     let i: i64 = 0;
     let k: i64 = 0;
@@ -102,7 +111,7 @@ fn main(): i32 {
     write_file(prefix + ".sema", checked);
     print("semantic analysis done");
 
-    let ir = codegen_ll.generate_ir(tree);
+    let ir = codegen_ll.generate_ir(runtime_functions_ast() + tree);
     write_file(prefix + ".ll", ir);
     print("wrote " + prefix + ".ll");
     return 0;
