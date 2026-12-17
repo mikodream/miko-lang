@@ -1,0 +1,16 @@
+// H4: mixed text through upper()/lower() — code point walk, not a byte walk.
+// Expected values are the .NET 10.0.11 Unicode 16.0 oracle. The accented rows are
+// red before the change; the CJK rows are unchanged (ASCII in CJK text must pass).
+import core.string as string;
+
+fn main() {
+    print("upper_hello_world=" + to_string_bool(string.upper("héllo wörld") == "HÉLLO WÖRLD"));
+    print("lower_hello_world=" + to_string_bool(string.lower("HÉLLO WÖRLD") == "héllo wörld"));
+    print("upper_cjk_abc=" + to_string_bool(string.upper("中文abc") == "中文ABC"));
+    print("upper_hello_count=" + to_string_i64(string.utf8_char_count(string.upper("héllo"))));
+    print("upper_hello_len=" + to_string_i64(len(string.upper("héllo"))));
+    print("upper_privet=" + to_string_bool(string.upper("привет") == "ПРИВЕТ"));
+    print("lower_privet=" + to_string_bool(string.lower("ПРИВЕТ") == "привет"));
+    print("upper_mixed_len=" + to_string_i64(len(string.upper("héllo wörld"))));
+    print("upper_mixed_count=" + to_string_i64(string.utf8_char_count(string.upper("héllo wörld"))));
+}

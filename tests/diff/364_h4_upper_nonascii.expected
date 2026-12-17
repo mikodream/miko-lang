@@ -1,0 +1,10 @@
+[backends=interp,cpp-llvm,self-llvm]
+upper_e_acute_is_E=true
+upper_y_diaeresis_is_Y=true
+upper_micro_is_Mu=true
+upper_alpha_is_Alpha=true
+upper_cyrillic_de_is_DE=true
+upper_deseret_is_cap=true
+upper_ascii_control=true
+upper_e_acute_len=2
+upper_e_acute_count=1

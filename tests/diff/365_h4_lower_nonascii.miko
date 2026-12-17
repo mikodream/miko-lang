@@ -1,0 +1,18 @@
+// H4: lower() is Unicode SIMPLE case mapping over code points (Unicode 16.0).
+// Expected values are the .NET 10.0.11 Rune.ToLowerInvariant oracle.
+import core.string as string;
+
+fn main() {
+    print("lower_E_acute_is_e=" + to_string_bool(string.lower("É") == "é"));
+    print("lower_Y_diaeresis_is_y=" + to_string_bool(string.lower("Ÿ") == "ÿ"));
+    // U+039C simple lower is U+03BC GREEK SMALL MU, not U+00B5 MICRO SIGN —
+    // the mapping is not always an inverse pair (up: U+00B5 -> U+039C).
+    print("lower_Mu_is_mu=" + to_string_bool(string.lower("Μ") == "μ"));
+    print("lower_Alpha_is_alpha=" + to_string_bool(string.lower("Α") == "α"));
+    print("lower_DE_is_de=" + to_string_bool(string.lower("Д") == "д"));
+    print("lower_deseret_is_small=" + to_string_bool(string.lower("𐐀") == "𐐨"));
+    print("lower_SS_is_ss=" + to_string_bool(string.lower("ẞ") == "ß"));
+    print("lower_ascii_control=" + to_string_bool(string.lower("ABC") == "abc"));
+    print("lower_E_acute_len=" + to_string_i64(len(string.lower("É"))));
+    print("lower_E_acute_count=" + to_string_i64(string.utf8_char_count(string.lower("É"))));
+}

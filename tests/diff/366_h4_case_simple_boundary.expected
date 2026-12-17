@@ -1,0 +1,13 @@
+[backends=interp,cpp-llvm,self-llvm]
+upper_ss_stays_ss=true
+upper_ss_len=2
+upper_ss_count=1
+upper_ligature_stays=true
+upper_strasse=true
+lower_OS_is_omicron_sigma=true
+to_upper_0130=304
+to_lower_0130=304
+to_upper_0131=305
+to_upper_01f0=496
+upper_sigma_final=true
+lower_sigma=true

@@ -1,0 +1,23 @@
+// H4 ASCII control: every row here is identical before and after the change, so it
+// has no discriminating power. It is the T110 calibration control, not the evidence.
+// It pins the old ASCII answer (including the no-off-by-one boundary rows).
+import core.string as string;
+
+fn main() {
+    print("upper_abc=" + to_string_bool(string.upper("abc") == "ABC"));
+    print("upper_MiKo=" + to_string_bool(string.upper("MiKo") == "MIKO"));
+    print("lower_ABC=" + to_string_bool(string.lower("ABC") == "abc"));
+    print("lower_MiKo=" + to_string_bool(string.lower("MiKo") == "miko"));
+    print("upper_empty=" + to_string_bool(string.upper("") == ""));
+    print("upper_a=" + to_string_bool(string.upper("a") == "A"));
+    print("upper_z=" + to_string_bool(string.upper("z") == "Z"));
+    print("upper_at=" + to_string_bool(string.upper("@") == "@"));
+    print("upper_bracket=" + to_string_bool(string.upper("[") == "["));
+    print("upper_brace=" + to_string_bool(string.upper("{") == "{"));
+    print("lower_A=" + to_string_bool(string.lower("A") == "a"));
+    print("lower_Z=" + to_string_bool(string.lower("Z") == "z"));
+    print("lower_at=" + to_string_bool(string.lower("@") == "@"));
+    print("lower_brace=" + to_string_bool(string.lower("{") == "{"));
+    print("upper_abc_len=" + to_string_i64(len(string.upper("abc"))));
+    print("upper_abc_count=" + to_string_i64(string.utf8_char_count(string.upper("abc"))));
+}

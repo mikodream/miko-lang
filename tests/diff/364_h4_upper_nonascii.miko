@@ -1,0 +1,18 @@
+// H4: upper() is Unicode SIMPLE case mapping over code points (Unicode 16.0).
+// Expected values are the .NET 10.0.11 Rune.ToUpperInvariant oracle, not read off
+// the implementation. The first six rows are discriminating: before H4 every one
+// was the ASCII-only no-op. y-diaeresis and micro are outside T106's 61-of-468
+// "lead byte same, trail -0x20" near-fix; the Deseret row is astral.
+import core.string as string;
+
+fn main() {
+    print("upper_e_acute_is_E=" + to_string_bool(string.upper("é") == "É"));
+    print("upper_y_diaeresis_is_Y=" + to_string_bool(string.upper("ÿ") == "Ÿ"));
+    print("upper_micro_is_Mu=" + to_string_bool(string.upper("µ") == "Μ"));
+    print("upper_alpha_is_Alpha=" + to_string_bool(string.upper("α") == "Α"));
+    print("upper_cyrillic_de_is_DE=" + to_string_bool(string.upper("д") == "Д"));
+    print("upper_deseret_is_cap=" + to_string_bool(string.upper("𐐨") == "𐐀"));
+    print("upper_ascii_control=" + to_string_bool(string.upper("abc") == "ABC"));
+    print("upper_e_acute_len=" + to_string_i64(len(string.upper("é"))));
+    print("upper_e_acute_count=" + to_string_i64(string.utf8_char_count(string.upper("é"))));
+}

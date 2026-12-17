@@ -1,0 +1,11 @@
+[backends=interp,cpp-llvm,self-llvm]
+lower_E_acute_is_e=true
+lower_Y_diaeresis_is_y=true
+lower_Mu_is_mu=true
+lower_Alpha_is_alpha=true
+lower_DE_is_de=true
+lower_deseret_is_small=true
+lower_SS_is_ss=true
+lower_ascii_control=true
+lower_E_acute_len=2
+lower_E_acute_count=1

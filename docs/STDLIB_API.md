@@ -22,7 +22,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | 能力 | interp | cpp-llvm | self-llvm | 说明 |
 |---|---|---|---|---|
 | `core.math` 全部函数 | ✓ | ✓ | ✓ | interp 有值断言（`examples-gate` 跑 `std_math`）；**cpp/self 只有"能编译"**，见下节 |
-| `core.string` 标量函数（23/25） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译"。**分母 25 是 `string.miko` 的 `pub fn` 实数**（含 `split`/`join` 两个 vec 函数，故标量是 23）；旧文本写 20/22 是过期读数 |
+| `core.string` 标量函数（30/32） | ✓ | ✓ | ✓ | 见下节；interp 有值断言，cpp/self 多为"能编译"。**分母 32 是 `string.miko` 的 `pub fn` 实数**（含 `split`/`join` 两个 vec 函数，故标量是 30）；旧文本写 20/22 是过期读数 |
 | `core.string.pad_start` / `pad_end` | ✓ | ✓ | ✓ | **`width` 的单位是码点，不是字节**。三引擎**值断言**在 `tests/diff/97`（判别）+ `98`（ASCII 对照）+ `99`（不变量），**逐字节比对**，不是只断言能编译。单位语义见下方「单位表」 |
 | `core.string.split` / `join` | ✓ | ✓ | ✗ | 依赖 `vec<T>` |
 | `core.collections` 全部函数（18） | ✓ | ✓ | ✗ | **整个模块建立在 `vec` 上**：`StringMap` 是 `vec<string>` 两个字段，`IntMap` 是 `vec<string>` + `vec<i64>`。self 上实测 exit 1（`vec<T> is not supported by the LLVM IR backend`），不是只有 `map_keys` 受影响 |
@@ -55,6 +55,7 @@ Miko 有三个执行引擎，它们对同一个标准库的支持**不相同**�
 | **`trim(s)` / `trim_start(s)` / `trim_end(s)`** | **码点**（分类单位） | 两端剥到第一个非空白 | 同左 | 剪的是**码点**；空格集合是 Unicode `White_Space`。见 §"`is_space_char` 的语义变更" |
 | **`is_space_char(cp)`** | **码点**（参数语义，H3 起） | — | — | **参数是码点，不是字节。`char_at` 的返回值不能直接传进来** |
 | `code_point(s, at)` / `code_point_advance(s, at)` | **入参字节 / 出参码点 或 字节** | — | — | H5 起。`at` 与 `char_at` 同为**字节**索引；`code_point` 出码点，`code_point_advance` 出下一个**字节**索引。见 §"分类的单位" |
+| **`upper(s)` / `lower(s)`** | **码点**（逐码点） | `HÉLLO`（H4 起；旧为 ASCII-only） | `ABC` | Unicode **simple** 1:1 大小写映射；`to_upper(cp)` / `to_lower(cp)` 是逐码点入口。见 §"大小写映射" |
 | `split` / `join` / `replace` / `index_of` 等 | 字节（只做整串匹配，不切割字符） | — | — | 多字节序列要么整体匹配要么整体不匹配，对 UTF-8 透明 |
 
 ### `split` 不吸收 `\r`，`trim_end` 吸收（H7）
@@ -246,6 +247,42 @@ fn is_ident_start(cp: i64): bool {
 
 守护：`tests/diff/351_h5_classify_units`、`361_t112_is_letter_boundaries`、`362_t112_is_letter_astral`、`363_t112_letter_vs_alpha_char`（均为 `[backends=interp,cpp-llvm,self-llvm]`，vec-free，三引擎值断言；361/362 的期望值来自 .NET 10 Unicode 16.0 oracle）。
 
+### 大小写映射：`upper` / `lower` 是 Unicode **simple** 映射（H4）
+
+> **`upper(s)` / `lower(s)` — Unicode simple (1:1) case mapping.** Each code point of `s` is
+> mapped using Unicode 16.0's simple uppercase / lowercase mapping (the `System.Text.Rune` table:
+> `Rune.ToUpperInvariant` / `Rune.ToLowerInvariant`), then re-encoded with
+> `to_string_code_point`. Same source: .NET 10.0.11, as T112.
+>
+> **Simple, not full.** There is no multi-code-point expansion and no context or locale rule:
+> `upper("ß") == "ß"` (not `SS`), `upper("ﬁ") == "ﬁ"` (not `FI`), `upper("straße") == "STRAßE"`,
+> `lower("ΟΣ") == "οσ"` (not final sigma), `to_upper(0x0130) == 0x0130`. These are boundaries,
+> asserted by tests.
+>
+> **A mapping can move a byte.** Naive rules ("lead byte same, trailing byte −0x20") cover 61 of
+> 468 two-byte mappings (13%); `ÿ → Ÿ` (U+00FF → U+0178, lead byte changes) and `µ → Μ`
+> (U+00B5 → U+039C) are outside them. The table covers all 1449 upper / 1432 lower mappings.
+>
+> `to_upper(cp: i64): i64` / `to_lower(cp: i64): i64` — the same mapping at a code point.
+> They return the mapped code point, or `cp` when there is no mapping. `cp < 0`,
+> `cp > 0x10FFFF` and surrogate U+D800..U+DFFF come back unchanged (like `is_letter` returns
+> false for them); these helpers do not throw.
+
+**数据与成本，实测。** .NET 10.0.11（Unicode 16.0，与 `is_letter` 同一 oracle）全量扫描
+0..0x10FFFF：upper 1449 个映射 / 683 个 constant-delta 区间（BMP 1189 + 星形平面 260；623 负 / 60 正），
+lower 1432 / 667（BMP 1172 + 260；62 负 / 605 正）。每区间一个 i64 记录
+`(lo * 2097152 + hi) * 131072 + (delta + 65536)`，按 T112 的 170 项数组上限切成 5+4 个
+函数局部数组做二分查找（实测 IR 无 `__chkstk`，`clang -c` 两引擎 VALID）。全量求和与
+oracle 一致：`sumU=620504129105 cntU=1449`、`sumL=620509566939 cntL=1432`。
+`upper`/`lower` 用现有结构解码器 `code_point_step`/`code_point_at`（不新增校验）；映射为自身时用
+`substring(text, i, step)` 原样拷贝原字节，不经过重编码。非法 UTF-8 内容照旧未定义
+（与 `is_valid_utf8` 的边界一致）。
+
+守护：`tests/diff/364_h4_upper_nonascii`、`365_h4_lower_nonascii`（判别）、
+`366_h4_case_simple_boundary`（simple 边界）、`367_h4_case_point_helpers`（`to_upper`/`to_lower`
+越界/代理项不抛错）、`368_h4_case_ascii_control`（ASCII 对照，改前改后同值，不具判别力）、
+`369_h4_case_mixed_text`（混合文本）。均 `[backends=interp,cpp-llvm,self-llvm]`。
+
 **`pad` 的 `width` 与 `len()` 不是同一单位，这是可执行的断言，不是说法。** `tests/diff/97_pad_width_codepoints` 在同一行同时断言两个数：
 
 ```
@@ -335,12 +372,12 @@ U+3000           (12288)      IDEOGRAPHIC SPACE
 | `cpp-llvm` | 少得多 | 仅 `tests/diff` 中声明 cpp 的用例 | 输出相等；`examples-gate` 与 `tests/stdlib` 只证明能编译，**不计入** |
 | `self-llvm` | 最少 | 同上 | 同上；`vec` 一系整体不可用 |
 
-按"被**真实调用**过"统计导出函数（只算调用，不算注释里提到的名字）。来源 = `tests/diff` + `tests/stdlib` + `examples` + `packages`，**2026-12-14 由 `tools/stdlib-depmap.ps1` 重算**（旧文本的 `52/59` 与 `7` 是 2026-11-30 读数，分母已过期）：
+按"被**真实调用**过"统计导出函数（只算调用，不算注释里提到的名字）。来源 = `tests/diff` + `tests/stdlib` + `examples` + `packages`，**2026-12-17 由 `tools/stdlib-depmap.ps1` 重算**（旧文本的 `52/59` 与 `7` 是 2026-11-30 读数，分母已过期）：
 
 ```
-导出函数总数：62          （collections 18 + io 3 + math 16 + string 25）
-有真实调用  ：56 / 62
-无真实调用  ： 6 / 62
+导出函数总数：69          （collections 18 + io 3 + math 16 + string 32）
+有真实调用  ：63 / 69
+无真实调用  ： 6 / 69
   collections.int_map_has、collections.int_map_remove、collections.map_keys
   io.eprint_line、string.is_space_char、string.string_eq
 ```

@@ -1,0 +1,17 @@
+[backends=interp,cpp-llvm,self-llvm]
+upper_abc=true
+upper_MiKo=true
+lower_ABC=true
+lower_MiKo=true
+upper_empty=true
+upper_a=true
+upper_z=true
+upper_at=true
+upper_bracket=true
+upper_brace=true
+lower_A=true
+lower_Z=true
+lower_at=true
+lower_brace=true
+upper_abc_len=3
+upper_abc_count=3

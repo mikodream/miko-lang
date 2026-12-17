@@ -250,6 +250,10 @@ function Get-ProbeSpecs {
         # T112: a BMP letter (CJK U+4E2D). ASCII would pass even a broken table, so the
         # probe deliberately asks a question only the real table answers.
         @('string', 'is_letter', '20013', 'bool'),
+        # H4: non-ASCII code points (U+00E9, U+00C9) so the probe goes through the
+        # simple case table on both engines instead of the ASCII fast path.
+        @('string', 'to_upper', '233', 'i64'),
+        @('string', 'to_lower', '201', 'i64'),
         @('string', 'code_point', '"ab", 0', 'i64'),
         @('string', 'code_point_advance', '"ab", 0', 'i64'),
         @('string', 'line_count', '"a\nb"', 'i64'),

@@ -1,0 +1,10 @@
+[backends=interp,cpp-llvm,self-llvm]
+upper_hello_world=true
+lower_hello_world=true
+upper_cjk_abc=true
+upper_hello_count=5
+upper_hello_len=6
+upper_privet=true
+lower_privet=true
+upper_mixed_len=13
+upper_mixed_count=11

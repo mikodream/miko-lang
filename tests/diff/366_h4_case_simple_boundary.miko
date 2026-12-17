@@ -1,0 +1,20 @@
+// H4 boundary: the mapping is SIMPLE 1:1 only, not Unicode full case mapping.
+// No SpecialCasing expansion, no context-sensitive rule, no locale rule.
+// These rows are the "our statement of fact has expired" guard: if someone later
+// adds full casing, they turn red instead of passing silently.
+import core.string as string;
+
+fn main() {
+    print("upper_ss_stays_ss=" + to_string_bool(string.upper("ß") == "ß"));
+    print("upper_ss_len=" + to_string_i64(len(string.upper("ß"))));
+    print("upper_ss_count=" + to_string_i64(string.utf8_char_count(string.upper("ß"))));
+    print("upper_ligature_stays=" + to_string_bool(string.upper("ﬁ") == "ﬁ"));
+    print("upper_strasse=" + to_string_bool(string.upper("straße") == "STRAßE"));
+    print("lower_OS_is_omicron_sigma=" + to_string_bool(string.lower("ΟΣ") == "οσ"));
+    print("to_upper_0130=" + to_string_i64(string.to_upper(304)));
+    print("to_lower_0130=" + to_string_i64(string.to_lower(304)));
+    print("to_upper_0131=" + to_string_i64(string.to_upper(305)));
+    print("to_upper_01f0=" + to_string_i64(string.to_upper(496)));
+    print("upper_sigma_final=" + to_string_bool(string.upper("ς") == "Σ"));
+    print("lower_sigma=" + to_string_bool(string.lower("Σ") == "σ"));
+}
