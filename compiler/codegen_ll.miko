@@ -4881,12 +4881,29 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare void @miko_gc_register_root_range(ptr, i64)\n");
     out = append_str(out, "declare void @miko_seed_i64(i64)\n");
     out = append_str(out, "declare i64 @miko_rand_i64()\n");
+    // T95b: miko_to_string_bool and miko_str_contains are defined by
+    // compiler/miko_runtime.miko, which every driver splices in ahead of the
+    // program module, so this backend must NOT declare them as well. The self
+    // backend calls both; the C++ backend lowers to_string_bool inline with a
+    // select and simply carries the spliced definition unused, which is
+    // harmless. Declaring either here conflicts with that definition - measured
+    // in the C++ backend: "error: function 'miko_to_string_bool' is already
+    // declared"; in the self backend the same collision reaches clang as
+    // "invalid redefinition of function".
+    //
+    // miko_to_string_i64 stays declared AND stays in C: moving it changed the GC
+    // allocation contract 39_gc_counters and 270_t105_global_string_across_gc
+    // pin (one block of 56 + len + 1), and Miko's incremental string building
+    // cannot reproduce it. miko_to_string_char stays declared for the same
+    // reason it stays in C - its single byte needs the to_string_char builtin,
+    // which lowers to this same symbol. miko_str_to_i64 stays declared because
+    // parsing needs a zext i32 to i64, which vec-ir-check.ps1 forbids.
+    // miko_to_string_code_point stays declared for the same reason - it is still
+    // the C UTF-8 encoder T107 added.
     out = append_str(out, "declare ptr @miko_to_string_i64(i64)\n");
-    out = append_str(out, "declare ptr @miko_to_string_bool(i32)\n");
     out = append_str(out, "declare ptr @miko_to_string_char(i32)\n");
     out = append_str(out, "declare ptr @miko_to_string_code_point(i64)\n");
     out = append_str(out, "declare i64 @miko_str_to_i64(ptr)\n");
-    out = append_str(out, "declare i32 @miko_str_contains(ptr, ptr)\n");
     out = append_str(out, "declare void @miko_print_f64(double)\n");
     out = append_str(out, "declare ptr @miko_to_string_f64(double)\n");
     out = append_str(out, "declare double @miko_str_to_f64(ptr)\n");

@@ -1,0 +1,17 @@
+// T95b negative control for miko_to_string_bool.
+//
+// The value is copied into a managed string, not returned as a bare literal:
+// len(to_string_bool(true)) reads the string header, and a bare literal has
+// none. This is the exact trap the C function it replaces documented - it used
+// miko_str_adopt for that reason. The 4 asserts that header length. Nonzero is
+// true, zero is false, exactly as the C `int` parameter meant it.
+fn main() {
+    print(to_string_bool(true));
+    print(to_string_bool(false));
+    print(to_string_i64(len(to_string_bool(true))));
+    print(to_string_i64(len(to_string_bool(false))));
+    let n: i32 = 0;
+    print(to_string_bool(n != 0));
+    let p: i32 = 1;
+    print(to_string_bool(p != 0));
+}

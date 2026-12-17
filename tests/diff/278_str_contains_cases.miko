@@ -1,0 +1,15 @@
+// T95b negative control for miko_str_contains.
+//
+// The empty needle is a prefix of every string (str_index_of returns 0 for it),
+// a needle longer than the text cannot occur, and an exact match is a match.
+// These are the three shapes where a naive sliding-window implementation
+// disagrees with the length-aware one.
+fn main() {
+    print(to_string_bool(str_contains("hello", "ell")));
+    print(to_string_bool(str_contains("hello", "xyz")));
+    print(to_string_bool(str_contains("", "")));
+    print(to_string_bool(str_contains("abc", "")));
+    print(to_string_bool(str_contains("abc", "abcd")));
+    print(to_string_bool(str_contains("abc", "abc")));
+    print(to_string_bool(str_contains("hello", "hello")));
+}
