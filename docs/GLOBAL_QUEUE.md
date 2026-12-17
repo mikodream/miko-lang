@@ -6,13 +6,13 @@
 
 ---
 
-## 一、基线（2026-12-14，**集成完成 `6d43b7f`**）
+## 一、基线（2026-12-17，**HEAD `879cebc`**，T107+T112+T117b+T95 已合入）
 
 | 维度 | 事实 | 证据 |
 |---|---|---|
-| difftest | **160 用例（tests/diff 149 + examples 11）**。基线是**抽样**：本轮在同一棵树上实测到 156/2/2（三次）**也**实测到 158/2/0（frontend2 两次）—— 差在 `43`/`47` 两条 T84 flake（§T84_2）。**唯一读错的是我上一版的「145 用例」：158+2=160。** | `tools/difftest.ps1` |
-| 自举定点 | `9cad833e2e8012a2`，gen1 == gen2 == gen3 | `tools/bootstrap.ps1` |
-| T111 | **411 module-local 调用 / 0 未定义** | 30 秒，无需链接 |
+| difftest | **172 用例（tests/diff 161 + examples 11）**：**168 pass / 2 known / 2 fail**（两次同；2 fail = 43/47 T84 flake）。**基线是抽样** —— 同树亦见过 158/2/0 与 156/2/2 | `tools/difftest.ps1` |
+| 自举定点 | `4743717dae8d7ea8`，gen1 == gen2 == gen3 | `tools/bootstrap.ps1` |
+| T111 | **412 module-local 调用 / 0 未定义** | 30 秒，无需链接 |
 | **集成** | **四团队 26 提交全部合入主线** | `docs/INTEGRATION_COMPLETE.md` |
 
 **四条分支的产出在一个程序里共存且正确**：
@@ -159,3 +159,4 @@ T81、T82、T100、T103、T109、T110(vec_pop)、T115、T78、T88（三阶段）
 - `--opt` 默认 **0**，`miko-link.bat` 默认 **`-O2`**。
 - **主分支是 `publish`，不是 `main`**（`main` 停在 `b04c217`/0.4.0，落后 65 个提交）。
 - 对照工具链：`go 1.25.6` / `rustc 1.98.0` / `gcc 15.2.0` / `clang 22.1.8` / `.NET 10.0.16`（Unicode 16.0）。
+
