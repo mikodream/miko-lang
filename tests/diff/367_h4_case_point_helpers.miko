@@ -1,0 +1,28 @@
+// H4: to_upper(cp) / to_lower(cp) are the per-code-point form of the same table.
+// They answer a code point, not a byte, and return cp unchanged when there is no
+// mapping, when cp is out of 0..0x10FFFF, or when it is a surrogate (no throw).
+// Decimals for the hex named in comments: 0x10400=66560, 0x10428=66600,
+// 0xAB70=43888, 0x13A0=5024, 0x10D0=4304, 0x1C90=7312.
+import core.string as string;
+
+fn main() {
+    print("to_upper_a=" + to_string_bool(string.to_upper(97) == 65));
+    print("to_lower_A=" + to_string_bool(string.to_lower(65) == 97));
+    print("to_upper_e_acute=" + to_string_bool(string.to_upper(233) == 201));
+    print("to_lower_E_acute=" + to_string_bool(string.to_lower(201) == 233));
+    print("to_upper_deseret=" + to_string_bool(string.to_upper(66600) == 66560));
+    print("to_lower_deseret=" + to_string_bool(string.to_lower(66560) == 66600));
+    print("to_upper_ab70=" + to_string_bool(string.to_upper(43888) == 5024));
+    print("to_upper_10d0=" + to_string_bool(string.to_upper(4304) == 7312));
+    print("to_upper_ss_unchanged=" + to_string_bool(string.to_upper(223) == 223));
+    print("to_upper_A_unchanged=" + to_string_bool(string.to_upper(65) == 65));
+    print("to_upper_zero=" + to_string_bool(string.to_upper(0) == 0));
+    print("to_upper_neg=" + to_string_bool(string.to_upper(-1) == -1));
+    print("to_upper_above=" + to_string_bool(string.to_upper(1114112) == 1114112));
+    print("to_upper_surrogate_lo=" + to_string_bool(string.to_upper(55296) == 55296));
+    print("to_upper_surrogate_hi=" + to_string_bool(string.to_upper(57343) == 57343));
+    print("to_upper_last=" + to_string_bool(string.to_upper(1114111) == 1114111));
+    print("to_lower_neg=" + to_string_bool(string.to_lower(-1) == -1));
+    print("to_lower_above=" + to_string_bool(string.to_lower(1114112) == 1114112));
+    print("to_lower_surrogate=" + to_string_bool(string.to_lower(55296) == 55296));
+}

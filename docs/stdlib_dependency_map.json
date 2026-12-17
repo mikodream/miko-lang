@@ -58,21 +58,21 @@
   ],
   "summary": {
     "cpp-llvm": {
-      "exports": 67,
-      "available": 67,
+      "exports": 69,
+      "available": 69,
       "unavailable": 0,
       "transitively_pure": 18,
       "impure_libc_only": 1,
-      "impure_own_only": 38,
-      "impure_both": 10
+      "impure_own_only": 36,
+      "impure_both": 14
     },
     "self-llvm": {
-      "exports": 67,
-      "available": 62,
+      "exports": 69,
+      "available": 64,
       "unavailable": 5,
       "transitively_pure": 16,
       "impure_libc_only": 0,
-      "impure_own_only": 46,
+      "impure_own_only": 48,
       "impure_both": 0
     }
   },
@@ -2523,10 +2523,6 @@
       "reason_id": null,
       "direct_c": [
         {
-          "sym": "miko_char_at",
-          "surface": "own-runtime"
-        },
-        {
           "sym": "miko_str_concat",
           "surface": "own-runtime"
         },
@@ -2535,13 +2531,29 @@
           "surface": "own-runtime"
         },
         {
-          "sym": "miko_to_string_char",
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
       "trans_c": [
         {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
           "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_runtime_error",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
           "surface": "own-runtime"
         },
         {
@@ -2553,15 +2565,27 @@
           "surface": "own-runtime"
         },
         {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
           "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
       "pure": false,
-      "reaches_libc": false,
+      "reaches_libc": true,
       "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
+        "tests/diff/365_h4_lower_nonascii.miko",
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/368_h4_case_ascii_control.miko",
+        "tests/diff/369_h4_case_mixed_text.miko",
         "tests/diff/48_std_string_case.miko"
       ]
     },
@@ -2573,10 +2597,6 @@
       "reason_id": null,
       "direct_c": [
         {
-          "sym": "miko_char_at",
-          "surface": "own-runtime"
-        },
-        {
           "sym": "miko_str_concat",
           "surface": "own-runtime"
         },
@@ -2585,7 +2605,11 @@
           "surface": "own-runtime"
         },
         {
-          "sym": "miko_to_string_char",
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
@@ -2595,6 +2619,14 @@
           "surface": "own-runtime"
         },
         {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
           "sym": "miko_str_concat",
           "surface": "own-runtime"
         },
@@ -2603,7 +2635,15 @@
           "surface": "own-runtime"
         },
         {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
           "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
@@ -2612,6 +2652,10 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
+        "tests/diff/365_h4_lower_nonascii.miko",
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/368_h4_case_ascii_control.miko",
+        "tests/diff/369_h4_case_mixed_text.miko",
         "tests/diff/48_std_string_case.miko"
       ]
     },
@@ -3559,6 +3603,98 @@
     },
     {
       "module": "core.string",
+      "function": "to_lower",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [],
+      "trans_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_runtime_error",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": true,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/367_h4_case_point_helpers.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "to_lower",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [],
+      "trans_c": [
+        {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/367_h4_case_point_helpers.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "to_upper",
+      "engine": "cpp-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [],
+      "trans_c": [
+        {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
+          "sym": "miko_runtime_error",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": true,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/367_h4_case_point_helpers.miko"
+      ]
+    },
+    {
+      "module": "core.string",
+      "function": "to_upper",
+      "engine": "self-llvm",
+      "available": true,
+      "reason_id": null,
+      "direct_c": [],
+      "trans_c": [
+        {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        }
+      ],
+      "pure": false,
+      "reaches_libc": false,
+      "reaches_own_runtime": true,
+      "consumers_external": [
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/367_h4_case_point_helpers.miko"
+      ]
+    },
+    {
+      "module": "core.string",
       "function": "trim",
       "engine": "cpp-llvm",
       "available": true,
@@ -3831,10 +3967,6 @@
       "reason_id": null,
       "direct_c": [
         {
-          "sym": "miko_char_at",
-          "surface": "own-runtime"
-        },
-        {
           "sym": "miko_str_concat",
           "surface": "own-runtime"
         },
@@ -3843,13 +3975,29 @@
           "surface": "own-runtime"
         },
         {
-          "sym": "miko_to_string_char",
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
       "trans_c": [
         {
+          "sym": "llvm.memcpy.p0.p0.i64",
+          "surface": "libc"
+        },
+        {
           "sym": "miko_char_at",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_runtime_error",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
           "surface": "own-runtime"
         },
         {
@@ -3861,15 +4009,27 @@
           "surface": "own-runtime"
         },
         {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
           "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
       "pure": false,
-      "reaches_libc": false,
+      "reaches_libc": true,
       "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
+        "tests/diff/364_h4_upper_nonascii.miko",
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/368_h4_case_ascii_control.miko",
+        "tests/diff/369_h4_case_mixed_text.miko",
         "tests/diff/48_std_string_case.miko",
         "tests/diff/49_std_string_upper.miko"
       ]
@@ -3882,10 +4042,6 @@
       "reason_id": null,
       "direct_c": [
         {
-          "sym": "miko_char_at",
-          "surface": "own-runtime"
-        },
-        {
           "sym": "miko_str_concat",
           "surface": "own-runtime"
         },
@@ -3894,7 +4050,11 @@
           "surface": "own-runtime"
         },
         {
-          "sym": "miko_to_string_char",
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
@@ -3904,6 +4064,14 @@
           "surface": "own-runtime"
         },
         {
+          "sym": "miko_runtime_fail",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_str_cmp",
+          "surface": "own-runtime"
+        },
+        {
           "sym": "miko_str_concat",
           "surface": "own-runtime"
         },
@@ -3912,7 +4080,15 @@
           "surface": "own-runtime"
         },
         {
+          "sym": "miko_substring",
+          "surface": "own-runtime"
+        },
+        {
           "sym": "miko_to_string_char",
+          "surface": "own-runtime"
+        },
+        {
+          "sym": "miko_to_string_code_point",
           "surface": "own-runtime"
         }
       ],
@@ -3921,6 +4097,10 @@
       "reaches_own_runtime": true,
       "consumers_external": [
         "examples/std_string.miko",
+        "tests/diff/364_h4_upper_nonascii.miko",
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/368_h4_case_ascii_control.miko",
+        "tests/diff/369_h4_case_mixed_text.miko",
         "tests/diff/48_std_string_case.miko",
         "tests/diff/49_std_string_upper.miko"
       ]
@@ -3962,7 +4142,16 @@
         "tests/diff/101_h3_trim_space_set.miko",
         "tests/diff/102_h3_trim_ascii_control.miko",
         "tests/diff/103_h3_trim_invariants.miko",
+        "tests/diff/204_to_string_code_point_bmp.miko",
+        "tests/diff/205_to_string_code_point_astral.miko",
+        "tests/diff/209_to_string_code_point_boundaries.miko",
+        "tests/diff/211_to_string_char_unchanged.miko",
         "tests/diff/351_h5_classify_units.miko",
+        "tests/diff/364_h4_upper_nonascii.miko",
+        "tests/diff/365_h4_lower_nonascii.miko",
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/368_h4_case_ascii_control.miko",
+        "tests/diff/369_h4_case_mixed_text.miko",
         "tests/diff/55_utf8_validate_v0_structural_only.miko",
         "tests/diff/97_pad_width_codepoints.miko",
         "tests/diff/98_pad_width_ascii_control.miko",
@@ -4006,7 +4195,16 @@
         "tests/diff/101_h3_trim_space_set.miko",
         "tests/diff/102_h3_trim_ascii_control.miko",
         "tests/diff/103_h3_trim_invariants.miko",
+        "tests/diff/204_to_string_code_point_bmp.miko",
+        "tests/diff/205_to_string_code_point_astral.miko",
+        "tests/diff/209_to_string_code_point_boundaries.miko",
+        "tests/diff/211_to_string_char_unchanged.miko",
         "tests/diff/351_h5_classify_units.miko",
+        "tests/diff/364_h4_upper_nonascii.miko",
+        "tests/diff/365_h4_lower_nonascii.miko",
+        "tests/diff/366_h4_case_simple_boundary.miko",
+        "tests/diff/368_h4_case_ascii_control.miko",
+        "tests/diff/369_h4_case_mixed_text.miko",
         "tests/diff/55_utf8_validate_v0_structural_only.miko",
         "tests/diff/97_pad_width_codepoints.miko",
         "tests/diff/98_pad_width_ascii_control.miko",
