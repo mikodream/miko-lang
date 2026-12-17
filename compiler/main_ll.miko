@@ -28,6 +28,23 @@ import "type.miko" as types;
 import "codegen_ll.miko" as codegen_ll;
 import "token.miko" as token;
 
+// T95 runtime functions, written in Miko. No `Module` header: the definitions
+// must keep their bare C names so the builtin call sites keep resolving to
+// @miko_char_at / @miko_write_file / @miko_str_index_of without a second
+// lowering table. Parsed fresh every time so a compiler built from these
+// sources cannot drift away from the runtime source it ships.
+fn runtime_functions_ast(): string {
+    let path = "compiler/miko_runtime.miko";
+    let source = read_file(path);
+    let stream = lexer.lex(source);
+    let bad_token = token.first_invalid(stream);
+    if bad_token != "" {
+        report_error(source, path, bad_token);
+        exit(1);
+    }
+    return parser.parse_program(stream);
+}
+
 // The modules that make up the compiler itself, in dependency order.
 // A comma-separated module list from the command line lets a subset of the
 // compiler be built in isolation while debugging. Flags (anything starting with
@@ -4826,7 +4843,7 @@ fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32
         return 1;
     }
     let imported = gathered.text;
-    let ir = codegen_ll.generate_ir(imported + "Module " + "program" + "\n" + tree, source_path);
+    let ir = codegen_ll.generate_ir(runtime_functions_ast() + imported + "Module " + "program" + "\n" + tree, source_path);
     write_file(output_prefix + ".ll", ir);
     if want_exe {
         let status = link_executable(output_prefix);
@@ -4894,7 +4911,7 @@ fn compile_self_to(prefix: string): i32 {
     // the debug info depend on where the caller writes its output - which broke the
     // bootstrap fixed point, since gen1.miko and gen2.miko then differed by that one
     // string and nothing else.
-    let ir = codegen_ll.generate_ir(tree, "miko-self");
+    let ir = codegen_ll.generate_ir(runtime_functions_ast() + tree, "miko-self");
     write_file(prefix + ".ll", ir);
     print("success");
     return 0;

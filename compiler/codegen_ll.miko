@@ -4536,10 +4536,11 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare void @miko_print_char(i32)\n");
     out = append_str(out, "declare ptr @miko_str_concat(ptr, ptr)\n");
     out = append_str(out, "declare ptr @miko_str_append(ptr, ptr)\n");
-    out = append_str(out, "declare i32 @miko_char_at(ptr, i64)\n");
+    // T95: miko_char_at, miko_write_file and miko_str_index_of are defined by
+    // compiler/miko_runtime.miko, which every driver splices in ahead of the
+    // program module. Declaring them here too would be an LLVM redefinition.
     out = append_str(out, "declare ptr @miko_substring(ptr, i64, i64)\n");
     out = append_str(out, "declare ptr @miko_read_file(ptr)\n");
-    out = append_str(out, "declare void @miko_write_file(ptr, ptr)\n");
     out = append_str(out, "declare i64 @miko_file_open_handle(ptr, ptr)\n");
     out = append_str(out, "declare ptr @miko_file_read_handle(i64)\n");
     out = append_str(out, "declare i32 @miko_file_write_handle(i64, ptr)\n");
@@ -4564,7 +4565,6 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare ptr @miko_to_string_bool(i32)\n");
     out = append_str(out, "declare ptr @miko_to_string_char(i32)\n");
     out = append_str(out, "declare i64 @miko_str_to_i64(ptr)\n");
-    out = append_str(out, "declare i64 @miko_str_index_of(ptr, ptr)\n");
     out = append_str(out, "declare i32 @miko_str_contains(ptr, ptr)\n");
     out = append_str(out, "declare void @miko_print_f64(double)\n");
     out = append_str(out, "declare ptr @miko_to_string_f64(double)\n");

@@ -234,10 +234,14 @@ public:
         result_.success = false;
 
         try {
-            declareRuntime();
             declareStructs(program);
             declareEnums(program);
+            // T95: compiler/miko_runtime.miko defines the three migrated
+            // runtime symbols in the program itself. Declare program functions
+            // first so declareRuntime can reuse those declarations instead of
+            // creating `miko_char_at.1` and leaving the real call sites dead.
             declareFunctions(program);
+            declareRuntime();
             defineFunctions(program);
             verifyModule();
             optimizeModule();
@@ -374,6 +378,19 @@ private:
         auto* int32Type = llvm::Type::getInt32Ty(context_);
         auto* int64Type = llvm::Type::getInt64Ty(context_);
         auto* ptrType = llvm::PointerType::get(context_, 0);
+        // T95: the migrated functions arrive as ordinary program functions.
+        // Reuse their declarations; only create one when no program function
+        // supplied it (e.g. a direct API caller that did not load the runtime
+        // source). A second Function::Create would silently rename to `.1`.
+        auto getOrDeclare = [&](const std::string& name, llvm::FunctionType* type) -> llvm::Function* {
+            if (llvm::Function* existing = module_->getFunction(name)) {
+                if (existing->getFunctionType() != type) {
+                    throw std::runtime_error("runtime symbol '" + name + "' has a conflicting signature");
+                }
+                return existing;
+            }
+            return llvm::Function::Create(type, llvm::Function::ExternalLinkage, name, module_.get());
+        };
         auto* printfType = llvm::FunctionType::get(int32Type, {ptrType}, true);
         printf_ = llvm::Function::Create(printfType, llvm::Function::ExternalLinkage, "printf", module_.get());
 
@@ -392,7 +409,7 @@ private:
         strAppend_ = llvm::Function::Create(strAppendType, llvm::Function::ExternalLinkage, "miko_str_append", module_.get());
 
         auto* charAtType = llvm::FunctionType::get(int32Type, {ptrType, int64Type}, false);
-        charAt_ = llvm::Function::Create(charAtType, llvm::Function::ExternalLinkage, "miko_char_at", module_.get());
+        charAt_ = getOrDeclare("miko_char_at", charAtType);
 
         auto* substringType = llvm::FunctionType::get(ptrType, {ptrType, int64Type, int64Type}, false);
         substring_ = llvm::Function::Create(substringType, llvm::Function::ExternalLinkage, "miko_substring", module_.get());
@@ -420,7 +437,7 @@ private:
         // is exactly what a release package is - `miko --self` there failed with
         // "failed to open file for writing" instead of writing the file.
         auto* writeFileType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_), {ptrType, ptrType}, false);
-        writeFile_ = llvm::Function::Create(writeFileType, llvm::Function::ExternalLinkage, "miko_write_file", module_.get());
+        writeFile_ = getOrDeclare("miko_write_file", writeFileType);
 
         auto* fileOpenType = llvm::FunctionType::get(int64Type, {ptrType, ptrType}, false);
         fileOpen_ = llvm::Function::Create(fileOpenType, llvm::Function::ExternalLinkage, "miko_file_open_handle", module_.get());
@@ -499,7 +516,7 @@ private:
         // Length-aware search in the runtime, not strstr: a string may hold NUL
         // bytes, and strstr stops at the first one in either argument.
         auto* strIndexOfType = llvm::FunctionType::get(int64Type, {ptrType, ptrType}, false);
-        strIndexOf_ = llvm::Function::Create(strIndexOfType, llvm::Function::ExternalLinkage, "miko_str_index_of", module_.get());
+        strIndexOf_ = getOrDeclare("miko_str_index_of", strIndexOfType);
 
         auto* strContainsType = llvm::FunctionType::get(int32Type, {ptrType, ptrType}, false);
         strContains_ = llvm::Function::Create(strContainsType, llvm::Function::ExternalLinkage, "miko_str_contains", module_.get());

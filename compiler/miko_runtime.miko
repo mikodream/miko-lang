@@ -1,0 +1,67 @@
+// T95 runtime functions implemented in Miko.
+//
+// This file is spliced into every compilation as module-less definitions, so the
+// symbols are the bare C names (`miko_char_at`, not `program__miko_char_at`).
+// That is what keeps the generated IR's existing `call @miko_char_at` sites
+// resolving without changing the builtin lowering tables.
+//
+// The C helpers named here are deliberately small: they own the platform work
+// (byte fetch, formatted fatal message, directory creation) that Miko cannot
+// express, while the conditions and control flow live in this file.
+
+extern fn miko_char_at_byte(text: string, index: i64): i32;
+extern fn miko_char_at_fail(text: string, index: i64, length: i64);
+extern fn miko_write_file_fail(path: string);
+extern fn miko_make_parent_dirs(path: string);
+
+// A byte value in 0..255. The bounds check and the fatal message are the same
+// as the C function this replaces; the unchecked byte fetch stays in C only
+// because Miko has no pointer dereference.
+fn miko_char_at(text: string, index: i64): i32 {
+    let length = len(text);
+    if index < 0 || index >= length {
+        miko_char_at_fail(text, index, length);
+    }
+    return miko_char_at_byte(text, index);
+}
+
+// Create the parent directory only after the first open fails, preserving the
+// old C control flow. The handle APIs are length-aware, so an embedded NUL in
+// `content` is written in full.
+fn miko_write_file(path: string, content: string) {
+    let handle = file_open(path, "wb");
+    if handle == 0 {
+        miko_make_parent_dirs(path);
+        handle = file_open(path, "wb");
+    }
+    if handle == 0 {
+        miko_write_file_fail(path);
+    }
+    file_write(handle, content);
+    file_close(handle);
+}
+
+// First byte offset of `needle` in `text`, or -1. Both lengths come from the
+// managed string header, so an embedded NUL is just another byte.
+fn miko_str_index_of(text: string, needle: string): i64 {
+    let n = len(text);
+    let m = len(needle);
+    if m == 0 {
+        return 0;
+    }
+    if m > n {
+        return -1;
+    }
+    let last = n - m;
+    let at = 0;
+    while at <= last {
+        // Length-aware substring + string compare: both sides carry their
+        // header length, so an embedded NUL is compared like any other byte.
+        // Comparing two char_at results here would widen them with zext.
+        if substring(text, at, m) == needle {
+            return at;
+        }
+        at = at + 1;
+    }
+    return -1;
+}

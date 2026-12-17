@@ -1068,7 +1068,7 @@ ModuleInfo loadProgramRecursive(
     return info;
 }
 
-LoadedProgram loadProgramWithImports(const std::string& inputPath) {
+LoadedProgram loadProgramWithImports(const std::string& inputPath, bool injectRuntimeFunctions = false) {
     std::vector<std::unique_ptr<miko::StructDecl>> structs;
     std::vector<std::unique_ptr<miko::EnumDecl>> enums;
     std::vector<std::unique_ptr<miko::FunctionDecl>> functions;
@@ -1076,6 +1076,15 @@ LoadedProgram loadProgramWithImports(const std::string& inputPath) {
     std::unordered_set<std::string> loading;
     std::unordered_map<std::string, ModuleInfo> loadedModules;
 
+    // T95: the three migrated runtime functions are Miko source. Load them as
+    // another entry module so their LLVM symbols stay bare (`miko_char_at`,
+    // not `__miko_miko_runtime__miko_char_at`). The interpreter path does not
+    // ask for this injection; only --compile needs the generated definitions.
+    if (injectRuntimeFunctions) {
+        const std::string runtimePath = "compiler/miko_runtime.miko";
+        loadProgramRecursive(canonicalPath(runtimePath), structs, enums, functions,
+                             sources, loading, loadedModules, true, "");
+    }
     loadProgramRecursive(canonicalPath(inputPath), structs, enums, functions, sources, loading, loadedModules, true, "");
     auto program = std::make_unique<miko::Program>(std::vector<std::unique_ptr<miko::ImportDecl>>{}, std::move(structs), std::move(enums), std::move(functions));
     return LoadedProgram{std::move(program), std::move(sources)};
@@ -1595,7 +1604,7 @@ int run(const Options& options) {
             return 1;
         }
 
-        LoadedProgram loaded = loadProgramWithImports(options.inputFile);
+        LoadedProgram loaded = loadProgramWithImports(options.inputFile, true);
         if (!analyzeOrPrintErrors(*loaded.program, loaded.sources)) {
             return 1;
         }
