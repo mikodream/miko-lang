@@ -6,12 +6,12 @@
 
 ---
 
-## 一、基线（2026-12-17，**HEAD `62adc42`**，T104+T105+T117d+H4 已合入）
+## 一、基线（2026-12-17，**HEAD `df87b73`**，T93+T16b 已合入）
 
 | 维度 | 事实 | 证据 |
 |---|---|---|
 | difftest | **202 用例（tests/diff 191 + examples 11）**：**200 pass / 2 known / 0 fail**（本轮）。**基线是抽样** —— T84 的两条 flake（43/47）会时有时无 | `tools/difftest.ps1` |
-| 自举定点 | `549f552a5649cb9b`，gen1 == gen2 == gen3（5611577 B/代） | `tools/bootstrap.ps1` |
+| 自举定点 | `21d1a7f53a6bd73c`（T93 后；`--self` 少 62 个 `!dbg`，相邻代仍相等） | `tools/bootstrap.ps1` |
 | T111 | **2577 module-local calls / 0 undefined** | 30 秒，无需链接 |
 | **集成** | **四团队 26 提交全部合入主线** | `docs/INTEGRATION_COMPLETE.md` |
 
@@ -110,7 +110,7 @@ self : 2  20013  20013  1
 | **T114** | **19 个重复私有函数，零判据** | frontend | 10 个逐字节相同、9 个不同；`is_space` 是唯一同引擎不同答案的两个 | T108 之后 |
 | **T116** | **`f().field` 在 `--run` 接受、`--compile` 拒绝** | frontend | 项目里**零个存续示例**（所有人都写 `let v = f(); v.field`） | T114 之后 |
 | **T111** | `--self` 产物未定义符号 == 0 | runtime | **工具已交付**，现为每次变基后的必跑判据 | 常驻 |
-| **T93** | self 的 DWARF 零位置函数（55） | runtime | 383 define 全带 `!dbg`，55 个函数体零位置 | 待 |
+| **T93** | **函数宣称有调试信息却没有位置** | frontend | **✅ 完成 `8b3668d`**：62→0 零位置函数，clang 16→0 警告，链接产物有 `producer "miko"` 的 CU（472 subprograms / 3779 行） | **已发布** |
 | **T113** | **cpp host 的 `--version` commit 是 configure 期 `-D` 值，代码改动不触发重配 → 陈旧标记**（本轮实测：重编后仍报 `bb63bca-dirty`，重配后才变 `b0de9c1`）。difftest 的 identity 行因此对 cpp 报 `STALE-BUILD`，而那是假象 | toolchain | 与 T102 同族（发布产物读不到自己的身份），但这里是**开发侧**的 cpp host | 待 |
 | **T119** | **self 后端对 `vec_reserve(v, <变量>)` 发出重复的 IR 临时名**（`%t85` 定义两次），`--emit-ir` 报 success、clang 拒绝 `multiple definition of local value` | frontend | `emit_vec_reserve`（codegen_ll.miko:2815-2822）对已由 `coerce_i64` 推进的 state 又调一次 `st_new_temp`。**变量容量零覆盖**（全仓只有字面量 64 一例） | **待** |
 | **T120** | `vec_destroy`：显式归还 `data` 缓冲区 | runtime | T16b 方案 (c)：小改动、低风险，但**不减少任何现存程序的泄漏**——是减损不是修复。方案 (b)（tier A 进收集器）被否：会把可恢复泄漏换成 T84 的 UAF | **待裁** |
