@@ -111,6 +111,7 @@ self : 2  20013  20013  1
 | **T116** | **`f().field` 在 `--run` 接受、`--compile` 拒绝** | frontend | 项目里**零个存续示例**（所有人都写 `let v = f(); v.field`） | T114 之后 |
 | **T111** | `--self` 产物未定义符号 == 0 | runtime | **工具已交付**，现为每次变基后的必跑判据 | 常驻 |
 | **T93** | self 的 DWARF 零位置函数（55） | runtime | 383 define 全带 `!dbg`，55 个函数体零位置 | 待 |
+| **T113** | **cpp host 的 `--version` commit 是 configure 期 `-D` 值，代码改动不触发重配 → 陈旧标记**（本轮实测：重编后仍报 `bb63bca-dirty`，重配后才变 `b0de9c1`）。difftest 的 identity 行因此对 cpp 报 `STALE-BUILD`，而那是假象 | toolchain | 与 T102 同族（发布产物读不到自己的身份），但这里是**开发侧**的 cpp host | 待 |
 | **T112b** | 未闭合字符串报告 `success` | frontend | 与 T100 同族，从另一条路逃出空失败通道 | 待 |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
