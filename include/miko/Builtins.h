@@ -68,7 +68,7 @@ struct BuiltinSpec {
 // This is the complete source-level stage0 builtin set. Keep implementation
 // helpers, the `main` entry point, LLVM intrinsics, and C ABI symbols out of
 // this table. Their names are implementation details rather than Miko calls.
-inline constexpr std::array<BuiltinSpec, 44> kBuiltinSpecs = {{
+inline constexpr std::array<BuiltinSpec, 45> kBuiltinSpecs = {{
     {"print", 1, "any-value", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "printable-value rules are backend-specific"},
     {"len", 1, "string|array|vec", BuiltinValueCategory::I64, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "length is byte-based for strings"},
     {"input", 0, "", BuiltinValueCategory::String, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeHostOperation, "reads one line from standard input"},
@@ -97,6 +97,7 @@ inline constexpr std::array<BuiltinSpec, 44> kBuiltinSpecs = {{
     {"to_string_f64", 1, "f64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "backend formatting precision is preserved"},
     {"to_string_bool", 1, "bool", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns true or false"},
     {"to_string_char", 1, "char", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "converts one byte to a string"},
+    {"to_string_code_point", 1, "i64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "encodes one Unicode code point as UTF-8; negative, surrogate and above-maximum values are refused separately"},
     {"str_to_i64", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "invalid complete integer text is a runtime error"},
     {"str_to_f64", 1, "string", BuiltinValueCategory::F64, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "invalid complete number text is a runtime error"},
     {"str_index_of", 2, "string,string", BuiltinValueCategory::I64, BuiltinCategory::String, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns -1 when absent"},
@@ -115,7 +116,7 @@ inline constexpr std::array<BuiltinSpec, 44> kBuiltinSpecs = {{
     {"gc_stat", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Gc, BuiltinCapability::Gc, BuiltinLowering::NativeTypedRuntime, "the native collector's own counters; an unknown counter name is an error, not a zero; the interpreter has no collector and refuses instead of reporting a value about a different quantity"}
 }};
 
-static_assert(kBuiltinSpecs.size() == 44, "stage0 builtin inventory must contain exactly 44 entries");
+static_assert(kBuiltinSpecs.size() == 45, "stage0 builtin inventory must contain exactly 45 entries");
 
 inline const BuiltinSpec* builtinSpec(std::string_view name) {
     for (const BuiltinSpec& spec : kBuiltinSpecs) {
@@ -126,7 +127,7 @@ inline const BuiltinSpec* builtinSpec(std::string_view name) {
     return nullptr;
 }
 
-inline const std::array<BuiltinSpec, 44>& builtinSpecs() {
+inline const std::array<BuiltinSpec, 45>& builtinSpecs() {
     return kBuiltinSpecs;
 }
 

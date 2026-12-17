@@ -1,0 +1,12 @@
+// T107 C4: to_string_char keeps its byte domain. This case is new; 36 and 37
+// are deliberately untouched. 233 is one raw byte 0xE9, not UTF-8 for U+00E9.
+import core.string as string;
+
+fn main() {
+    let raw = to_string_char(233);
+    print("len=" + to_string_i64(len(raw)));
+    print("count=" + to_string_i64(string.utf8_char_count(raw)));
+    print("raw_is_E9=" + to_string_bool(raw == "\xE9"));
+    print("not_C3A9=" + to_string_bool(raw != "\xC3\xA9"));
+    print("A=" + to_string_bool(to_string_char(65) == "A"));
+}

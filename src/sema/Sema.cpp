@@ -1032,7 +1032,8 @@ Type Sema::inferExpr(const Expr& expression) {
             return Type::voidType();
         }
 
-        if (builtinName == "to_string_i64" || builtinName == "to_string_char") {
+        if (builtinName == "to_string_i64" || builtinName == "to_string_char"
+            || builtinName == "to_string_code_point") {
             if (call->arguments().size() != 1) {
                 report(*call, builtinName + " expects exactly one argument");
                 return Type(TypeKind::String);

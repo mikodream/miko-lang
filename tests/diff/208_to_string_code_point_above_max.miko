@@ -1,0 +1,8 @@
+// T107 C3, refusal 3 of 3: above the Unicode maximum. 0x110000 is the first
+// value outside the code point domain; the message must say out of range.
+fn main() {
+    print("before");
+    let text = to_string_code_point(1114112);
+    print(len(text));
+    print("continued");
+}

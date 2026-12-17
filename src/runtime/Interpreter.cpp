@@ -471,6 +471,50 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         return Value::string(std::string(1, static_cast<char>(code)));
     }
 
+    if (builtinName == "to_string_code_point") {
+        if (arguments.size() != 1) {
+            throw std::runtime_error("to_string_code_point expects exactly one argument");
+        }
+        const long long value = arguments[0].asInteger();
+        /* The three refusals are separate conditions with separate messages,
+         * matching runtime/miko_runtime.c byte for byte. Surrogate is not "out of
+         * range": it is inside Unicode but reserved and not encodable in UTF-8.
+         * Negative is not a code point at all. 0xFFFF is not a surrogate. */
+        if (value < 0) {
+            throw std::runtime_error("to_string_code_point: negative code point "
+                                     + std::to_string(value) + " is not a code point");
+        }
+        if (value >= 0xD800 && value <= 0xDFFF) {
+            std::ostringstream out;
+            out << "to_string_code_point: surrogate code point " << value << " (U+"
+                << std::uppercase << std::hex << std::setw(4) << std::setfill('0') << value
+                << ") is not encodable as UTF-8";
+            throw std::runtime_error(out.str());
+        }
+        if (value > 0x10FFFF) {
+            throw std::runtime_error("to_string_code_point: code point "
+                                     + std::to_string(value)
+                                     + " is out of range: above the Unicode maximum U+10FFFF (1114111)");
+        }
+        std::string text;
+        if (value <= 0x7F) {
+            text.push_back(static_cast<char>(value));
+        } else if (value <= 0x7FF) {
+            text.push_back(static_cast<char>(0xC0 | (value >> 6)));
+            text.push_back(static_cast<char>(0x80 | (value & 0x3F)));
+        } else if (value <= 0xFFFF) {
+            text.push_back(static_cast<char>(0xE0 | (value >> 12)));
+            text.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3F)));
+            text.push_back(static_cast<char>(0x80 | (value & 0x3F)));
+        } else {
+            text.push_back(static_cast<char>(0xF0 | (value >> 18)));
+            text.push_back(static_cast<char>(0x80 | ((value >> 12) & 0x3F)));
+            text.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3F)));
+            text.push_back(static_cast<char>(0x80 | (value & 0x3F)));
+        }
+        return Value::string(text);
+    }
+
     if (builtinName == "str_to_i64") {
         if (arguments.size() != 1) {
             throw std::runtime_error("str_to_i64 expects exactly one argument");

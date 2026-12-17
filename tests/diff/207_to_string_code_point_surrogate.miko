@@ -1,0 +1,8 @@
+// T107 C3, refusal 2 of 3: surrogate. 55296 (0xD800) is inside 0..0x10FFFF,
+// so "out of range" would be a false reason; the message must say surrogate.
+fn main() {
+    print("before");
+    let text = to_string_code_point(55296);
+    print(len(text));
+    print("continued");
+}

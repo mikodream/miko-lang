@@ -1,0 +1,8 @@
+// T107 C3, refusal 1 of 3: negative. This is not a code point at all, and the
+// diagnostic must say that rather than calling it out of range.
+fn main() {
+    print("before");
+    let text = to_string_code_point(-1);
+    print(len(text));
+    print("continued");
+}
