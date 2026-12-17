@@ -1,0 +1,8 @@
+// T107: i64 is the parameter type, and char promotes to it. Without the
+// promotion, callers would have to round-trip through to_string_i64.
+fn main() {
+    let c: char = 'A';
+    let n: i64 = 20013;
+    print("char_promotes=" + to_string_bool(to_string_code_point(c) == "A"));
+    print("i64_accepts=" + to_string_bool(len(to_string_code_point(n)) == 3));
+}

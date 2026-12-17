@@ -126,6 +126,16 @@ print(a + 1);                // -2147483648
 
 这一条不再是"待对齐项"。字节语义本身仍是既定设计边界（`string` 是 UTF-8 字节序列，`char` 是一个字节，`len` 与 `char_at` 均按字节计），变化只在越界输入的行为：现在三引擎一致地拒绝，回归用例是 `tests/diff/36_to_string_char_range.miko`（256）与 `tests/diff/37_to_string_char_negative.miko`（-1）。负数与上界刻意分成两条用例：负数是"类型域外"，256 是"字节域外"，守卫里可能走不同分支，合起来会掩盖其中一个。
 
+T107 新增的 `to_string_code_point(cp: i64): string` 是码位编码器，不是 `to_string_char` 的扩宽：`char` 仍是 0..255 的一字节，`36`/`37` 不改。合法域是 `0..0x10FFFF`，不含 `0xD800..0xDFFF`；`0xFFFF` 合法。三条拒绝是三个条件、三条报文，三引擎逐字一致：
+
+| 条件 | 报文 |
+|---|---|
+| `cp < 0` | `to_string_code_point: negative code point -1 is not a code point` |
+| `0xD800 <= cp <= 0xDFFF` | `to_string_code_point: surrogate code point 55296 (U+D800) is not encodable as UTF-8` |
+| `cp > 0x10FFFF` | `to_string_code_point: code point 1114112 is out of range: above the Unicode maximum U+10FFFF (1114111)` |
+
+代理项**在范围内但不可编码**，所以不能报"out of range"；负数是**根本不是码位**，也不能报"out of range"。`char` 可以隐式提升到 `i64`（`docs/TYPE_RULES.md` 既有规则），所以 `to_string_code_point('A')` 合法。
+
 ## 验收命令
 
 ```powershell

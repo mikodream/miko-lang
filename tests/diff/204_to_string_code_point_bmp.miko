@@ -1,0 +1,16 @@
+// T107 C1: a code point becomes UTF-8 bytes, not one raw byte.
+// The discriminant is string.utf8_char_count: to_string_char(20013) is refused,
+// and a byte-truncating encoder would give len=1 and count=-1 here.
+import core.string as string;
+
+fn main() {
+    let cjk = to_string_code_point(20013);
+    print("cjk_len=" + to_string_i64(len(cjk)));
+    print("cjk_count=" + to_string_i64(string.utf8_char_count(cjk)));
+    print("cjk_is_U4E2D=" + to_string_bool(cjk == "中"));
+
+    let e9 = to_string_code_point(233);
+    print("e9_len=" + to_string_i64(len(e9)));
+    print("e9_count=" + to_string_i64(string.utf8_char_count(e9)));
+    print("e9_is_C3A9=" + to_string_bool(e9 == "\xC3\xA9"));
+}

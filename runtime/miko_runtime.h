@@ -281,6 +281,11 @@ long long miko_vec_header_bytes(void);
 
 char* miko_str_alloc(size_t length);
 
+/* Encodes one Unicode code point as a managed UTF-8 string. The three refusals
+ * are separate conditions with separate messages: negative, surrogate
+ * (0xD800..0xDFFF), and above 0x10FFFF. 0xFFFF is a valid code point. */
+char* miko_to_string_code_point(long long value);
+
 /* The block size classes, exposed so the table can be printed and, more importantly, so the
  * exhaustive check in tests/runtime_gc_class.c can assert against the functions that actually
  * allocate rather than against a copy of them. A boundary error here hands out a chunk smaller than

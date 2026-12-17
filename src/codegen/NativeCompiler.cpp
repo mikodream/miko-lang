@@ -407,6 +407,11 @@ private:
         auto* toStringCharType = llvm::FunctionType::get(ptrType, {int32Type}, false);
         toStringChar_ = llvm::Function::Create(toStringCharType, llvm::Function::ExternalLinkage, "miko_to_string_char", module_.get());
 
+        // A code point is i64 end to end. The runtime owns the three refusals,
+        // leaving this backend with no private, quieter version of them.
+        auto* toStringCodePointType = llvm::FunctionType::get(ptrType, {int64Type}, false);
+        toStringCodePoint_ = llvm::Function::Create(toStringCodePointType, llvm::Function::ExternalLinkage, "miko_to_string_code_point", module_.get());
+
         auto* toStringF64Type = llvm::FunctionType::get(ptrType, {llvm::Type::getDoubleTy(context_)}, false);
         toStringF64_ = llvm::Function::Create(toStringF64Type, llvm::Function::ExternalLinkage, "miko_to_string_f64", module_.get());
 
@@ -2263,6 +2268,16 @@ private:
             return {builder_.CreateCall(toStringChar_, {code}, "to_string_char.text"), Type(TypeKind::String)};
         }
 
+        if (builtinName == "to_string_code_point") {
+            if (expression.arguments().size() != 1) {
+                throw std::runtime_error("to_string_code_point expects exactly one argument");
+            }
+            // No truncation: 20013 is a code point, not a byte. Char still goes
+            // through the i64 conversion so `to_string_code_point(c)` works.
+            llvm::Value* value = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I64)).value;
+            return {builder_.CreateCall(toStringCodePoint_, {value}, "to_string_code_point.text"), Type(TypeKind::String)};
+        }
+
         if (builtinName == "str_to_i64") {
             if (expression.arguments().size() != 1) {
                 throw std::runtime_error("str_to_i64 expects exactly one argument");
@@ -2778,7 +2793,7 @@ private:
                 return Type::voidType();
             }
             if (builtinName == "to_string_i64" || builtinName == "to_string_f64" || builtinName == "to_string_bool"
-                || builtinName == "to_string_char") {
+                || builtinName == "to_string_char" || builtinName == "to_string_code_point") {
                 for (const auto& argument : call->arguments()) {
                     inferExprType(*argument);
                 }
@@ -3147,6 +3162,7 @@ private:
     llvm::Function* substring_ = nullptr;
     llvm::Function* toStringI64_ = nullptr;
     llvm::Function* toStringChar_ = nullptr;
+    llvm::Function* toStringCodePoint_ = nullptr;
     llvm::Function* toStringF64_ = nullptr;
     llvm::Function* readFile_ = nullptr;
     llvm::Function* writeFile_ = nullptr;

@@ -1,0 +1,7 @@
+// T107 C3, the upper surrogate boundary. 0xDFFF must get the surrogate
+// message too; a guard that stops at 0xDFF0 would let this one through.
+fn main() {
+    print("before");
+    let text = to_string_code_point(57343);
+    print(len(text));
+}

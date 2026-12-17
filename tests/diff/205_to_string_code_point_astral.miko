@@ -1,0 +1,14 @@
+// T107 C2: the fourth byte exists. A three-byte-only encoder would produce
+// len=3 and an invalid sequence for U+1F600; both numbers are asserted.
+import core.string as string;
+
+fn main() {
+    let smile = to_string_code_point(128512);
+    print("smile_len=" + to_string_i64(len(smile)));
+    print("smile_count=" + to_string_i64(string.utf8_char_count(smile)));
+    print("smile_is_U1F600=" + to_string_bool(smile == "😀"));
+
+    let max = to_string_code_point(1114111);
+    print("max_len=" + to_string_i64(len(max)));
+    print("max_count=" + to_string_i64(string.utf8_char_count(max)));
+}
