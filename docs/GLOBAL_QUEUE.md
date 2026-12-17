@@ -10,7 +10,7 @@
 
 | 维度 | 事实 | 证据 |
 |---|---|---|
-| difftest | **156 pass / 2 known / 2 fail**（160 用例 = tests/diff 149 + examples 11），三次同；失败 `43_vec_string_across_gc` / `47_stringmap_across_gc`（cpp 列）都是 T84 家族。**→ 我先前记的 158/2/0（145 用例）不复现，是读数错误：当时 158+2 已是 160 例。「145 用例」写错了。** | `tools/difftest.ps1` |
+| difftest | **160 用例（tests/diff 149 + examples 11）**。基线是**抽样**：本轮在同一棵树上实测到 156/2/2（三次）**也**实测到 158/2/0（frontend2 两次）—— 差在 `43`/`47` 两条 T84 flake（§T84_2）。**唯一读错的是我上一版的「145 用例」：158+2=160。** | `tools/difftest.ps1` |
 | 自举定点 | `9cad833e2e8012a2`，gen1 == gen2 == gen3 | `tools/bootstrap.ps1` |
 | T111 | **411 module-local 调用 / 0 未定义** | 30 秒，无需链接 |
 | **集成** | **四团队 26 提交全部合入主线** | `docs/INTEGRATION_COMPLETE.md` |
