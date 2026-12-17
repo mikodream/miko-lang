@@ -11,12 +11,14 @@ fails for the wrong reason. This script writes the shapes down explicitly.
 Two blocks
 ----------
 1. Shape matrix: 8 shapes x 2 modes (--compile, --run) at -Terms (default 500).
-   Seven shapes are binary-expression shapes owned by T117b (the arithmetic ones are
-   the newly fixed path); the eighth is a unary chain owned by T117d and is expected
-   to be RED on this tree. The script reports every cell and never hides that one.
+   Seven shapes are binary-expression shapes owned by T117b; the eighth is the
+   unary chain owned by T117d. Both groups are now FIXED: every one of the 16
+   cells must pass, and the script exits non-zero if any of them does not.
 2. Arithmetic criteria added by T117b: + - * / % at -LongTerms (default 1200),
    '-' associativity against a hand-nested expression, mixed precedence, and explicit
    negative controls so a wrong fold cannot pass.
+3. Unary criteria added by T117d: the long '!' chain, its odd/even negative
+   control, `!!x` semantics, and a unary '-' chain at -Terms and -Terms+1.
 
 Exit codes
 ----------
@@ -29,8 +31,8 @@ Usage
   pwsh -NoProfile -File tools/t117-shape-matrix.ps1 -RepoRoot <abs path>
   pwsh -NoProfile -File tools/t117-shape-matrix.ps1 -RepoRoot <abs path> -CppCompiler <path>
 
-Exit 0 when all non-T117d cells pass; 1 when any T117b cell fails. T117d cells are
-reported but do not change the exit code, because they are a registered separate task.
+Exit 0 when every shape cell and every long/unary criterion passes; 1 otherwise.
+A regression in the unary group is no longer reported as an expected red.
 #>
 
 [CmdletBinding()]
@@ -163,20 +165,20 @@ $b = @($script:cells | Where-Object { $_.Group -eq 'shape' -and $_.Owner -eq 'T1
 $d = @($script:cells | Where-Object { $_.Group -eq 'shape' -and $_.Owner -eq 'T117d' })
 $bPass = @($b | Where-Object State -eq 'PASS').Count
 $dPass = @($d | Where-Object State -eq 'PASS').Count
-Write-Host "shape matrix: T117b binary shapes $bPass/$($b.Count); T117d unary $dPass/$($d.Count) (known separate defect, not fixed here)"
+Write-Host "shape matrix: T117b binary shapes $bPass/$($b.Count); T117d unary $dPass/$($d.Count); total $($bPass+$dPass)/$($script:cells.Count)"
 
 # ------------------------------------------------- T117b long arithmetic criteria
 Write-Host ''
 Write-Host "long arithmetic: terms=$LongTerms"
 
 function Check-Long {
-    param([string]$Name, [string]$Body, [string]$Want, [string]$Note)
+    param([string]$Name, [string]$Body, [string]$Want, [string]$Note, [string]$Owner = 'T117b')
     $path = Write-Source -Name "long_$Name" -Body $Body
     $c = Invoke-Compile -Path $path -Prefix "long_$Name"
     $cState = if ($c.Exit -eq 0 -and (Test-Path -LiteralPath $c.Ll)) { 'PASS' } elseif ($c.Exit -eq $CrashExit) { 'CRASH' } else { 'FAIL' }
-    Add-Extra -Name "$Name/compile" -Owner 'T117b' -ExitCode $c.Exit -Output $(if ($cState -eq 'PASS') { 'ir written' } else { 'no ir' }) -Want 'ir written' -Note $Note
+    Add-Extra -Name "$Name/compile" -Owner $Owner -ExitCode $c.Exit -Output $(if ($cState -eq 'PASS') { 'ir written' } else { 'no ir' }) -Want 'ir written' -Note $Note
     $r = Invoke-Run -Path $path
-    Add-Extra -Name "$Name/run" -Owner 'T117b' -ExitCode $r.Exit -Output $r.Output -Want $Want -Note $Note
+    Add-Extra -Name "$Name/run" -Owner $Owner -ExitCode $r.Exit -Output $r.Output -Want $Want -Note $Note
     Write-Host ('{0,-24} compile={1,-5} exit={2,-11} run={3,-5} exit={4,-11} got={5} want={6}' -f `
         $Name, $cState, $c.Exit, $script:extra[-1].State, $r.Exit, $r.Output, $Want)
 }
@@ -226,21 +228,56 @@ $m3 = Invoke-Run -Path $mix3
 Add-Extra -Name 'mixed_precedence_unit' -Owner 'T117b' -ExitCode $m3.Exit -Output $m3.Output -Want '7' -Note 'same-shape short control; wrong fold gives 9'
 Write-Host ('{0,-24} got={1} want=7 (wrong fold would be 9)' -f 'mixed precedence unit',$m3.Output)
 
+# ------------------------------------------------------------ T117d unary criteria
+# The shape matrix already covers `!` x Terms in both modes at 500. A chain that
+# only passes at 500 would have left the ceiling there, so the long criterion is
+# x LongTerms (1200). Parity, `!!x` and the unary '-' chain are separate because
+# one operator's spine cannot prove another operator's fold direction.
+Write-Host ''
+Write-Host "unary criteria: terms=$Terms long=$LongTerms"
+
+$bangLong = ('!' * $LongTerms) + 'true'
+$bangLongWant = if ($LongTerms % 2 -eq 0) { 'true' } else { 'false' }
+Check-Long -Name "bang_$LongTerms" -Body "fn main() { let v = $bangLong; print(v); }" -Want $bangLongWant -Owner 'T117d' -Note 'unary ! spine at long length'
+
+# Odd count is the negative control for an "even means unchanged" claim. Without
+# it a fold that always printed the operand's value would pass everything above.
+$oddTerms = $Terms + 1
+$bangOdd = ('!' * $oddTerms) + 'true'
+$bangOddWant = if ($oddTerms % 2 -eq 0) { 'true' } else { 'false' }
+Check-Long -Name "bang_$oddTerms" -Body "fn main() { let v = $bangOdd; print(v); }" -Want $bangOddWant -Owner 'T117d' -Note 'odd count must differ from the even chain'
+
+foreach ($literal in @('true', 'false')) {
+    Check-Long -Name "bang_bang_$literal" -Body "fn main() { let x = $literal; print(!!x); }" -Want $literal -Owner 'T117d' -Note 'two negations restore the original value'
+}
+
+$minusChain = '-' * $Terms
+$minusWant = if ($Terms % 2 -eq 0) { '7' } else { '-7' }
+Check-Long -Name "minus_chain_$Terms" -Body "fn main() { let x = 7; let v = $minusChain x; print(to_string_i64(v)); }" -Want $minusWant -Owner 'T117d' -Note 'unary minus spine, even count returns x'
+
+$minusOdd = '-' * $oddTerms
+$minusOddWant = if ($oddTerms % 2 -eq 0) { '7' } else { '-7' }
+Check-Long -Name "minus_chain_$oddTerms" -Body "fn main() { let x = 7; let v = $minusOdd x; print(to_string_i64(v)); }" -Want $minusOddWant -Owner 'T117d' -Note 'odd unary minus count must differ'
+
 # ---------------------------------------------------------------------- summary
 $allExtra = $script:extra.ToArray()
 $extraPass = @($allExtra | Where-Object State -eq 'PASS').Count
 Write-Host ''
-Write-Host "long criteria: $extraPass/$($allExtra.Count) cells pass"
+Write-Host "long criteria: $extraPass/$($allExtra.Count) cells pass (T117b + T117d)"
 Write-Host "t117-shape-matrix workdir: $WorkDir"
 
 if (-not $assocSensitive) {
     Write-Host 't117-shape-matrix: FAIL: the associativity negative controls agreed; the check is vacuous'
     exit 1
 }
-$failed = @($b + $allExtra | Where-Object { $_.Owner -eq 'T117b' -and $_.State -ne 'PASS' })
+$failed = @($script:cells.ToArray() + $allExtra | Where-Object { $_.State -ne 'PASS' })
 if ($failed.Count -gt 0) {
-    Write-Host "t117-shape-matrix: FAIL: $($failed.Count) T117b cells did not pass"
+    Write-Host "t117-shape-matrix: FAIL: $($failed.Count) cells did not pass"
+    foreach ($cell in $failed) {
+        Write-Host ("  {0} state={1} owner={2} exit={3} got='{4}' want='{5}'" -f `
+            $cell.Name, $cell.State, $cell.Owner, $cell.Exit, $cell.Output, $cell.Want)
+    }
     exit 1
 }
-Write-Host 't117-shape-matrix: OK: all T117b cells pass (T117d unary cells reported separately)'
+Write-Host 't117-shape-matrix: OK: all 16 shape cells and all long/unary criteria pass'
 exit 0

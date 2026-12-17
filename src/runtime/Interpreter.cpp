@@ -823,6 +823,30 @@ void Interpreter::executeStmt(const Stmt& statement) {
     throw std::runtime_error("unknown statement node");
 }
 
+// T117d: the one unary rule, used by the operand-spine loop in evalExpr. Keep
+// the T55 i32 wrap here: the width comes from the node Sema annotated, not from
+// the interpreter guessing a type.
+Value Interpreter::applyUnary(const UnaryExpr& unary, const Value& operand) {
+    if (unary.op() == "!") {
+        return Value::boolean(!operand.asBool());
+    }
+    if (unary.op() == "-") {
+        if (operand.isFloat()) {
+            return Value::floating(-operand.asFloat());
+        }
+        // T55 S6: `-min` where min is an i32 -2147483648 is 2147483648, which does
+        // not fit in i32 and has to wrap back to -2147483648. Case 64's `neg=` line
+        // is precisely this, and it is the operation inside abs_i32, so leaving it
+        // at 64 bits would hand T52 a value outside its own type's range.
+        const long long negated = -operand.asInteger();
+        if (unary.resultTypeName() == "i32") {
+            return Value::integer(static_cast<long long>(static_cast<std::int32_t>(static_cast<std::uint32_t>(negated))));
+        }
+        return Value::integer(negated);
+    }
+    throw std::runtime_error("unsupported unary operator '" + unary.op() + "'");
+}
+
 Value Interpreter::evalExpr(const Expr& expression) {
     if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
         return Value::integer(parseIntegerLiteral(integer->value()));
@@ -845,28 +869,17 @@ Value Interpreter::evalExpr(const Expr& expression) {
     }
 
     if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
-        Value operand = evalExpr(unary->operand());
-        if (unary->op() == "!") {
-            return Value::boolean(!operand.asBool());
+        std::vector<const UnaryExpr*> spine;
+        const Expr* cursor = &expression;
+        while (const auto* inner = dynamic_cast<const UnaryExpr*>(cursor)) {
+            spine.push_back(inner);
+            cursor = &inner->operand();
         }
-        if (unary->op() == "-") {
-            if (operand.isFloat()) {
-                return Value::floating(-operand.asFloat());
-            }
-            // T55 S6: `-min` where min is an i32 -2147483648 is 2147483648, which does
-            // not fit in i32 and has to wrap back to -2147483648. Case 64's `neg=` line
-            // is precisely this, and it is the operation inside abs_i32, so leaving it
-            // at 64 bits would hand T52 a value outside its own type's range.
-            //
-            // The width comes from the annotation, same as applyBinary: nothing here
-            // infers a type.
-            const long long negated = -operand.asInteger();
-            if (unary->resultTypeName() == "i32") {
-                return Value::integer(static_cast<long long>(static_cast<std::int32_t>(static_cast<std::uint32_t>(negated))));
-            }
-            return Value::integer(negated);
+        Value accumulator = evalExpr(*cursor);
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            accumulator = applyUnary(*spine[index], accumulator);
         }
-        throw std::runtime_error("unsupported unary operator '" + unary->op() + "'");
+        return accumulator;
     }
 
     if (const auto* array = dynamic_cast<const ArrayExpr*>(&expression)) {

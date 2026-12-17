@@ -1660,7 +1660,11 @@ private:
         return {llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), static_cast<long long>(member->second), true), Type::enumOf(enumName)};
     }
 
-    ValueInfo emitUnary(const UnaryExpr& expression) {
+    // T117d: the single decision point for a unary operator whose operand has
+    // ALREADY been evaluated. The spine walk in emitUnary and the type guess in
+    // inferExprType both call one of these two helpers; neither keeps a second
+    // copy of the T55 sign-on-literal rule, the float path or the bool rule.
+    ValueInfo emitUnaryOp(const UnaryExpr& expression, ValueInfo operand) {
         // T55 S1: emit a signed literal as ONE constant at the width the signed
         // value needs. The old path built the positive magnitude first and negated
         // it afterwards, which is exactly how the type and the value came apart:
@@ -1674,7 +1678,6 @@ private:
             return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), negated, true), Type(TypeKind::I64)};
         }
 
-        ValueInfo operand = emitExpr(expression.operand());
         if (expression.op() == "!") {
             ValueInfo value = convertToBool(operand);
             return {builder_.CreateNot(value.value), Type(TypeKind::Bool)};
@@ -1689,6 +1692,27 @@ private:
             return {builder_.CreateNeg(operand.value), operand.type};
         }
         throw std::runtime_error("unsupported unary operator in native codegen: " + expression.op());
+    }
+
+    ValueInfo emitUnary(const UnaryExpr& expression) {
+        // T117d: flatten a left-deep run of unary operators with an explicit
+        // stack. emitExpr -> emitUnary -> emitExpr(operand) used to cost one
+        // frame pair per '!'; 81 terms killed the process with
+        // STATUS_STACK_OVERFLOW (exit -1073741571) and no diagnostic. As in
+        // T117b, the rule is: collect the spine, evaluate the innermost operand
+        // once, then apply each level's own operator from the inside out.
+        std::vector<const UnaryExpr*> spine;
+        const Expr* cursor = &expression;
+        while (const auto* inner = dynamic_cast<const UnaryExpr*>(cursor)) {
+            spine.push_back(inner);
+            cursor = &inner->operand();
+        }
+
+        ValueInfo accumulator = emitExpr(*cursor);
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            accumulator = emitUnaryOp(*spine[index], accumulator);
+        }
+        return accumulator;
     }
 
     ValueInfo emitBinary(const BinaryExpr& expression) {
@@ -2713,6 +2737,27 @@ private:
         throw std::runtime_error("print does not support type '" + argument.type.name() + "' in native codegen");
     }
 
+    // T117d: the type-side twin of emitUnaryOp. `let v = - - - … x;` has no
+    // declared type, so emitStmt calls inferExprType before emitExpr ever sees
+    // the spine; a recursive walk here would be the next stack overflow after
+    // emitUnary is fixed. Same T55 sign rule, one place.
+    Type inferUnaryType(const UnaryExpr& unary, Type operand) {
+        if (unary.op() == "!") {
+            return Type(TypeKind::Bool);
+        }
+        if (unary.op() == "-") {
+            // T55 S1: the sign participates. `-2147483648` is typed by the
+            // negated value, so it is an i32 - while `2147483648` on its own
+            // still is not, and still gets refused where an i32 is required.
+            long long negated = 0;
+            if (negatedIntegerLiteralValue(unary, negated)) {
+                return integerLiteralFitsI32(negated) ? Type(TypeKind::I32) : Type(TypeKind::I64);
+            }
+            return operand;
+        }
+        return Type::unknown();
+    }
+
     Type inferExprType(const Expr& expression) {
         if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
             return integerLiteralFitsI32(parseIntegerLiteral(integer->value())) ? Type(TypeKind::I32) : Type(TypeKind::I64);
@@ -2744,19 +2789,17 @@ private:
         }
 
         if (const auto* unary = dynamic_cast<const UnaryExpr*>(&expression)) {
-            if (unary->op() == "!") {
-                return Type(TypeKind::Bool);
+            std::vector<const UnaryExpr*> spine;
+            const Expr* cursor = &expression;
+            while (const auto* inner = dynamic_cast<const UnaryExpr*>(cursor)) {
+                spine.push_back(inner);
+                cursor = &inner->operand();
             }
-            if (unary->op() == "-") {
-                // T55 S1: the sign participates. `-2147483648` is typed by the
-                // negated value, so it is an i32 - while `2147483648` on its own
-                // still is not, and still gets refused where an i32 is required.
-                long long negated = 0;
-                if (negatedIntegerLiteralValue(*unary, negated)) {
-                    return integerLiteralFitsI32(negated) ? Type(TypeKind::I32) : Type(TypeKind::I64);
-                }
-                return inferExprType(unary->operand());
+            Type type = inferExprType(*cursor);
+            for (std::size_t index = spine.size(); index-- > 0;) {
+                type = inferUnaryType(*spine[index], type);
             }
+            return type;
         }
 
         if (const auto* array = dynamic_cast<const ArrayExpr*>(&expression)) {
