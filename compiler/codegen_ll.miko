@@ -5460,6 +5460,15 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
     let body_open = false;
     let any_function = false;
 
+    // A function's lines are held here until its closing brace, because whether the
+    // definition line may advertise a location is not known until then. See the
+    // `body == "}"` case below.
+    let fn_text = "";
+    let fn_head = "";
+    let fn_tail = "";
+    let fn_subprogram = "";
+    let fn_has_location = false;
+
     let i: i64 = 0;
     while i < n {
         let line_end = find_char(ir, i, '\n');
@@ -5481,10 +5490,15 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
             // The definition line is not known until the first marker in the body
             // says so, and stating 1 keeps scopeLine a valid non-zero line rather
             // than inventing one from the IR.
-            subprograms = subprograms + "!" + number_to_text(current_scope)
+            //
+            // It is built here but appended when the function closes, and only if the
+            // body earned a location: see the `body == "}"` case.
+            fn_subprogram = "!" + number_to_text(current_scope)
                 + " = distinct !DISubprogram(name: \"" + dwarf_escape(fname)
                 + "\", scope: !1, file: !1, line: 1, type: !3, scopeLine: 1"
                 + ", spFlags: DISPFlagDefinition, unit: !0)\n";
+            fn_has_location = false;
+            fn_text = "";
             body_open = true;
             any_function = true;
             // The definition line itself has to name the subprogram. Clang drops
@@ -5494,9 +5508,8 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
             // !dbg on a definition goes before the opening brace, not after: the
             // attribute list ends before the body starts.
             let brace = find_char_rev(line, len(line) - 1, '{');
-            let head = substring(line, 0, brace);
-            let tail_part = substring(line, brace, len(line) - brace);
-            body_text = body_text + head + " !dbg !" + number_to_text(current_scope) + " " + tail_part + "\n";
+            fn_head = substring(line, 0, brace);
+            fn_tail = substring(line, brace, len(line) - brace);
             i = line_end + 1;
             continue;
         }
@@ -5510,8 +5523,37 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
         }
 
         if body_open && body == "}" {
+            // Whether the definition line may carry !dbg is decided here, where the
+            // body is complete.
+            //
+            // A `define` carrying !dbg puts its whole body under debug information,
+            // and from then on clang requires a location on every inlinable call in
+            // that body. A body that never got one - a function whose entire body is
+            // a single statement, so its only marker arrives after its own
+            // instructions - therefore made clang discard the compile unit:
+            //
+            //   inlinable function call in a function with debug info must have a !dbg
+            //   location
+            //   warning: ignoring invalid debug info
+            //
+            // so the self-hosted compiler shipped with no debug information of its
+            // own. The header must not advertise what the body does not have: a
+            // function with no location in it is emitted as an ordinary definition,
+            // and its DISubprogram is not emitted either, because nothing would
+            // reference it.
+            if fn_has_location {
+                body_text = body_text + fn_head + " !dbg !"
+                    + number_to_text(current_scope) + " " + fn_tail + "\n";
+                subprograms = subprograms + fn_subprogram;
+            } else {
+                body_text = body_text + fn_head + fn_tail + "\n";
+            }
+            body_text = body_text + fn_text + line + "\n";
+            fn_text = "";
             body_open = false;
             pending_line = 0;
+            i = line_end + 1;
+            continue;
         }
 
         if body_open && pending_line > 0 && dwarf_takes_dbg(body) {
@@ -5523,7 +5565,8 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
             locations = locations + "!" + number_to_text(id)
                 + " = !DILocation(line: " + number_to_text(pending_line)
                 + ", column: 0, scope: !" + number_to_text(current_scope) + ")\n";
-            body_text = body_text + line + ", !dbg !" + number_to_text(id) + "\n";
+            fn_text = fn_text + line + ", !dbg !" + number_to_text(id) + "\n";
+            fn_has_location = true;
             i = line_end + 1;
             continue;
         }
@@ -5534,12 +5577,16 @@ pub fn dwarf_finish(ir: string, source_path: string): string {
         // walked, instead of guessing a line now, is what keeps this a single pass
         // over the IR.
         if body_open && pending_line == 0 && dwarf_needs_pending(body) {
-            body_text = body_text + line + " ;@pend\n";
+            fn_text = fn_text + line + " ;@pend\n";
             i = line_end + 1;
             continue;
         }
 
-        body_text = body_text + line + "\n";
+        if body_open {
+            fn_text = fn_text + line + "\n";
+        } else {
+            body_text = body_text + line + "\n";
+        }
         i = line_end + 1;
     }
 

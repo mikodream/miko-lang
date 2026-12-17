@@ -95,16 +95,89 @@ fn add(a: i64, b: i64): i64 {
     return c;
 }
 
+fn is_kw(n: string): bool {
+    return n == "fn" || n == "let";
+}
+
 fn main() {
     let x: i64 = 2;
     let y: i64 = 3;
     let z: i64 = add(x, y);
     print(z);
+    print(is_kw("fn"));
 }
 '@ | Set-Content -Path $src -Encoding ascii
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $prefix = Join-Path $work "linecheck"
+
+# Names of functions whose `define` carries !dbg while the body carries none.
+#
+# Kept as a function so it can be run over a synthetic sample as well as over the
+# compiler's output: a check that is only ever exercised on whatever the compiler
+# happens to emit today cannot show that it would notice the shape coming back.
+function Get-ZeroLocationFunctions {
+    param([string]$Ir)
+    $zeroLoc = [System.Collections.Generic.List[string]]::new()
+    $fnName = $null
+    $fnHasDbg = $false
+    $fnBodyDbg = 0
+    foreach ($line in ($Ir -split "`r?`n")) {
+        $t = $line.Trim()
+        if ($t -match '^define\b') {
+            $fnName = if ($t -match '@([A-Za-z0-9_.$]+)\(') { $Matches[1] } else { '<unnamed>' }
+            $fnHasDbg = $t -match '!dbg !\d+'
+            $fnBodyDbg = 0
+            continue
+        }
+        if ($null -eq $fnName) { continue }
+        if ($t -eq '}') {
+            if ($fnHasDbg -and $fnBodyDbg -eq 0) { $zeroLoc.Add($fnName) }
+            $fnName = $null
+            continue
+        }
+        if ($t -match '!dbg !\d+') { $fnBodyDbg++ }
+    }
+    return , $zeroLoc
+}
+
+# Negative control for the zero-location assertion, run on every invocation.
+#
+# The sample is IR written here, not IR the compiler produced, so it does not depend on
+# which shapes the current sources happen to have. That independence is the point: the
+# defect disappeared from the self-hosted build once source growth made those functions
+# single-statement, and a check whose only evidence is "the current output passes" cannot
+# distinguish a compiler that is right from one that stopped producing the shape.
+#
+# Two functions, both shapes that must be caught:
+#   shape_a - the body calls an inlinable function and holds no location
+#   shape_b - the body holds no call at all (getelementptr + ret), so the call-based
+#             assertion above cannot see it
+# and one that must not be caught: a body with a location.
+$synthetic = @'
+define i1 @shape_a(ptr %n)  !dbg !10 {
+    %t1 = call i32 @callee(ptr %n)
+    ret i1 true
+}
+define ptr @shape_b()  !dbg !11 {
+    %t2 = getelementptr inbounds [4 x i8], ptr null, i64 0, i64 0
+    ret ptr %t2
+}
+define i1 @ok_fn(ptr %n)  !dbg !12 {
+    %t3 = icmp eq ptr %n, null, !dbg !13
+    ret i1 %t3, !dbg !13
+}
+'@
+$syntheticZero = Get-ZeroLocationFunctions -Ir $synthetic
+foreach ($want in @('shape_a', 'shape_b')) {
+    if ($syntheticZero -notcontains $want) {
+        $failures.Add("the zero-location assertion did not fire on its own negative sample ($want): it cannot be trusted on compiler output")
+    }
+}
+if ($syntheticZero -contains 'ok_fn') {
+    $failures.Add("the zero-location assertion fired on a function that does carry a location: it over-reports")
+}
+
 # With -IROnly the compile stops at the IR, so no linker and no C runtime are
 # involved: the assertions there are about what the compiler emits, and linking
 # would only add ways for the run to fail over something that is not being checked.
@@ -178,6 +251,26 @@ if ((Test-Path $ll)) {
             $failures.Add("IR line ${lineNo}: call without !dbg inside a function that has one - $t")
             if ($failures.Count -ge 4) { break }
         }
+    }
+
+    # The assertion above needs a call to see the defect, so a function whose body has
+    # no location AND no call passes it: of the 62 such functions the self-hosted
+    # build used to emit, 21 held no call at all (type__type_string is a getelementptr
+    # and a ret). The property is on the function, not on the call: a `define` that
+    # advertises a location must have at least one in its body.
+    #
+    # A header !dbg tells clang the whole body is under debug information, and it then
+    # requires a location on every inlinable call in it. A body with none makes clang
+    # discard the compile unit instead of the call - and a body consisting of a single
+    # statement is exactly that shape, because its only marker is emitted after the
+    # instructions it describes. That is why the self-hosted compiler shipped with no
+    # debug information of its own while every check here was green: the fixture's
+    # functions happened to have several statements each.
+    $zeroLoc = Get-ZeroLocationFunctions -Ir $ir
+    if ($zeroLoc.Count -gt 0) {
+        $shown = ($zeroLoc | Select-Object -First 5) -join ', '
+        $more = if ($zeroLoc.Count -gt 5) { " (+$($zeroLoc.Count - 5) more)" } else { '' }
+        $failures.Add("$($zeroLoc.Count) function(s) whose define carries !dbg but whose body carries none: $shown$more")
     }
 }
 # Where debug info has to survive depends on what the platform's linker does with
