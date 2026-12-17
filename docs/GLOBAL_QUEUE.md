@@ -115,7 +115,8 @@ self : 2  20013  20013  1
 | **T119** | **self 后端对 `vec_reserve(v, <变量>)` 发出重复的 IR 临时名**（`%t85` 定义两次），`--emit-ir` 报 success、clang 拒绝 `multiple definition of local value` | frontend | `emit_vec_reserve`（codegen_ll.miko:2815-2822）对已由 `coerce_i64` 推进的 state 又调一次 `st_new_temp`。**变量容量零覆盖**（全仓只有字面量 64 一例） | **待** |
 | **T120** | `vec_destroy`：显式归还 `data` 缓冲区 | runtime | T16b 方案 (c)：小改动、低风险，但**不减少任何现存程序的泄漏**——是减损不是修复。方案 (b)（tier A 进收集器）被否：会把可恢复泄漏换成 T84 的 UAF | **待裁** |
 | **T112b** | **通道 C（`print("parse error")` 裸打印）全开**：缺 `;`、缺 `}`、括号不匹配、未闭合字符串 **四条全部 `success` exit 0、写出 `.ll`、`clang -c` 通过**（程序确实被编译了，只是不是用户写的那一个）。全仓仅两处：`parser.miko:86`（`expect_kind`，所有文法错误的统一出口）与 `:810` | **stdlib**（跨域授权，写作用域以实际动手的团队为准） | 与 T100 同族且更广：T100 是十个非法字节，这里是所有文法错误。修法：`expect_kind` 的错误接入 `first_parser_error` 记账 + 词法未闭合发 `Invalid`；**不修诊断质量**（那是 T24） | 进行中 |
-| **T121** | `Parser::parseTypeName` 在嵌套数组类型上递归：`mixed` 形状 254 过 / 255 崩，**`--debug-ast` 同崩 ⇒ 栈底在 parser**，早于 sema | frontend | toolchain5 在 T117e/f 中定位；与 T117d「`!`×1400 parser 自崩」同族 | 待 |
+| **T121** | `Parser::parseTypeName` 递归：**参数位置 bisect 到 3371 过 / 3372 崩**（`--debug-ast`）。队列原记的「254」是**字面量**上限——生成器必须写出 N 深字面量满足 N 深类型，于是测到的是字面量（`a: 7` 变体 N=1200 通过，已分离） | toolchain | **进行中**：扁平化 type-name 递归（后缀栈 + cursor 动作保持源序），3371 → ≥4000，IR 逐字节不变 | 进行中 |
+| **T122** | **parser 的真实栈底是 214（`binary_right`）**：九形状×四模式实测，`paren` 259 / `literal` 254 / `binary_right` 214 / `call` ast 356 但 `--compile` 75 / `block` 776 / `typdecl` 类型侧 ≥1300 | frontend | `parsePrimary`→`parseArrayElements`、`parsePrimary "("`、`parseArguments`、`parseBlock`、`parseBinaryExpression` 右操作数。**扁平化会改变 AST 构造顺序，`IR 逐字节相同` 判据在这里难得多**——所以不并入 T121 | 待 |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
 
