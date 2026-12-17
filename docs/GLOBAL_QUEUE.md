@@ -115,6 +115,7 @@ self : 2  20013  20013  1
 | **T119** | **self 后端对 `vec_reserve(v, <变量>)` 发出重复的 IR 临时名**（`%t85` 定义两次），`--emit-ir` 报 success、clang 拒绝 `multiple definition of local value` | frontend | `emit_vec_reserve`（codegen_ll.miko:2815-2822）对已由 `coerce_i64` 推进的 state 又调一次 `st_new_temp`。**变量容量零覆盖**（全仓只有字面量 64 一例） | **待** |
 | **T120** | `vec_destroy`：显式归还 `data` 缓冲区 | runtime | T16b 方案 (c)：小改动、低风险，但**不减少任何现存程序的泄漏**——是减损不是修复。方案 (b)（tier A 进收集器）被否：会把可恢复泄漏换成 T84 的 UAF | **待裁** |
 | **T112b** | 未闭合字符串报告 `success` | frontend | 与 T100 同族，从另一条路逃出空失败通道 | 待 |
+| **T121** | `Parser::parseTypeName` 在嵌套数组类型上递归：`mixed` 形状 254 过 / 255 崩，**`--debug-ast` 同崩 ⇒ 栈底在 parser**，早于 sema | frontend | toolchain5 在 T117e/f 中定位；与 T117d「`!`×1400 parser 自崩」同族 | 待 |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
 
