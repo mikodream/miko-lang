@@ -6,13 +6,13 @@
 
 ---
 
-## 一、基线（2026-12-17，**HEAD `879cebc`**，T107+T112+T117b+T95 已合入）
+## 一、基线（2026-12-17，**HEAD `62adc42`**，T104+T105+T117d+H4 已合入）
 
 | 维度 | 事实 | 证据 |
 |---|---|---|
-| difftest | **172 用例（tests/diff 161 + examples 11）**：**168 pass / 2 known / 2 fail**（两次同；2 fail = 43/47 T84 flake）。**基线是抽样** —— 同树亦见过 158/2/0 与 156/2/2 | `tools/difftest.ps1` |
-| 自举定点 | `4743717dae8d7ea8`，gen1 == gen2 == gen3 | `tools/bootstrap.ps1` |
-| T111 | **412 module-local 调用 / 0 未定义** | 30 秒，无需链接 |
+| difftest | **202 用例（tests/diff 191 + examples 11）**：**200 pass / 2 known / 0 fail**（本轮）。**基线是抽样** —— T84 的两条 flake（43/47）会时有时无 | `tools/difftest.ps1` |
+| 自举定点 | `549f552a5649cb9b`，gen1 == gen2 == gen3（5611577 B/代） | `tools/bootstrap.ps1` |
+| T111 | **2577 module-local calls / 0 undefined** | 30 秒，无需链接 |
 | **集成** | **四团队 26 提交全部合入主线** | `docs/INTEGRATION_COMPLETE.md` |
 
 **四条分支的产出在一个程序里共存且正确**：
