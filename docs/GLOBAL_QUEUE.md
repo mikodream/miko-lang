@@ -98,7 +98,7 @@ self : 2  20013  20013  1
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
 | **T107** | **`to_string_code_point(cp) -> string`** | frontend | 真 UTF-8 编码器（`to_string_char` 只能发单字节，`utf8_char_count` 返回 -1）。**传输条件**：三条拒绝（超范围、代理项、负数）分开；`65535` 不是代理项；`36`/`37` 不动 | **✅ 完成 `f8cc161`**（167/2/0，169 例，bootstrap 7c5c969，108/108） |
-| **T95** | **runtime 首片迁移：3 函数 / 36 行 / 358 调用** | runtime | `miko_char_at`(323)、`miko_write_file`(28)、`miko_str_index_of`(7)。**排除 `file_exists`**（失败伪装成编译器缺陷）；**排除 `print_*`**（搬了等于没搬） | **本轮** |
+| **T95** | **runtime 首片迁移：3 函数 / 36 行 / 358 调用** | runtime | `miko_char_at`(323)、`miko_write_file`(28)、`miko_str_index_of`(7)。**排除 `file_exists`**（失败伪装成编译器缺陷）；**排除 `print_*`**（搬了等于没搬） | **✅ 完成 `e20c8c5`**（miko_runtime.c −32 行，新增 compiler/miko_runtime.miko 67 行；bootstrap a30c5a16 99/99；T111 0） |
 | **T112** | **`is_letter(cp)` 二分查找形式** | stdlib | 677 区间，函数局部 `[i64; 677]` 数组，15 行源码，109× IR。**依赖已撤回** | **✅ 完成 `17eddee`+`cb0bbce`**（161/2/0，163 例；新例 361–363；跨 170/170/170/167 四段避 __chkstk） |
 | **T117b** | **算术链 `+ - * / %` 的 `emitBinary` 左递归** | toolchain（跨域） | 700 项崩溃。短路链的扁平化不适用于算术链：每层必须求值两个操作数。**判据含结合性（`-`）与混合优先级** | **✅ 完成 `156c271`**（+ - * / % @1200 全过；速度交错 +1.3%/+4.4% 在噪声内；bootstrap 不动） |
 | **T117c** | `Interpreter::evalExpr` 递归 | frontend | 1000 通过 / 2000 崩溃。**单独任务，不与 T117b 合并** | 待 |
