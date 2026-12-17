@@ -1751,9 +1751,61 @@ private:
             return {result, Type(TypeKind::Bool)};
         }
 
+        // T117b: flatten a left-deep run of arithmetic operators with an explicit
+        // evaluation stack. The && / || path above cannot be reused: a short-circuit
+        // operand only decides "continue or stop", while every arithmetic level must
+        // evaluate BOTH operands, emit one instruction, and hand the result outward.
+        // Without this, emitExpr -> emitBinary -> emitExpr(left) costs one frame pair
+        // per term and 700 terms killed the process with STATUS_STACK_OVERFLOW
+        // (exit -1073741571) and no diagnostic.
+        //
+        // The boundary is the operator CLASS, not a single spelling: only + - * / %
+        // join the spine. A left child whose node is not binary, or whose operator is
+        // not in that set (e.g. `==`, `<`, `&&`), stops the run and is emitted by the
+        // ordinary recursive path. Right operands are ALWAYS emitted through emitExpr,
+        // so in `a + b * c` the `b * c` subtree is a right operand of `+` and keeps its
+        // own precedence: it is never swallowed by the outer run.
+        //
+        // `-` and `/` are not associative. Folding from the innermost spine entry
+        // outward, each time with that entry's own operator, preserves the exact AST
+        // order: ((a - b) - c) stays (a - b) - c. An n-ary instruction would be wrong.
+        if (isFlattenableArithmeticOp(op)) {
+            std::vector<const BinaryExpr*> spine;
+            const Expr* cursor = &expression;
+            while (const auto* inner = dynamic_cast<const BinaryExpr*>(cursor)) {
+                if (!isFlattenableArithmeticOp(inner->op())) {
+                    break;
+                }
+                spine.push_back(inner);
+                cursor = &inner->left();
+            }
+
+            // Evaluation order is identical to the recursive path: the innermost
+            // left operand first, then each level's right operand walking back out.
+            ValueInfo accumulator = emitExpr(*cursor);
+            for (std::size_t k = spine.size(); k-- > 0;) {
+                ValueInfo right = emitExpr(spine[k]->right());
+                accumulator = emitBinaryOp(spine[k]->op(), accumulator, right);
+            }
+            return accumulator;
+        }
+
         ValueInfo left = emitExpr(expression.left());
         ValueInfo right = emitExpr(expression.right());
+        return emitBinaryOp(op, left, right);
+    }
 
+    static bool isFlattenableArithmeticOp(const std::string& op) {
+        return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
+    }
+
+    // The one decision point for a binary operation whose operands have ALREADY been
+    // evaluated. Both the recursive path and the flattened arithmetic path call it, so
+    // commonType, the string and ptr special cases, the numeric conversions, and the
+    // division checks cannot drift between the two. This helper takes values, not an
+    // AST node: synthesising a node for the iterative path would duplicate the AST
+    // that the flattening exists to avoid walking.
+    ValueInfo emitBinaryOp(const std::string& op, ValueInfo left, ValueInfo right) {
         if (op == "+" && left.type.kind() == TypeKind::String && right.type.kind() == TypeKind::String) {
             return emitStringConcat(left.value, right.value);
         }
@@ -1766,7 +1818,7 @@ private:
         // Two raw addresses compare as addresses: icmp on the pointers themselves.
         //
         // This sits ABOVE commonType rather than inside it, mirroring how string is
-        // handled one block up, for the same reason: commonType is a numeric-promotion
+        // handled earlier in this function, for the same reason: commonType is a numeric-promotion
         // function, and a pointer comparison is not a numeric operation. Routing `ptr`
         // through commonType made it fall into that function's non-numeric rejection
         // (`!left.isNumeric()` -> Unknown), after which this builder's isUnknown guard
