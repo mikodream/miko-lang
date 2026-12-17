@@ -597,6 +597,46 @@ Type Sema::inferUnaryResult(const UnaryExpr& unary, Type operand) {
     return annotateResult(node, Type::unknown());
 }
 
+// T117e / T117f. The index and field decisions, unchanged from what inferExpr used
+// to do inline.
+//
+// Same reason as inferUnaryResult: a chain of these nodes is folded by a loop, so the
+// decision has to live somewhere the loop can call. One rule, one place, so a spine
+// walk and a recursive walk cannot disagree about what `a[i]` or `s.f` means.
+Type Sema::inferIndexResult(const IndexExpr& index, Type target, Type indexType) {
+    if (!indexType.isInteger()) {
+        report(index.index(), "array index must be an integer, got '" + indexType.name() + "'");
+    }
+
+    if (!target.isArray() && !target.isVec()) {
+        report(index.target(), "cannot index non-array value of type '" + target.name() + "'");
+        return Type::unknown();
+    }
+
+    return target.elementType();
+}
+
+Type Sema::inferFieldResult(const FieldAccessExpr& field, Type target) {
+    if (target.kind() != TypeKind::Struct) {
+        report(field.target(), "cannot access field '" + field.field() + "' on non-struct value of type '" + target.name() + "'");
+        return Type::unknown();
+    }
+
+    const StructInfo* info = lookupStruct(target.structName());
+    if (!info) {
+        report(field.target(), "unknown struct type '" + target.structName() + "'");
+        return Type::unknown();
+    }
+
+    const auto found = info->fieldIndices.find(field.field());
+    if (found == info->fieldIndices.end()) {
+        report(field, "struct '" + target.name() + "' has no field '" + field.field() + "'");
+        return Type::unknown();
+    }
+
+    return Type::fromName(info->fields[found->second].type());
+}
+
 Type Sema::inferExpr(const Expr& expression) {
     if (const auto* integer = dynamic_cast<const IntegerExpr*>(&expression)) {
         // T55 S2: a literal is typed by its VALUE, not by a fixed default.
@@ -714,64 +754,134 @@ Type Sema::inferExpr(const Expr& expression) {
     }
 
     if (const auto* array = dynamic_cast<const ArrayExpr*>(&expression)) {
-        if (array->elements().empty()) {
-            report(*array, "cannot infer type for empty array literal");
-            return Type::unknown();
+        // T117f: a nested array literal is walked with an explicit stack.
+        //
+        // `[[[7]]]` is three ArrayExpr nodes nested through `elements()`, so this
+        // branch recursed once per level. It is the bottom that the mixed shape hit
+        // after its access spine was flattened: `c.a[0][0]…` needs a nested literal
+        // to initialise `a`, and an 85-deep one killed the process with
+        // STATUS_STACK_OVERFLOW in --debug-types while every access expression in the
+        // program was a single level.
+        //
+        // The recursion is "infer each element, then combine"; the stack below records
+        // (array, next element index, type accumulated so far) per level, so the
+        // combining happens in exactly the original order.
+        struct ArrayLevel {
+            const ArrayExpr* array;
+            std::size_t next;
+            Type accumulated;
+        };
+        std::vector<ArrayLevel> levels;
+        levels.push_back({array, 0, Type::unknown()});
+
+        for (;;) {
+            ArrayLevel& level = levels.back();
+            if (level.next >= level.array->elements().size()) {
+                // All elements seen: this level's type is the array of what they
+                // agreed on. An empty literal has no element type to name.
+                Type result = level.array->elements().empty()
+                                  ? Type::unknown()
+                                  : Type::arrayOf(level.accumulated, level.array->elements().size());
+                if (level.array->elements().empty()) {
+                    report(*level.array, "cannot infer type for empty array literal");
+                }
+                levels.pop_back();
+                if (levels.empty()) {
+                    return result;
+                }
+                ArrayLevel& parent = levels.back();
+                if (parent.next == 0) {
+                    parent.accumulated = result;
+                } else {
+                    Type common = commonType(parent.accumulated, result);
+                    if (common.isUnknown()) {
+                        const Expr* element = parent.array->elements()[parent.next].get();
+                        if (!canImplicitlyConvert(result, parent.accumulated)) {
+                            report(*element, "array element " + std::to_string(parent.next + 1) + " has type '" + result.name()
+                                   + "', expected compatible with '" + parent.accumulated.name() + "'");
+                        }
+                    } else {
+                        parent.accumulated = common;
+                    }
+                }
+                parent.next++;
+                continue;
+            }
+
+            const Expr* element = level.array->elements()[level.next].get();
+            if (const auto* nested = dynamic_cast<const ArrayExpr*>(element)) {
+                levels.push_back({nested, 0, Type::unknown()});
+                continue;
+            }
+            // A non-array element: inferred once, then folded into this level.
+            Type result = inferExpr(*element);
+            if (level.next == 0) {
+                level.accumulated = result;
+            } else {
+                Type common = commonType(level.accumulated, result);
+                if (common.isUnknown()) {
+                    if (!canImplicitlyConvert(result, level.accumulated)) {
+                        report(*element, "array element " + std::to_string(level.next + 1) + " has type '" + result.name()
+                               + "', expected compatible with '" + level.accumulated.name() + "'");
+                    }
+                } else {
+                    level.accumulated = common;
+                }
+            }
+            level.next++;
+        }
+    }
+
+    // T117e / T117f: an index or field chain is walked, not recursed.
+    //
+    // Both node kinds carry exactly one child that can continue the chain (`target`),
+    // so `a[i][i]…` and `s.f.f…` are the same shape as the unary spine: N nodes, one
+    // of which is not the continuation. The old code called inferExpr(index->target())
+    // first, so 84 levels exhausted the 1 MB stack and the process died with
+    // STATUS_STACK_OVERFLOW (exit -1073741571) and no diagnostic - in --debug-types,
+    // which runs neither codegen nor the interpreter.
+    //
+    // One walk handles BOTH kinds, because a chain can cross them: `c.a[0][0]…` is an
+    // IndexExpr whose target is a FieldAccessExpr. Flattening only one kind leaves the
+    // other as one recursive frame per level, which is why the mixed shape broke at 81
+    // while both pure spines broke at 83. The level tag says which helper applies.
+    if (dynamic_cast<const IndexExpr*>(&expression) || dynamic_cast<const FieldAccessExpr*>(&expression)) {
+        struct AccessLevel {
+            const IndexExpr* index;       // non-null: an index level
+            const FieldAccessExpr* field; // non-null: a field level
+        };
+        std::vector<AccessLevel> spine;
+        const Expr* cursor = &expression;
+        for (;;) {
+            if (const auto* inner = dynamic_cast<const IndexExpr*>(cursor)) {
+                spine.push_back({inner, nullptr});
+                cursor = &inner->target();
+                continue;
+            }
+            if (const auto* inner = dynamic_cast<const FieldAccessExpr*>(cursor)) {
+                spine.push_back({nullptr, inner});
+                cursor = &inner->target();
+                continue;
+            }
+            break;
         }
 
-        Type elementType = inferExpr(*array->elements().front());
-        for (std::size_t i = 1; i < array->elements().size(); ++i) {
-            Type current = inferExpr(*array->elements()[i]);
-            Type common = commonType(elementType, current);
-            if (common.isUnknown()) {
-                if (!canImplicitlyConvert(current, elementType)) {
-                    report(*array->elements()[i], "array element " + std::to_string(i + 1) + " has type '" + current.name()
-                           + "', expected compatible with '" + elementType.name() + "'");
-                }
+        // cursor is the innermost non-chain target, typed once by the ordinary path.
+        Type target = inferExpr(*cursor);
+        for (std::size_t index = spine.size(); index-- > 0;) {
+            const AccessLevel& level = spine[index];
+            if (level.index != nullptr) {
+                // The index operand is its own subtree; its depth is the SOURCE'S
+                // nesting depth, not the chain's length. Evaluated as the fold reaches
+                // this level, i.e. innermost level first, which is the order the
+                // recursive calls produced.
+                const Type indexType = inferExpr(level.index->index());
+                target = inferIndexResult(*level.index, target, indexType);
             } else {
-                elementType = common;
+                target = inferFieldResult(*level.field, target);
             }
         }
-
-        return Type::arrayOf(elementType, array->elements().size());
-    }
-
-    if (const auto* index = dynamic_cast<const IndexExpr*>(&expression)) {
-        Type target = inferExpr(index->target());
-        Type indexType = inferExpr(index->index());
-
-        if (!indexType.isInteger()) {
-            report(index->index(), "array index must be an integer, got '" + indexType.name() + "'");
-        }
-
-        if (!target.isArray() && !target.isVec()) {
-            report(index->target(), "cannot index non-array value of type '" + target.name() + "'");
-            return Type::unknown();
-        }
-
-        return target.elementType();
-    }
-
-    if (const auto* field = dynamic_cast<const FieldAccessExpr*>(&expression)) {
-        Type target = inferExpr(field->target());
-        if (target.kind() != TypeKind::Struct) {
-            report(field->target(), "cannot access field '" + field->field() + "' on non-struct value of type '" + target.name() + "'");
-            return Type::unknown();
-        }
-
-        const StructInfo* info = lookupStruct(target.structName());
-        if (!info) {
-            report(field->target(), "unknown struct type '" + target.structName() + "'");
-            return Type::unknown();
-        }
-
-        const auto found = info->fieldIndices.find(field->field());
-        if (found == info->fieldIndices.end()) {
-            report(*field, "struct '" + target.name() + "' has no field '" + field->field() + "'");
-            return Type::unknown();
-        }
-
-        return Type::fromName(info->fields[found->second].type());
+        return target;
     }
 
     if (const auto* literal = dynamic_cast<const StructLiteralExpr*>(&expression)) {
@@ -1382,14 +1492,33 @@ const EnumInfo* Sema::lookupEnum(const std::string& name) const {
 }
 
 Type Sema::resolveType(Type type) const {
+    // T117f: the element chain is walked, not recursed - same reason as
+    // Type::fromName. A declared type only needs resolving at its LEAVES (a struct
+    // name that is really an enum), so the wrappers are recorded and replayed.
+    struct Wrapper {
+        bool isVec;
+        std::size_t length;
+    };
+    std::vector<Wrapper> wrappers;
+    Type cursor = type;
+    while (cursor.isArray() || cursor.isVec()) {
+        wrappers.push_back({cursor.isVec(), cursor.arrayLength()});
+        cursor = cursor.elementType();
+    }
+
+    if (!wrappers.empty()) {
+        Type resolved = resolveType(cursor);
+        for (std::size_t index = wrappers.size(); index-- > 0;) {
+            resolved = wrappers[index].isVec ? Type::vecOf(resolved)
+                                             : Type::arrayOf(resolved, wrappers[index].length);
+        }
+        return resolved;
+    }
+
     if (type.kind() == TypeKind::Struct && structs_.find(type.structName()) == structs_.end()) {
         if (enums_.find(type.structName()) != enums_.end()) {
             return Type::enumOf(type.structName());
         }
-    }
-    if (type.isArray() || type.isVec()) {
-        return type.isVec() ? Type::vecOf(resolveType(type.elementType()))
-                            : Type::arrayOf(resolveType(type.elementType()), type.arrayLength());
     }
     return type;
 }
