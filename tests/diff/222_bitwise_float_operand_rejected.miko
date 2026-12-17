@@ -1,0 +1,4 @@
+// T104: float operands are not integer operands.
+fn main() {
+    print(to_string_i64(1.5 & 2.0));
+}

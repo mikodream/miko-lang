@@ -87,6 +87,16 @@ const char* tokenKindName(TokenKind kind) {
         return "AndAnd";
     case TokenKind::OrOr:
         return "OrOr";
+    case TokenKind::Ampersand:
+        return "Ampersand";
+    case TokenKind::Pipe:
+        return "Pipe";
+    case TokenKind::Caret:
+        return "Caret";
+    case TokenKind::ShiftLeft:
+        return "ShiftLeft";
+    case TokenKind::ShiftRight:
+        return "ShiftRight";
     case TokenKind::LeftParen:
         return "LeftParen";
     case TokenKind::RightParen:

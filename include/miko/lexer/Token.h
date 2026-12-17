@@ -51,6 +51,11 @@ enum class TokenKind {
     GreaterEqual,
     AndAnd,
     OrOr,
+    Ampersand,
+    Pipe,
+    Caret,
+    ShiftLeft,
+    ShiftRight,
 
     LeftParen,
     RightParen,

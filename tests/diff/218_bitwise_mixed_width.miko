@@ -1,0 +1,17 @@
+// T104: mixed i32/i64 operands. The result is the common type (i64) and the
+// i32 side is widened: a | b with b = 2^32 keeps all 33 bits. A result narrowed
+// back to i32 would print 1 and fail. shift_wide also shows the shift result
+// type is the common type (i64), so its mask is 63 not 31.
+fn main() {
+    let a: i32 = 1;
+    let b: i64 = 4294967296;
+    print("or_wide=" + to_string_i64(a | b));
+    print("and_wide=" + to_string_i64(a & b));
+    print("xor_wide=" + to_string_i64(a ^ b));
+    let c: i64 = a | b;
+    print("assigned_i64=" + to_string_i64(c));
+    let k: i64 = 32;
+    print("shift_wide=" + to_string_i64(a << k));
+    print("shift_wide_mask=" + to_string_i64(a << b));
+    print("shr_wide=" + to_string_i64(b >> 32));
+}

@@ -1,0 +1,18 @@
+// T104: bitwise OR.
+fn main() {
+    let a: i64 = 6;
+    let b: i64 = 3;
+    print("a=" + to_string_i64(a | b));
+    let c: i64 = 12;
+    let d: i64 = 10;
+    print("b=" + to_string_i64(c | d));
+    let e: i64 = -8;
+    let f: i64 = 1;
+    print("c=" + to_string_i64(e | f));
+    let g: i64 = -1;
+    let h: i64 = 0;
+    print("d=" + to_string_i64(g | h));
+    let i: i64 = 0;
+    let j: i64 = 0;
+    print("e=" + to_string_i64(i | j));
+}

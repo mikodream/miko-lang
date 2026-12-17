@@ -481,6 +481,31 @@ Type Sema::inferBinaryResult(const BinaryExpr& binary, Type left, Type right) {
         return annotateResult(node, Type(TypeKind::Bool));
     }
 
+    // T104: bitwise operators. Operands must be integer types and the result is
+    // the common (wider) integer type: both i32 -> i32, any i64 -> i64.
+    //
+    // The test names I32/I64 directly rather than isInteger(): Type::isInteger()
+    // also admits char and byte, and char is a character code, not a bit width.
+    // Letting char in would also settle T65 (what char arithmetic's result width
+    // is) as a side effect. bool must be refused here too: canImplicitlyConvert
+    // lets bool reach i32, so an "is numeric-ish" test would accept `true & true`.
+    if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+        if (left.isUnknown() || right.isUnknown()) {
+            return annotateResult(node, commonType(left, right));
+        }
+        const bool leftInteger = left.kind() == TypeKind::I32 || left.kind() == TypeKind::I64;
+        const bool rightInteger = right.kind() == TypeKind::I32 || right.kind() == TypeKind::I64;
+        if (!leftInteger || !rightInteger) {
+            report(binary, "operator '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
+            return annotateResult(node, Type::unknown());
+        }
+        Type result = commonType(left, right);
+        if (result.isUnknown()) {
+            report(binary, "operator '" + op + "' cannot be applied to '" + left.name() + "' and '" + right.name() + "'");
+        }
+        return annotateResult(node, result);
+    }
+
     if (op == "&&" || op == "||") {
         if (!canImplicitlyConvert(left, Type(TypeKind::Bool)) || !canImplicitlyConvert(right, Type(TypeKind::Bool))) {
             report(binary, "logical operator '" + op + "' requires bool-compatible operands");

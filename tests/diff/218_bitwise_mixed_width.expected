@@ -1,0 +1,7 @@
+or_wide=4294967297
+and_wide=0
+xor_wide=4294967297
+assigned_i64=4294967297
+shift_wide=4294967296
+shift_wide_mask=1
+shr_wide=1

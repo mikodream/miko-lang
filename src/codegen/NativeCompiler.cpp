@@ -1871,6 +1871,24 @@ private:
         left = convertValue(left, type);
         right = convertValue(right, type);
 
+        // T104: bitwise operators and shifts. Sema accepted only i32/i64 operands,
+        // and the common (wider) integer type has already been applied above.
+        if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+            if (op == "&") return {builder_.CreateAnd(left.value, right.value), type};
+            if (op == "|") return {builder_.CreateOr(left.value, right.value), type};
+            if (op == "^") return {builder_.CreateXor(left.value, right.value), type};
+
+            // The shift count is masked to the width's low bits: i32 & 31, i64 & 63.
+            // LLVM's shl/ashr is poison when count >= width; masking makes the
+            // operation total and matches the interpreter and the self backend.
+            // `>>` is arithmetic (sign-filling) right shift.
+            const uint64_t width = type.kind() == TypeKind::I32 ? 32u : 64u;
+            llvm::Value* mask = llvm::ConstantInt::get(llvmType(type), width - 1);
+            llvm::Value* count = builder_.CreateAnd(right.value, mask, "shift.count");
+            if (op == "<<") return {builder_.CreateShl(left.value, count), type};
+            return {builder_.CreateAShr(left.value, count), type};
+        }
+
         if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
             if (type.isFloat()) {
                 if (op == "+") return {builder_.CreateFAdd(left.value, right.value), type};

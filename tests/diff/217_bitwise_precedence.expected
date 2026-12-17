@@ -1,0 +1,9 @@
+add_shift=24
+shift_mul=16
+and_or=4
+xor_and=7
+shift_or=5
+rshift_assoc=2
+lshift_assoc=8
+paren_eq=true
+shift_rel=true

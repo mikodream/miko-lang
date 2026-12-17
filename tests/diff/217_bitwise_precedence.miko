@@ -1,0 +1,20 @@
+// T104: C-like precedence and left associativity for the new operators.
+// Each line is a value only the C ordering produces:
+//   add_shift  (1+2)<<3 = 24   (a shift-tighter ordering would give 17)
+//   shift_mul  1<<(2*2) = 16   (a shift-tighter ordering would give 8)
+//   and_or     4|(1&2)  = 4    (equal precedence, left assoc -> (4|1)&2 = 0)
+//   xor_and    5^(2&3)  = 7    (equal precedence, left assoc -> 3)
+//   shift_or   (1<<2)|1 = 5    (or tighter -> 1<<(2|1) = 8)
+//   rshift_assoc, lshift_assoc: left associativity
+//   shift_rel: relational is looser than shift
+fn main() {
+    print("add_shift=" + to_string_i64(1 + 2 << 3));
+    print("shift_mul=" + to_string_i64(1 << 2 * 2));
+    print("and_or=" + to_string_i64(4 | 1 & 2));
+    print("xor_and=" + to_string_i64(5 ^ 2 & 3));
+    print("shift_or=" + to_string_i64(1 << 2 | 1));
+    print("rshift_assoc=" + to_string_i64(16 >> 2 >> 1));
+    print("lshift_assoc=" + to_string_i64(1 << 1 << 2));
+    print("paren_eq=" + to_string_bool((1 | 2) == 3));
+    print("shift_rel=" + to_string_bool(1 << 2 < 8));
+}

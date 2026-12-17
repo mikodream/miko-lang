@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <cmath>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -1235,6 +1236,41 @@ Value Interpreter::applyBinary(const std::string& op, const Value& left, const V
 
     if (op == "+" && (left.kind() == ValueKind::String || right.kind() == ValueKind::String)) {
         return Value::string(left.toString() + right.toString());
+    }
+
+    // T104: bitwise operators and shifts. Sema accepted only i32/i64 operands
+    // and wrote the result type onto the node, so `toI32` says which width the
+    // result lives in. Shift counts are masked to the width's low bits (i32 & 31,
+    // i64 & 63); `>>` is an arithmetic (sign-filling) right shift.
+    if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+        const long long l = left.asInteger();
+        const long long r = right.asInteger();
+        if (op == "&") return Value::integer(wrap(l & r));
+        if (op == "|") return Value::integer(wrap(l | r));
+        if (op == "^") return Value::integer(wrap(l ^ r));
+
+        if (toI32) {
+            const std::uint32_t u = static_cast<std::uint32_t>(l);
+            const unsigned k = static_cast<unsigned>(static_cast<std::uint32_t>(r) & 31u);
+            if (op == "<<") {
+                return Value::integer(wrap(static_cast<long long>(u << k)));
+            }
+            std::uint32_t shifted = u >> k;
+            if (l < 0 && k > 0) {
+                shifted |= ~std::uint32_t(0) << (32 - k);
+            }
+            return Value::integer(static_cast<long long>(static_cast<std::int32_t>(shifted)));
+        }
+        const std::uint64_t u64 = static_cast<std::uint64_t>(l);
+        const unsigned k = static_cast<unsigned>(static_cast<std::uint64_t>(r) & 63u);
+        if (op == "<<") {
+            return Value::integer(static_cast<long long>(u64 << k));
+        }
+        std::uint64_t shifted = u64 >> k;
+        if (l < 0 && k > 0) {
+            shifted |= ~std::uint64_t(0) << (64 - k);
+        }
+        return Value::integer(static_cast<long long>(shifted));
     }
 
     if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {

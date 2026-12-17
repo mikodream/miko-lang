@@ -2411,15 +2411,7 @@ fn tc_find_top_op(text: string, ops: string): i64 {
 // operand type, a single atom is itself. Typing the operands rather than the
 // whole text is what keeps `p.x + p.y` from being read as type `p`.
 fn tc_type_of(text: string, locals: string, structs: string, fns: string): string {
-    if tc_find_top_op(text, "<>") < len(text) {
-        return "bool";
-    }
-    let eq = tc_find_top_op(text, "=");
-    if eq < len(text) && eq + 1 < len(text) && char_at(text, eq + 1) == '=' {
-        return "bool";
-    }
-    let bang = tc_find_top_op(text, "!");
-    if bang < len(text) {
+    if tc_find_top_op(text, "!") < len(text) {
         return "bool";
     }
     // A LEADING minus is a unary sign, not subtraction. tc_find_top_op scans from
@@ -2447,13 +2439,34 @@ fn tc_type_of(text: string, locals: string, structs: string, fns: string): strin
             }
         }
     }
-    let arith = tc_find_top_op(text, "+-*/%");
-    if arith < len(text) {
-        let left = tc_type_of(substring(text, 0, arith), locals, structs, fns);
-        if left != "" {
-            return left;
+    let pos = tc_find_lowest_op(text);
+    if pos < len(text) {
+        let op = tc_op_at(text, pos);
+        if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+            || op == "&&" || op == "||" {
+            return "bool";
         }
-        return tc_type_of(substring(text, arith + 1, len(text) - arith - 1), locals, structs, fns);
+        if tc_is_bitwise_op(op) {
+            let left = tc_type_of(substring(text, 0, pos), locals, structs, fns);
+            let right = tc_type_of(substring(text, pos + len(op), len(text) - pos - len(op)), locals, structs, fns);
+            if left == "" {
+                return right;
+            }
+            if right == "" {
+                return left;
+            }
+            if left == "i32" && right == "i32" {
+                return "i32";
+            }
+            return "i64";
+        }
+        if tc_is_arith_op(op) {
+            let left = tc_type_of(substring(text, 0, pos), locals, structs, fns);
+            if left != "" {
+                return left;
+            }
+            return tc_type_of(substring(text, pos + len(op), len(text) - pos - len(op)), locals, structs, fns);
+        }
     }
     return tc_atom_type(text, locals, structs, fns);
 }
@@ -2463,37 +2476,142 @@ fn tc_is_arith_op(op: string): bool {
     return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
 }
 
-// The operator text at `pos`, taking the second character of a two-character
-// comparison with it. `<=` must not be read as `<` followed by an operand "= b",
-// and `==` must not be read as a one-character operator at all.
+// Whether `op` is one of the bitwise operators added by T104.
+fn tc_is_bitwise_op(op: string): bool {
+    return op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>";
+}
+
+// The precedence level of a binary operator: 1 is loosest, 10 tightest, 0 means
+// not a binary operator. C-like and left-associative for all of them.
+//
+//   || 1   && 2   | 3   ^ 4   & 5   == != 6   < <= > >= 7   << >> 8   + - 9   * / % 10
+fn tc_binop_precedence(op: string): i64 {
+    if op == "||" {
+        return 1;
+    }
+    if op == "&&" {
+        return 2;
+    }
+    if op == "|" {
+        return 3;
+    }
+    if op == "^" {
+        return 4;
+    }
+    if op == "&" {
+        return 5;
+    }
+    if op == "==" || op == "!=" {
+        return 6;
+    }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {
+        return 7;
+    }
+    if op == "<<" || op == ">>" {
+        return 8;
+    }
+    if op == "+" || op == "-" {
+        return 9;
+    }
+    if op == "*" || op == "/" || op == "%" {
+        return 10;
+    }
+    return 0;
+}
+
+// The operator text at `pos`, taking the longest spelling that fits. `<=` must
+// not be read as `<` followed by an operand "= b", and `<<` must not be read as
+// `<` followed by `<`.
 fn tc_op_at(text: string, pos: i64): string {
+    let n = len(text);
     let ch = char_at(text, pos);
-    let two_char = ch == '=' || ch == '!' || ch == '<' || ch == '>';
-    if two_char && pos + 1 < len(text) && char_at(text, pos + 1) == '=' {
-        return substring(text, pos, 2);
+    if pos + 1 < n {
+        let next = char_at(text, pos + 1);
+        let pair = false;
+        if ch == '=' && next == '=' {
+            pair = true;
+        }
+        if ch == '!' && next == '=' {
+            pair = true;
+        }
+        if ch == '<' && next == '=' {
+            pair = true;
+        }
+        if ch == '>' && next == '=' {
+            pair = true;
+        }
+        if ch == '<' && next == '<' {
+            pair = true;
+        }
+        if ch == '>' && next == '>' {
+            pair = true;
+        }
+        if ch == '&' && next == '&' {
+            pair = true;
+        }
+        if ch == '|' && next == '|' {
+            pair = true;
+        }
+        if pair {
+            return substring(text, pos, 2);
+        }
     }
     return substring(text, pos, 1);
 }
 
 // The index of this expression's root operator: the loosest one at depth 0.
 //
-// Precedence, loosest first: `||`, `&&`, comparisons, arithmetic. Splitting on the
-// loosest operator is what makes the recursion follow the expression the language
-// actually describes, instead of whatever operator happens to appear first.
+// Precedence, loosest first: `||`, `&&`, `|`, `^`, `&`, comparisons/shift,
+// arithmetic (see tc_binop_precedence for the full table). Splitting on the
+// loosest operator is what makes the recursion follow the expression the
+// language actually describes, instead of whatever operator happens to appear
+// first.
 fn tc_find_lowest_op(text: string): i64 {
-    let pos = tc_find_top_op(text, "|");
-    if pos < len(text) {
-        return pos;
+    let n = len(text);
+    let i: i64 = 0;
+    let depth: i64 = 0;
+    let quote: char = ' ';
+    let best: i64 = n;
+    let best_prec: i64 = 0;
+    while i < n {
+        let ch = char_at(text, i);
+        if quote != ' ' {
+            if ch == quote {
+                quote = ' ';
+            }
+            i = i + 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = ch;
+            i = i + 1;
+            continue;
+        }
+        if ch == '(' || ch == '[' || ch == '{' {
+            depth = depth + 1;
+            i = i + 1;
+            continue;
+        }
+        if ch == ')' || ch == ']' || ch == '}' {
+            depth = depth - 1;
+            i = i + 1;
+            continue;
+        }
+        if depth == 0 {
+            let op = tc_op_at(text, i);
+            let prec = tc_binop_precedence(op);
+            if prec > 0 {
+                if best_prec == 0 || prec < best_prec {
+                    best_prec = prec;
+                    best = i;
+                }
+                i = i + len(op);
+                continue;
+            }
+        }
+        i = i + 1;
     }
-    pos = tc_find_top_op(text, "&");
-    if pos < len(text) {
-        return pos;
-    }
-    pos = tc_find_top_op(text, "=!<>");
-    if pos < len(text) {
-        return pos;
-    }
-    return tc_find_top_op(text, "+-*/%");
+    return best;
 }
 
 // The index of the first `(` that is not inside a quote.
@@ -2578,6 +2696,25 @@ fn tc_check_arith(op: string, left_text: string, right_text: string,
     return "";
 }
 
+// T104: bitwise operators take the two integer types only. Not tc_is_numeric
+// (that includes floats) and not tc_is_integer_ty (that includes char): the
+// operand must be i32 or i64. An unresolvable side is left to its own check.
+fn tc_check_bitwise(op: string, left_text: string, right_text: string,
+                    operator_locals: string, structs: string, fns: string): string {
+    let left = tc_type_of(left_text, operator_locals, structs, fns);
+    let right = tc_type_of(right_text, operator_locals, structs, fns);
+    if left == "" || right == "" {
+        return "";
+    }
+    if left != "i32" && left != "i64" {
+        return "operator operands are incompatible";
+    }
+    if right != "i32" && right != "i64" {
+        return "operator operands are incompatible";
+    }
+    return "";
+}
+
 // Checks every arithmetic application inside one expression, at any depth.
 //
 // The earlier version of this check searched the whole text once for "+-*/%" and
@@ -2608,6 +2745,12 @@ fn tc_check_expr(text: string, operator_locals: string, structs: string, fns: st
     let right = substring(t, pos + len(op), len(t) - pos - len(op));
     if tc_is_arith_op(op) {
         let verdict = tc_check_arith(op, left, right, operator_locals, structs, fns);
+        if verdict != "" {
+            return verdict;
+        }
+    }
+    if tc_is_bitwise_op(op) {
+        let verdict = tc_check_bitwise(op, left, right, operator_locals, structs, fns);
         if verdict != "" {
             return verdict;
         }
@@ -2654,6 +2797,12 @@ fn tc_check_operator(op: string, left_text: string, right_text: string,
                      operator_locals: string, structs: string, fns: string): string {
     if tc_is_arith_op(op) {
         let verdict = tc_check_arith(op, left_text, right_text, operator_locals, structs, fns);
+        if verdict != "" {
+            return verdict;
+        }
+    }
+    if tc_is_bitwise_op(op) {
+        let verdict = tc_check_bitwise(op, left_text, right_text, operator_locals, structs, fns);
         if verdict != "" {
             return verdict;
         }

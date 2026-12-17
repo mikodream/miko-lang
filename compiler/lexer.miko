@@ -270,8 +270,18 @@ pub fn lex(source: string): string {
             i = i + 2;
             continue;
         }
+        if ch == '<' && i + 1 < length && char_at(source, i + 1) == '<' {
+            stream = token.append_token(stream, "ShiftLeft", "<<", line);
+            i = i + 2;
+            continue;
+        }
         if ch == '>' && i + 1 < length && char_at(source, i + 1) == '=' {
             stream = token.append_token(stream, "GreaterEqual", ">=", line);
+            i = i + 2;
+            continue;
+        }
+        if ch == '>' && i + 1 < length && char_at(source, i + 1) == '>' {
+            stream = token.append_token(stream, "ShiftRight", ">>", line);
             i = i + 2;
             continue;
         }
@@ -280,9 +290,24 @@ pub fn lex(source: string): string {
             i = i + 2;
             continue;
         }
+        if ch == '&' {
+            stream = token.append_token(stream, "Ampersand", "&", line);
+            i = i + 1;
+            continue;
+        }
         if ch == '|' && i + 1 < length && char_at(source, i + 1) == '|' {
             stream = token.append_token(stream, "OrOr", "||", line);
             i = i + 2;
+            continue;
+        }
+        if ch == '|' {
+            stream = token.append_token(stream, "Pipe", "|", line);
+            i = i + 1;
+            continue;
+        }
+        if ch == '^' {
+            stream = token.append_token(stream, "Caret", "^", line);
+            i = i + 1;
             continue;
         }
         if ch == '-' && i + 1 < length && char_at(source, i + 1) == '>' {

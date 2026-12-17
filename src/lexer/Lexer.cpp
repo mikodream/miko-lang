@@ -112,22 +112,30 @@ Token Lexer::nextToken() {
         if (match('=')) {
             return makeToken(TokenKind::LessEqual, start, startOffset);
         }
+        if (match('<')) {
+            return makeToken(TokenKind::ShiftLeft, start, startOffset);
+        }
         return makeToken(TokenKind::Less, start, startOffset);
     case '>':
         if (match('=')) {
             return makeToken(TokenKind::GreaterEqual, start, startOffset);
+        }
+        if (match('>')) {
+            return makeToken(TokenKind::ShiftRight, start, startOffset);
         }
         return makeToken(TokenKind::Greater, start, startOffset);
     case '&':
         if (match('&')) {
             return makeToken(TokenKind::AndAnd, start, startOffset);
         }
-        return lexInvalid(ch, start, startOffset);
+        return makeToken(TokenKind::Ampersand, start, startOffset);
     case '|':
         if (match('|')) {
             return makeToken(TokenKind::OrOr, start, startOffset);
         }
-        return lexInvalid(ch, start, startOffset);
+        return makeToken(TokenKind::Pipe, start, startOffset);
+    case '^':
+        return makeToken(TokenKind::Caret, start, startOffset);
     case '(':
         return makeToken(TokenKind::LeftParen, start, startOffset);
     case ')':

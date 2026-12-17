@@ -1,0 +1,25 @@
+// T104: << and >> basics. `-8 >> 1 = -4` pins the sign-fill: a logical shift
+// would give 2147483644 here. All operands i32 so the i32 path is used.
+fn main() {
+    let a: i32 = 1;
+    let b: i32 = 2;
+    print("a=" + to_string_i64(a << b));
+    let c: i32 = 1;
+    let d: i32 = 0;
+    print("b=" + to_string_i64(c << d));
+    let e: i32 = 3;
+    let f: i32 = 4;
+    print("c=" + to_string_i64(e << f));
+    let g: i32 = 8;
+    let h: i32 = 1;
+    print("d=" + to_string_i64(g >> h));
+    let i: i32 = -8;
+    let j: i32 = 1;
+    print("e=" + to_string_i64(i >> j));
+    let k: i32 = -1;
+    let l: i32 = 3;
+    print("f=" + to_string_i64(k >> l));
+    let m: i32 = 5;
+    let n: i32 = 2;
+    print("g=" + to_string_i64(m >> n));
+}

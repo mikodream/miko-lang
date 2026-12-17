@@ -1,0 +1,9 @@
+// T104: mixed-width result is i64, and T78's narrowing rule still applies: an
+// i64 result cannot be written into an i32 slot. (`a | b | 0` is three operands,
+// so the initialiser is an Expr node whose type the checker actually computes.)
+fn main() {
+    let a: i32 = 1;
+    let b: i64 = 2;
+    let c: i32 = a | b | 0;
+    print(to_string_i64(c));
+}

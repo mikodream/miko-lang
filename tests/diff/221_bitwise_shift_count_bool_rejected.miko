@@ -1,0 +1,4 @@
+// T104: the shift count is an operand too, so a bool count is rejected.
+fn main() {
+    print(to_string_i64(1 << true));
+}

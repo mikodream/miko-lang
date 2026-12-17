@@ -1,0 +1,6 @@
+// T104: char is not accepted as a bitwise operand. Type::isInteger() admits
+// char, but char is a character code, not a bit width; letting char in would
+// also settle T65 (char arithmetic's result width) as a side effect.
+fn main() {
+    print(to_string_i64('a' & 1));
+}

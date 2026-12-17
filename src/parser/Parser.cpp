@@ -1230,21 +1230,30 @@ int Parser::precedence(TokenKind kind) {
         return 1;
     case TokenKind::AndAnd:
         return 2;
+    case TokenKind::Pipe:
+        return 3;
+    case TokenKind::Caret:
+        return 4;
+    case TokenKind::Ampersand:
+        return 5;
     case TokenKind::EqualEqual:
     case TokenKind::BangEqual:
-        return 3;
+        return 6;
     case TokenKind::Less:
     case TokenKind::LessEqual:
     case TokenKind::Greater:
     case TokenKind::GreaterEqual:
-        return 4;
+        return 7;
+    case TokenKind::ShiftLeft:
+    case TokenKind::ShiftRight:
+        return 8;
     case TokenKind::Plus:
     case TokenKind::Minus:
-        return 5;
+        return 9;
     case TokenKind::Star:
     case TokenKind::Slash:
     case TokenKind::Percent:
-        return 6;
+        return 10;
     default:
         return 0;
     }

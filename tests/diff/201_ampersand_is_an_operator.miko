@@ -1,0 +1,12 @@
+// T104: the ampersand is the bitwise AND operator.
+//
+// This file replaces 201_ampersand_is_not_an_operator, whose .reject assertion
+// recorded T100's state: before T104 the byte was an Invalid token (and before
+// T100 it compiled to `false`). T104 turns the byte into an Ampersand token and
+// gives it its meaning, so the old premise is gone; the case is now a positive
+// one and the three engines must agree on 6 & 3 = 2.
+fn main() {
+    let a: i64 = 6;
+    let b: i64 = 3;
+    print(to_string_i64(a & b));
+}
