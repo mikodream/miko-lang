@@ -1,0 +1,6 @@
+// T105: a top-level let must carry a type annotation.
+let counter = 1;
+
+fn main() {
+    print(counter);
+}

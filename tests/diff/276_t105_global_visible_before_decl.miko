@@ -1,0 +1,13 @@
+// T105: a global is visible to a function written before its declaration
+// (whole-module scope, same as function names).
+fn get(): i64 {
+    return total;
+}
+
+let total: i64 = 5;
+
+fn main() {
+    print(get());
+    total = total + 2;
+    print(total);
+}

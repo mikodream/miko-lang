@@ -1,0 +1,7 @@
+// T105: a global name is declared once per module.
+let g: i64 = 1;
+let g: i64 = 2;
+
+fn main() {
+    print(g);
+}

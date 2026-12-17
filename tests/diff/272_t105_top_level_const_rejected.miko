@@ -1,0 +1,6 @@
+// T105 v1: top-level `const` is not supported. The rejection is the point.
+const c: i64 = 1;
+
+fn main() {
+    print(c);
+}

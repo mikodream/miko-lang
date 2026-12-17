@@ -74,6 +74,16 @@ bool Interpreter::run(const Program& program) {
         return false;
     }
 
+    // T105: evaluate the top-level let initializers (literal constants) before the
+    // entry function runs. The interpreter has no collector; this is just a map.
+    globals_.clear();
+    for (const auto& global : program.globals()) {
+        Value value = global->initializer() != nullptr
+            ? evalExpr(*global->initializer())
+            : zeroValueForType(global->explicitType());
+        globals_[global->name()] = VariableInfo{std::move(value), false};
+    }
+
     std::string entryName;
     for (const auto& function : functions_) {
         if (isEntryFunctionName(function.first)) {
@@ -979,6 +989,11 @@ bool Interpreter::assignVariable(const std::string& name, Value value) {
             return true;
         }
     }
+    auto global = globals_.find(name);
+    if (global != globals_.end()) {
+        global->second.value = std::move(value);
+        return true;
+    }
     return false;
 }
 
@@ -1097,6 +1112,10 @@ Value Interpreter::lookupVariable(const std::string& name) const {
         if (it != scope->end()) {
             return it->second.value;
         }
+    }
+    const auto global = globals_.find(name);
+    if (global != globals_.end()) {
+        return global->second.value;
     }
     throw std::runtime_error("undefined variable '" + name + "'");
 }

@@ -47,7 +47,9 @@ void miko_gc_thread_unregister(void);
  *
  *   - a local whose address is taken, or that the compiler chose to keep in a stack slot;
  *   - a field of an object that is itself reachable (the scan callback marks it);
- *   - a global, if the scan covered it (it does not - see below);
+ *   - a global, if the scan covered it: only inside a range registered with
+ *     miko_gc_register_root_range() (the compiler registers its top-level `let` array
+ *     there). A bare C static is not covered - see below;
  *   - the register spill slots written by the setjmp() at the top of miko_gc_collect.
  *
  * and must NOT be only in a register or in dead storage at the moment of the call. That is a
@@ -55,9 +57,11 @@ void miko_gc_thread_unregister(void);
  * enforced: the scan cannot tell a violation from an empty root set.
  *
  * What is scanned: the committed stack pages of each registered thread, plus whatever
- * miko_gc_collect's setjmp() spilled. What is NOT scanned: globals, heap buffers the collector
- * did not allocate (a vec's element buffer is one), and registers that the compiler did not
- * spill.
+ * miko_gc_collect's setjmp() spilled, plus every static root range registered with
+ * miko_gc_register_root_range() (the compiler registers the array that holds its top-level
+ * `let` variables there). What is NOT scanned: globals outside such a range (a bare C static
+ * is one), heap buffers the collector did not allocate (a vec's element buffer is one), and
+ * registers that the compiler did not spill.
  *
  * Why this note is here rather than only in the .c file
  * ----------------------------------------------------
@@ -79,6 +83,13 @@ void miko_gc_safepoint(void);
 void miko_gc_collect_now(void);
 long long miko_gc_run_count(void);
 long long miko_gc_freed_count(void);
+
+/* T105: declare a static root range the collector must treat exactly like a slice of a
+ * thread stack. [low, low + bytes) is walked in sizeof(void*) steps, so bytes must be a
+ * multiple of that. The generated code calls this at the top of main for the array that
+ * holds the program's top-level `let` variables. Additive: registered ranges never replace
+ * the stack scan, and an unregistered global stays as invisible as it always was. */
+void miko_gc_register_root_range(void* low, size_t bytes);
 
 /* Environment knobs. Each one changes collector behaviour, so each one is announced on
  * stderr at startup when set: "this run does not reflect normal collector behaviour". A

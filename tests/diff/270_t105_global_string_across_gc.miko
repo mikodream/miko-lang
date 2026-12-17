@@ -1,0 +1,36 @@
+// T105: the point - a heap string whose ONLY reference is a top-level `let`
+// must survive a collection. populate() assigns and returns; its frame is gone.
+// No local in main holds the string; the compiler-registered global root range
+// is what marks it.
+//
+// The deep recursion before the collect is load-bearing, not decoration. Without
+// it the block survives even when the register call is deleted: a stale copy of
+// the pointer from the populate frame is still somewhere on the scanned stack
+// (the T84 effect). deep()'s 200 x 64-word frames overwrite that residue first,
+// so deleting the register call from the .ll makes this case read a dead block
+// (live_bytes 0 and a garbage length) - the negative control that makes this
+// criterion mean something.
+let held: string = "";
+
+extern fn miko_gc_collect_now(): i64;
+
+fn populate() {
+    held = to_string_i64(12345);
+}
+
+fn deep(n: i64): i64 {
+    let a: [i64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let i: i64 = 0;
+    while i < 64 { a[i] = i + n; i = i + 1; }
+    if n <= 0 { return miko_gc_collect_now(); }
+    return deep(n - 1);
+}
+
+fn main() {
+    populate();
+    let x: i64 = deep(200);
+    print(x);
+    print(gc_stat("live_bytes"));
+    print(len(held));
+    print(held);
+}

@@ -357,6 +357,34 @@ fn parse_let_or_const_stmt(stream: string, index: i64, label: string): ParseResu
     return ParseResult { next: semi2.next, text: out };
 }
 
+// Top-level `let name: T = literal;` (T105). A different node name from the
+// statement-level `Let` on purpose: every statement pass keys on `Let `, and a
+// top-level one would be treated as a statement of the previous function's body.
+fn parse_global_let_decl(stream: string, index: i64): ParseResult {
+    let kw: Cursor = read_cursor(stream, index);
+    let name: Cursor = expect_kind(stream, kw.next, "Identifier");
+    let cursor: Cursor = read_cursor(stream, name.next);
+    let out = ast.line1("Global " + name.text + pos_suffix(kw.line));
+
+    if cursor.kind != "Colon" {
+        let semi_stop: Cursor = find_top_level_kind(stream, cursor.index, "Semicolon", "EndOfFile", "EndOfFile", "Semicolon");
+        let after_stop: Cursor = read_cursor(stream, semi_stop.next);
+        return ParseResult { next: after_stop.next, text: out + ast.line1("GlobalNeedsType " + name.text + pos_suffix(kw.line)) };
+    }
+    let type_result: ParseResult = parse_type_until(stream, cursor.next, "Equal");
+    out = append_str(out, ast.line2("Type " + type_result.text));
+    cursor = read_cursor(stream, type_result.next);
+    if cursor.kind != "Equal" {
+        let semi_stop2: Cursor = find_top_level_kind(stream, cursor.index, "Semicolon", "EndOfFile", "EndOfFile", "Semicolon");
+        let after_stop2: Cursor = read_cursor(stream, semi_stop2.next);
+        return ParseResult { next: after_stop2.next, text: out + ast.line1("GlobalNeedsInit " + name.text + pos_suffix(kw.line)) };
+    }
+    let value: ParseResult = dump_expr_at(stream, cursor.next, 2, "Semicolon", "EndOfFile", "EndOfFile");
+    out = append_str(out, value.text);
+    let semi: Cursor = expect_kind(stream, value.next, "Semicolon");
+    return ParseResult { next: semi.next, text: out };
+}
+
 fn parse_return_stmt(stream: string, index: i64): ParseResult {
     let kw: Cursor = read_cursor(stream, index);
     let value: ParseResult = dump_expr_at(stream, kw.next, 3, "Semicolon", "EndOfFile", "EndOfFile");
@@ -714,6 +742,22 @@ pub fn parse_program(stream: string): string {
             let item2: ParseResult = parse_struct_decl(stream, cursor.index);
             out = append_str(out, item2.text);
             cursor = read_cursor(stream, item2.next);
+            continue;
+        }
+        if cursor.kind == "KwLet" {
+            let item_global: ParseResult = parse_global_let_decl(stream, cursor.index);
+            out = append_str(out, item_global.text);
+            cursor = read_cursor(stream, item_global.next);
+            continue;
+        }
+        if cursor.kind == "KwConst" {
+            // Top-level const is not a global (T105 v1): record it as an error node the
+            // driver stops on, and consume the whole statement so its tokens are not
+            // re-read as top-level garbage (the ExternBodyError shape).
+            let cname: Cursor = read_cursor(stream, cursor.next);
+            out = append_str(out, ast.line1("TopLevelConstError " + cname.text + pos_suffix(cursor.line)));
+            let consumed_const: ParseResult = parse_let_or_const_stmt(stream, cursor.index, "Const");
+            cursor = read_cursor(stream, consumed_const.next);
             continue;
         }
         if cursor.kind == "KwEnum" {

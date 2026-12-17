@@ -241,6 +241,24 @@ private:
     bool isConst_ = false;
 };
 
+// T105: a top-level `let name: T = literal;` - module-scope storage for one
+// word-sized scalar. Its own node (not LetStmt) because Program owns it, not a
+// BlockStmt.
+class GlobalDecl final : public AstNode {
+public:
+    GlobalDecl(std::string name, std::string explicitType, ExprPtr initializer);
+    void dump(std::ostream& out, int indent = 0) const override;
+    const std::string& name() const;
+    const std::string& explicitType() const;
+    void setExplicitType(std::string explicitType);
+    const Expr* initializer() const;
+
+private:
+    std::string name_;
+    std::string explicitType_;
+    ExprPtr initializer_;
+};
+
 class AssignStmt final : public Stmt {
 public:
     AssignStmt(std::string name, ExprPtr value);
@@ -456,16 +474,20 @@ public:
     const std::vector<std::unique_ptr<StructDecl>>& structs() const;
     const std::vector<std::unique_ptr<EnumDecl>>& enums() const;
     const std::vector<std::unique_ptr<FunctionDecl>>& functions() const;
+    const std::vector<std::unique_ptr<GlobalDecl>>& globals() const;
     std::vector<std::unique_ptr<StructDecl>> takeStructs();
     std::vector<std::unique_ptr<EnumDecl>> takeEnums();
     std::vector<std::unique_ptr<FunctionDecl>> takeFunctions();
+    std::vector<std::unique_ptr<GlobalDecl>> takeGlobals();
     void addEnum(std::unique_ptr<EnumDecl> enumeration);
+    void addGlobal(std::unique_ptr<GlobalDecl> global);
 
 private:
     std::vector<std::unique_ptr<ImportDecl>> imports_;
     std::vector<std::unique_ptr<StructDecl>> structs_;
     std::vector<std::unique_ptr<EnumDecl>> enums_;
     std::vector<std::unique_ptr<FunctionDecl>> functions_;
+    std::vector<std::unique_ptr<GlobalDecl>> globals_;
 };
 
 } // namespace miko

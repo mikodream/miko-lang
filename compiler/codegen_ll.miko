@@ -1189,6 +1189,190 @@ fn collect_funcs(tree: string, structs: string): string {
     return out;
 }
 
+// ---- T105 top-level let (globals) -----------------------------------------
+//
+// collect_globals: one line per top-level `Global` node:
+//   module|name|type|slot-index|expr-line-index
+// The whole program (every module in the one tree) shares ONE array and one root
+// range. `global_syms_for` makes "name:ty:slot" lines for the symbol table; the
+// slot is a constant GEP into that array.
+fn gd_indent_at(tree: string, index: i64): i64 {
+    let e = find_char(tree, index, '\n');
+    let line = substring(tree, index, e - index);
+    let k: i64 = 0;
+    while k < len(line) && char_at(line, k) == ' ' {
+        k = k + 1;
+    }
+    return k;
+}
+
+fn global_subtree_end(tree: string, index: i64): i64 {
+    let ind = gd_indent_at(tree, index);
+    let j = next_line_index(tree, index);
+    let n = len(tree);
+    while j < n {
+        if gd_indent_at(tree, j) <= ind {
+            break;
+        }
+        j = next_line_index(tree, j);
+    }
+    return j;
+}
+
+fn gd_field(line: string, k: i64): string {
+    let i: i64 = 0;
+    let n = len(line);
+    let cur: i64 = 0;
+    let start: i64 = 0;
+    while i <= n {
+        if i == n || char_at(line, i) == '|' {
+            if cur == k {
+                return substring(line, start, i - start);
+            }
+            cur = cur + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn collect_globals(tree: string): string {
+    let out = "";
+    let module = "";
+    let idx: i64 = 0;
+    let i: i64 = 0;
+    let n = len(tree);
+    while i < n {
+        let line = line_at(tree, i);
+        if starts_with_at(line, 0, "Module ") {
+            module = substring(line, 7, len(line) - 7);
+        }
+        if starts_with_at(line, 0, "Global ") {
+            let name = substring(line, 7, len(line) - 7);
+            let j = next_line_index(tree, i);
+            let ty = "";
+            let child = line_at(tree, j);
+            if starts_with_at(child, 0, "Type ") {
+                ty = trim_spaces(substring(child, 5, len(child) - 5));
+                j = next_line_index(tree, j);
+            }
+            out = out + module + "|" + name + "|" + ty + "|" + number_to_text(idx) + "|" + number_to_text(j) + "\n";
+            idx = idx + 1;
+            i = global_subtree_end(tree, i);
+            continue;
+        }
+        i = next_line_index(tree, i);
+    }
+    return out;
+}
+
+fn global_table_count(table: string): i64 {
+    let c: i64 = 0;
+    let i: i64 = 0;
+    while i < len(table) {
+        if char_at(table, i) == '\n' {
+            c = c + 1;
+        }
+        i = i + 1;
+    }
+    return c;
+}
+
+fn global_slot_text(total: i64, index_text: string): string {
+    return "getelementptr inbounds ([" + number_to_text(total) + " x i64], ptr @miko.globals, i64 0, i64 " + index_text + ")";
+}
+
+fn global_syms_for(table: string, module: string, total: i64): string {
+    let out = "";
+    let i: i64 = 0;
+    let n = len(table);
+    while i < n {
+        let e = find_char(table, i, '\n');
+        let line = substring(table, i, e - i);
+        if line != "" && gd_field(line, 0) == module {
+            out = out + gd_field(line, 1) + ":" + miko_type_for_table("", gd_field(line, 2)) + ":"
+                + global_slot_text(total, gd_field(line, 3)) + "\n";
+        }
+        if e >= n {
+            i = n;
+        } else {
+            i = e + 1;
+        }
+    }
+    return out;
+}
+
+fn global_root_bytes(globals_text: string): string {
+    let i: i64 = 0;
+    let n = len(globals_text);
+    while i < n {
+        let e = find_char(globals_text, i, '\n');
+        let line = substring(globals_text, i, e - i);
+        if starts_with_at(line, 0, "; miko.globals.bytes ") {
+            return substring(line, 21, len(line) - 21);
+        }
+        if e >= n {
+            i = n;
+        } else {
+            i = e + 1;
+        }
+    }
+    return "";
+}
+
+fn st_set_syms(state: GenState, syms: string): GenState {
+    return GenState {
+        out: state.out,
+        globals: state.globals,
+        temp: state.temp,
+        label: state.label,
+        syms: syms,
+        funcs: state.funcs,
+        enums: state.enums,
+        loops: state.loops,
+        ifs: state.ifs,
+        terminated: state.terminated,
+        structs: state.structs,
+        module: state.module,
+        allocas: state.allocas,
+        fn_start: state.fn_start
+    };
+}
+
+// Emits `define void @miko_globals_init()`: for each top-level let, evaluate its
+// literal (the only initializer form v1 admits) and store it into the array slot,
+// in declaration order. Called from the top of main, after the root range is
+// registered.
+fn emit_globals_init(state: GenState, tree: string, table: string, total: i64): GenState {
+    let s = st_set_syms(state, global_syms_for(table, state.module, total));
+    s = st_begin_function(s, "miko_globals_init", "void", "", false);
+    let i: i64 = 0;
+    let n = len(table);
+    while i < n {
+        let e = find_char(table, i, '\n');
+        let line = substring(table, i, e - i);
+        if line != "" {
+            let ty = gd_field(line, 2);
+            let mty = miko_type_for_table(state.structs, ty);
+            let idx_text = gd_field(line, 3);
+            let eidx = text_to_number(gd_field(line, 4));
+            let r: LineResult = lower_line_expr(s, tree, eidx);
+            s = r.state;
+            let c: TokResult = coerce_value(s, r.value, r.ty, mty);
+            s = c.state;
+            s = st_emit(s, "store " + ir_type_for(mty) + " " + c.value + ", ptr " + global_slot_text(total, idx_text));
+        }
+        if e >= n {
+            i = n;
+        } else {
+            i = e + 1;
+        }
+    }
+    s = st_close_function(s, "void");
+    return s;
+}
+
 fn funcs_lookup(funcs: string, name: string): string {
     let needle = name + ":";
     let i: i64 = 0;
@@ -4568,6 +4752,7 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare i64 @miko_mono_ms()\n");
     out = append_str(out, "declare i64 @miko_clock_ms()\n");
     out = append_str(out, "declare i64 @miko_gc_stat(ptr)\n");
+    out = append_str(out, "declare void @miko_gc_register_root_range(ptr, i64)\n");
     out = append_str(out, "declare void @miko_seed_i64(i64)\n");
     out = append_str(out, "declare i64 @miko_rand_i64()\n");
     out = append_str(out, "declare ptr @miko_to_string_i64(i64)\n");
@@ -4736,6 +4921,11 @@ fn st_begin_function(state: GenState, name: string, ret_ty: string, params: stri
         s = st_emit_raw(s, "define i32 @main(i32 %argc, ptr %argv) {");
         s = st_set_fn_start(s);
         s = st_emit(s, "call void @miko_set_args(i32 %argc, ptr %argv)");
+        let gb = global_root_bytes(state.globals);
+        if gb != "" {
+            s = st_emit(s, "call void @miko_gc_register_root_range(ptr @miko.globals, i64 " + gb + ")");
+            s = st_emit(s, "call void @miko_globals_init()");
+        }
     } else {
         s = st_emit_raw(s, "define " + ret_ty + " @" + name + "(" + param_names_parts(params) + ") {");
         s = st_set_fn_start(s);
@@ -5295,12 +5485,19 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
     let tree = rewrite_enum_types(tree_input, enums);
     let structs_table = collect_structs(tree);
     let funcs = collect_funcs(tree, structs_table);
+    let globals_table = collect_globals(tree);
+    let globals_count = global_table_count(globals_table);
+    let globals_decl = "";
+    if globals_count > 0 {
+        globals_decl = "; miko.globals.bytes " + number_to_text(globals_count * 8) + "\n"
+            + "@miko.globals = global [" + number_to_text(globals_count) + " x i64] zeroinitializer\n";
+    }
     let state = GenState {
         out: "",
-        globals: append_str(ir_runtime_decls(structs_table), emit_extern_decls(tree, structs_table)),
+        globals: append_str(ir_runtime_decls(structs_table), emit_extern_decls(tree, structs_table)) + globals_decl,
         temp: 0,
         label: 0,
-        syms: "",
+        syms: global_syms_for(globals_table, "", globals_count),
         funcs: funcs,
         enums: enums,
         loops: "",
@@ -5357,13 +5554,20 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
                 allocas: state.allocas,
                 fn_start: state.fn_start
             };
+            state = st_set_syms(state, global_syms_for(globals_table, state.module, globals_count));
             i = next_line_index(tree, i);
+            continue;
+        }
+
+        if starts_with_at(line, 0, "Global ") {
+            i = global_subtree_end(tree, i);
             continue;
         }
 
         if starts_with_at(line, 0, "Function ") {
             if cur_fn != "" {
                 state = st_close_function(state, cur_rt);
+                state = st_set_syms(state, global_syms_for(globals_table, state.module, globals_count));
             }
             cur_fn = mangle_name(state, substring(line, 9, len(line) - 9));
             if cur_fn == "main" {
@@ -5815,6 +6019,10 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             }
         }
         final_state = st_close_function(final_state, cur_rt);
+    }
+
+    if globals_count > 0 {
+        final_state = emit_globals_init(final_state, tree, globals_table, globals_count);
     }
 
     // Debug info is added last, as a pass over the finished text, because a

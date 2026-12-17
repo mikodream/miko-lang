@@ -1985,7 +1985,38 @@ void* miko_gc_alloc_object(size_t bytes, MikoGcScanFn scan) {
     return (char*)block + sizeof(MikoGcBlock);
 }
 
-static void miko_gc_mark_stack(char* low, char* high) {
+/* Static root ranges the compiler parks its globals in (T105).
+ *
+ * The collector's roots used to be thread stacks only. A program's top-level `let`
+ * lives in a compiler-emitted LLVM global array, outside every stack; the generated
+ * main calls this once, before any user statement, to declare that array a root
+ * range. The scan is the same word-by-word candidate walk the stack scan does
+ * (miko_gc_mark_words below): this collector has no type information, so a word in
+ * a root range is exactly the kind of candidate a word on the stack is.
+ *
+ * A range is [low, low + bytes), half-open, walked in sizeof(void*) steps, so bytes
+ * must be a multiple of that. Registration is additive; an unregistered static is
+ * still invisible - which is what docs/GC_VISIBILITY_CONTRACT.md used to say about
+ * all globals and still says about a bare C static.
+ */
+enum { MIKO_GC_MAX_ROOT_RANGES = 64 };
+static void* miko_gc_root_range_base[MIKO_GC_MAX_ROOT_RANGES];
+static size_t miko_gc_root_range_bytes[MIKO_GC_MAX_ROOT_RANGES];
+static int miko_gc_root_range_count = 0;
+
+void miko_gc_register_root_range(void* low, size_t bytes) {
+    if (low == NULL || bytes == 0) return;
+    if (miko_gc_root_range_count >= MIKO_GC_MAX_ROOT_RANGES) {
+        fprintf(stderr, "miko_gc_register_root_range: too many root ranges (max %d)\n",
+                MIKO_GC_MAX_ROOT_RANGES);
+        exit(1);
+    }
+    miko_gc_root_range_base[miko_gc_root_range_count] = low;
+    miko_gc_root_range_bytes[miko_gc_root_range_count] = bytes;
+    miko_gc_root_range_count = miko_gc_root_range_count + 1;
+}
+
+static void miko_gc_mark_words(char* low, char* high) {
     if (low == NULL || high == NULL || low >= high) return;
     size_t words = ((size_t)(high - low)) / sizeof(void*);
     void** cursor = (void**)low;
@@ -2006,6 +2037,10 @@ static void miko_gc_mark_stack(char* low, char* high) {
             miko_gc_mark_block((MikoGcBlock*)((char*)candidate - MIKO_HEADER_SIZE) - 1);
         }
     }
+}
+
+static void miko_gc_mark_stack(char* low, char* high) {
+    miko_gc_mark_words(low, high);
 }
 
 static void miko_gc_collect(void) {
@@ -2179,6 +2214,13 @@ static void miko_gc_collect(void) {
             if (top > high) high = top;
         }
         miko_gc_mark_stack(low, high);
+    }
+    /* T105: the compiler-registered global root range(s) are scanned after the thread
+     * stacks, with the same candidate walk. Without this loop a top-level `let` holding
+     * a string is invisible and the block is freed under it. */
+    for (int root_range = 0; root_range < miko_gc_root_range_count; root_range++) {
+        miko_gc_mark_words((char*)miko_gc_root_range_base[root_range],
+                           (char*)miko_gc_root_range_base[root_range] + miko_gc_root_range_bytes[root_range]);
     }
 
     /* End of mark: every root word has been looked up and everything reachable is marked. */

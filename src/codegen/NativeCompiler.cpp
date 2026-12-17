@@ -55,7 +55,11 @@ struct ValueInfo {
 };
 
 struct VariableInfo {
-    llvm::AllocaInst* alloca = nullptr;
+    // T105: was AllocaInst*. A global's storage is a constant GEP into the
+    // compiler's global array, not an alloca; everything that reads this field
+    // (CreateLoad/CreateStore/arrayElementPointer/copyAggregateValue) takes a
+    // llvm::Value* already.
+    llvm::Value* alloca = nullptr;
     Type type = Type::unknown();
     bool isConst = false;
 };
@@ -236,6 +240,7 @@ public:
         try {
             declareStructs(program);
             declareEnums(program);
+            declareGlobals(program);
             // T95: compiler/miko_runtime.miko defines the three migrated
             // runtime symbols in the program itself. Declare program functions
             // first so declareRuntime can reuse those declarations instead of
@@ -243,6 +248,7 @@ public:
             declareFunctions(program);
             declareRuntime();
             defineFunctions(program);
+            defineGlobalsInit(program);
             verifyModule();
             optimizeModule();
             writeIr();
@@ -533,6 +539,10 @@ private:
         auto* gcStatType = llvm::FunctionType::get(int64Type, {ptrType}, false);
         gcStat_ = llvm::Function::Create(gcStatType, llvm::Function::ExternalLinkage, "miko_gc_stat", module_.get());
 
+        auto* gcRegisterRootRangeType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_), {ptrType, int64Type}, false);
+        gcRegisterRootRange_ = llvm::Function::Create(gcRegisterRootRangeType, llvm::Function::ExternalLinkage,
+                                                       "miko_gc_register_root_range", module_.get());
+
         /* Allocating a GC-managed object: (bytes, scan) -> payload. A vec whose elements can
          * hold managed pointers is allocated through this instead of malloc, so the collector
          * knows the object exists and can follow it from the stack. */
@@ -643,6 +653,52 @@ private:
         }
     }
 
+    // T105: one LLVM global array for every top-level `let` in the merged program.
+    // One slot per declaration, 8 bytes each (i64 array). The array's address and
+    // byte size are handed to miko_gc_register_root_range at the top of main.
+    void declareGlobals(const Program& program) {
+        if (program.globals().empty()) {
+            return;
+        }
+        globalsCount_ = program.globals().size();
+        auto* int64Type = llvm::Type::getInt64Ty(context_);
+        auto* arrType = llvm::ArrayType::get(int64Type, globalsCount_);
+        globalsArray_ = new llvm::GlobalVariable(*module_, arrType, false,
+            llvm::GlobalValue::InternalLinkage,
+            llvm::ConstantAggregateZero::get(arrType), "miko.globals");
+        globalsArray_->setAlignment(llvm::Align(8));
+        for (std::size_t i = 0; i < globalsCount_; ++i) {
+            const GlobalDecl& global = *program.globals()[i];
+            Type type = typeFromName(global.explicitType());
+            llvm::Constant* zero = llvm::ConstantInt::get(int64Type, 0);
+            llvm::Constant* idx = llvm::ConstantInt::get(int64Type, static_cast<unsigned long long>(i));
+            llvm::Value* slot = llvm::ConstantExpr::getInBoundsGetElementPtr(
+                arrType, globalsArray_, llvm::ArrayRef<llvm::Constant*>{zero, idx});
+            globals_.emplace(global.name(), VariableInfo{slot, type, false});
+        }
+        auto* initType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_), {}, false);
+        globalsInit_ = llvm::Function::Create(initType, llvm::GlobalValue::InternalLinkage,
+                                              "miko.globals.init", module_.get());
+    }
+
+    // T105: the generated one-shot initializer, called at the top of main after the
+    // root range is registered. Initializers are literal constants only (Sema
+    // enforces that), so this is a straight store per global in declaration order.
+    void defineGlobalsInit(const Program& program) {
+        if (globalsInit_ == nullptr) {
+            return;
+        }
+        llvm::BasicBlock* entry = llvm::BasicBlock::Create(context_, "entry", globalsInit_);
+        builder_.SetInsertPoint(entry);
+        for (const auto& global : program.globals()) {
+            Type type = typeFromName(global->explicitType());
+            ValueInfo value = emitExpr(*global->initializer());
+            value = convertValue(value, type);
+            builder_.CreateStore(value.value, globals_.at(global->name()).alloca);
+        }
+        builder_.CreateRetVoid();
+    }
+
     void declareFunctions(const Program& program) {
         for (const auto& functionPtr : program.functions()) {
             const FunctionDecl& function = *functionPtr;
@@ -751,6 +807,14 @@ private:
                 setArgsType, llvm::Function::ExternalLinkage, "miko_set_args", module_.get());
             builder_.CreateCall(setArgs, {builder_.CreateLoad(int32Type, programArgc_, "argc.for.runtime"),
                                           builder_.CreateLoad(ptrType, programArgv_, "argv.for.runtime")});
+            // T105: register the globals array as a GC root range, then run the
+            // compiler-generated literal initializer, before any user statement.
+            if (globalsArray_ != nullptr) {
+                builder_.CreateCall(gcRegisterRootRange_,
+                    {globalsArray_, llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_),
+                                                           static_cast<unsigned long long>(globalsCount_ * 8))});
+                builder_.CreateCall(globalsInit_);
+            }
         } else {
             std::size_t index = 0;
             for (auto& argument : llvmFunction->args()) {
@@ -3017,6 +3081,11 @@ private:
                 return found->second;
             }
         }
+        // T105: a top-level let is visible from every function body (outermost scope).
+        const auto global = globals_.find(name);
+        if (global != globals_.end()) {
+            return global->second;
+        }
         throw std::runtime_error("undefined variable '" + name + "'");
     }
 
@@ -3267,6 +3336,12 @@ private:
      * the value, so one declaration serves every key and a typo is refused inside the
      * runtime instead of silently binding to nothing. */
     llvm::Function* gcStat_ = nullptr;
+    llvm::Function* gcRegisterRootRange_ = nullptr; /* T105: root-range registration, called at top of main */
+    /* T105: one [N x i64] global array holds every top-level let slot; one range. */
+    llvm::GlobalVariable* globalsArray_ = nullptr;
+    llvm::Function* globalsInit_ = nullptr;
+    std::size_t globalsCount_ = 0;
+    std::unordered_map<std::string, VariableInfo> globals_;
     /* miko_gc_alloc_object(bytes, scan) and the scan callback that follows a vec's elements.
      * A vec of managed pointers is allocated through these so the collector can see it; see
      * emitVecNew. Without them a vec's strings were reachable only from a malloc'd buffer the
