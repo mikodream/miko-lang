@@ -6,13 +6,13 @@
 
 ---
 
-## 一、基线（2026-12-17，**HEAD `df87b73`**，T93+T16b 已合入）
+## 一、基线（2026-12-17，**HEAD `116342d`**，T93+T16b+T117ef+T95b 已合入）
 
 | 维度 | 事实 | 证据 |
 |---|---|---|
-| difftest | **202 用例（tests/diff 191 + examples 11）**：**200 pass / 2 known / 0 fail**（本轮）。**基线是抽样** —— T84 的两条 flake（43/47）会时有时无 | `tools/difftest.ps1` |
-| 自举定点 | `21d1a7f53a6bd73c`（T93 后；`--self` 少 62 个 `!dbg`，相邻代仍相等） | `tools/bootstrap.ps1` |
-| T111 | **2577 module-local calls / 0 undefined** | 30 秒，无需链接 |
+| difftest | **204 用例（tests/diff 193 + examples 11）**：**202 pass / 2 known / 0 fail**（本轮）。**基线是抽样** —— T84 的 43/47 会时有时无 | `tools/difftest.ps1` |
+| 自举定点 | `e7675888e68c1fdf`，gen1 == gen2 == gen3 | `tools/bootstrap.ps1` |
+| T111 | **0 undefined**（6525 条真实 call 指令；`tools/t111-undefined-symbols.ps1` 只数 call，不被字符串字面量骗） | 工具已交付 |
 | **集成** | **四团队 26 提交全部合入主线** | `docs/INTEGRATION_COMPLETE.md` |
 
 **四条分支的产出在一个程序里共存且正确**：
