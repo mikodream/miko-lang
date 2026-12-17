@@ -112,6 +112,8 @@ self : 2  20013  20013  1
 | **T111** | `--self` 产物未定义符号 == 0 | runtime | **工具已交付**，现为每次变基后的必跑判据 | 常驻 |
 | **T93** | self 的 DWARF 零位置函数（55） | runtime | 383 define 全带 `!dbg`，55 个函数体零位置 | 待 |
 | **T113** | **cpp host 的 `--version` commit 是 configure 期 `-D` 值，代码改动不触发重配 → 陈旧标记**（本轮实测：重编后仍报 `bb63bca-dirty`，重配后才变 `b0de9c1`）。difftest 的 identity 行因此对 cpp 报 `STALE-BUILD`，而那是假象 | toolchain | 与 T102 同族（发布产物读不到自己的身份），但这里是**开发侧**的 cpp host | 待 |
+| **T119** | **self 后端对 `vec_reserve(v, <变量>)` 发出重复的 IR 临时名**（`%t85` 定义两次），`--emit-ir` 报 success、clang 拒绝 `multiple definition of local value` | frontend | `emit_vec_reserve`（codegen_ll.miko:2815-2822）对已由 `coerce_i64` 推进的 state 又调一次 `st_new_temp`。**变量容量零覆盖**（全仓只有字面量 64 一例） | **待** |
+| **T120** | `vec_destroy`：显式归还 `data` 缓冲区 | runtime | T16b 方案 (c)：小改动、低风险，但**不减少任何现存程序的泄漏**——是减损不是修复。方案 (b)（tier A 进收集器）被否：会把可恢复泄漏换成 T84 的 UAF | **待裁** |
 | **T112b** | 未闭合字符串报告 `success` | frontend | 与 T100 同族，从另一条路逃出空失败通道 | 待 |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
