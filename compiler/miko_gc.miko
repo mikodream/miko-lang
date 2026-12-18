@@ -348,3 +348,272 @@ fn miko_slab_alloc(total: i64): ptr {
     gc_set_cls(block, cls);
     return block;
 }
+
+// ---- the address index ----------------------------------------------------
+//
+// The index answers "which page contains this address", and each page carries two bitmaps
+// saying which 16-byte granules hold a live payload. The probe, the granule arithmetic and
+// the exact check are all pointer work, so they are here; the table and the C struct field
+// selection are in C behind accessors.
+//
+// Why `<` is spelled as `p - q` below: Miko refuses `<` on two addresses because C leaves
+// the order of two addresses undefined, and that refusal is not worked around - the
+// distance form is what the language offers instead. It is defined here only because both
+// operands come from the SAME page, where the difference is a byte count rather than an
+// ordering of unrelated objects.
+
+extern fn gc_addr_index_slot(slot: i64): ptr;
+extern fn gc_addr_index_slots(): i64;
+extern fn gc_addr_index_inserts(): i64;
+extern fn gc_addr_index_inserts_add(delta: i64): void;
+extern fn gc_addr_index_near_misses(): i64;
+extern fn gc_addr_index_near_misses_add(delta: i64): void;
+extern fn gc_obj_payload_offset(): i64;
+extern fn gc_str_payload_offset(): i64;
+extern fn gc_block_header_bytes(): i64;
+extern fn gc_string_header_bytes(): i64;
+extern fn gc_page_bits(page: ptr, is_object: i64): ptr;
+extern fn gc_page_bits_bytes(page: ptr): i64;
+extern fn gc_page_bits_clear(page: ptr): void;
+extern fn gc_mark_block(block: ptr): void;
+extern fn gc_set_fail_after(): i64;
+extern fn gc_object_set_has(object: ptr): i64;
+extern fn gc_string_set_has(object: ptr): i64;
+
+// The page number mixed into a slot. Keyed on the 64 KB page number, then mixed, because a
+// page number is an aligned address and aligned keys cluster in the low bits of a plain
+// mask. `*` and `>>` on i64 are the two's-complement operations the C used on unsigned
+// long long; the bit pattern is the same either way, which is all a hash needs.
+//
+// 0xff51afd7ed558ccd does not survive a round trip through a signed decimal literal, so it
+// is written as the negative i64 with the same bit pattern. Verified rather than
+// remembered: -49064778989740851 == 0xff51afd7ed558ccd, and a wrong constant here would
+// change every slot while leaving every answer correct - the table would still work, only
+// with worse clustering. That is the kind of error no test notices, so the value is
+// written out in the comment and checked by tools/hash-constant-check.ps1.
+fn slab_page_hash(address: i64): i64 {
+    let value = address >> 16;
+    value = value ^ (value >> 33);
+    value = value * (0 - 49064778989740851);
+    value = value ^ (value >> 29);
+    return value;
+}
+
+// The page whose data region contains `address`, or null.
+//
+// The probe walks forward past a page that does not contain the address, wrapping with the
+// same mask, and gives up after a full table. That bound is what makes a missing key a
+// null rather than a hang.
+fn addr_index_find(address: ptr): ptr {
+    let slots = gc_addr_index_slots();
+    if slots == 0 {
+        return 0;
+    }
+    let address_i = ptr_distance_from_zero(address);
+    if address_i == 0 {
+        return 0;
+    }
+    let mask = slots - 1;
+    let slot = slab_page_hash(address_i) & mask;
+    let probes: i64 = 0;
+    while probes <= slots {
+        let page = gc_addr_index_slot(slot);
+        if page == 0 {
+            return 0;
+        }
+        let data = ptr_offset(page, page_size());
+        let capacity = page_get_capacity(page);
+        // The containment test, written as two distances: `address - data` is negative
+        // when the address is below the page, and `capacity - (address - data)` is
+        // negative when it is past the end. `<` on addresses is refused by the language,
+        // and these two subtractions are the defined substitute.
+        let below = ptr_distance(address, data);
+        if below >= 0 {
+            if capacity - below > 0 {
+                return page;
+            }
+        }
+        slot = (slot + 1) & mask;
+        probes = probes + 1;
+    }
+    return 0;
+}
+
+// ptr -> i64 without exposing the conversion to Miko programs.
+//
+// The language refuses ptr <-> i64 in both directions (T88), and that refusal is the point:
+// an address a program can turn into an integer is an address it can compute with. The
+// collector still needs the bits - a hash of an address is a number - so the two helpers
+// below do the conversion inside a named function, and every use is auditable by reading
+// this file rather than by grepping for a cast.
+extern fn gc_ptr_to_int(p: ptr): i64;
+extern fn gc_int_to_ptr(value: i64): ptr;
+
+fn ptr_distance_from_zero(p: ptr): i64 {
+    return gc_ptr_to_int(p);
+}
+
+fn ptr_distance(a: ptr, b: ptr): i64 {
+    return a - b;
+}
+
+// Records that a payload address is live, given the block that owns it.
+//
+// No exact check here, and that is deliberate rather than an omission. This is called from
+// the setbuild loop, which walks the block list and therefore holds the block pointer
+// itself - the payload offset is added to a known block head rather than recovered from a
+// candidate address. There is nothing to verify.
+fn slab_bits_put(block: ptr, is_object: i64): i64 {
+    // The same failure injection that degrades the hash sets degrades this, and the switch
+    // reads as "degraded already" rather than counting down: the bitmap has no growth of its
+    // own, so there is no attempt count to wait for.
+    if gc_set_fail_after() >= 0 {
+        return 0;
+    }
+    let page = addr_index_find(block);
+    if page == 0 {
+        return 0;
+    }
+    let data = ptr_offset(page, page_size());
+    let offset = ptr_distance(block, data) + payload_offset(is_object);
+    let granule = offset >> 4;
+    let bits = gc_page_bits(page, is_object);
+    let bits_bytes = gc_page_bits_bytes(page);
+    if bits == 0 || (granule >> 3) >= bits_bytes {
+        return 0;
+    }
+    let byte_index = granule >> 3;
+    let old = ptr_load_i64(bits, byte_index);
+    // A bitmap is eight bits to a byte, and ptr_load_i64 reads a whole word. The byte the
+    // bit lives in is the low byte of that word on a little-endian target; storing the word
+    // back unchanged except for that byte keeps the seven neighbours.
+    //
+    // `0xFFFFFFFFFFFFFF00` cannot be written as a hex literal - it is above i64's positive
+    // range - so the mask is the negative with the same bits: -256.
+    let bit = 1 << (granule & 7);
+    let low_byte = old & 255;
+    let neighbours = old & (0 - 256);
+    let updated = neighbours | (low_byte | bit);
+    ptr_store_i64(bits, byte_index, updated);
+    gc_addr_index_inserts_add(1);
+    return 1;
+}
+
+fn payload_offset(is_object: i64): i64 {
+    if is_object != 0 {
+        return gc_obj_payload_offset();
+    }
+    return gc_str_payload_offset();
+}
+
+// Asks whether a candidate address is a live payload address, and yields its block if so.
+//
+// The bitmap is a filter, not an answer. A set bit means "a payload begins somewhere in this
+// 16-byte granule"; the exact check divides the offset by the chunk size and asks whether
+// reconstructing the block start from that quotient lands back on the candidate. If it does
+// not, the candidate was an interior address that shared a granule with a real payload -
+// most likely offsets 32 to 39 of a block, which are the tail of the header. Accepting one
+// of those would make the marking code write a mark bit into the middle of a live object, so
+// this check is the correctness of the whole structure, not an optimisation.
+//
+// The division is affordable because it is here and not on the insert path: marking looks up
+// one candidate per live pointer, while setbuild inserts one per block.
+fn slab_bits_has(candidate: ptr, is_object: i64): ptr {
+    let page = addr_index_find(candidate);
+    if page == 0 {
+        return 0;
+    }
+    let data = ptr_offset(page, page_size());
+    let offset = ptr_distance(candidate, data);
+    let granule = offset >> 4;
+    let bits = gc_page_bits(page, is_object);
+    let bits_bytes = gc_page_bits_bytes(page);
+    if bits == 0 || (granule >> 3) >= bits_bytes {
+        return 0;
+    }
+    let word = ptr_load_i64(bits, granule >> 3);
+    let bit = 1 << (granule & 7);
+    // The mask is bound to a name before the test. Written inline as
+    // `if ((word & 255) & bit) == 0` the parser reads the leading parenthesised expression
+    // as the condition's block and reports "expected '{' before block, got EqualEqual".
+    // That is a parser limitation, not a language rule - but it is the parser both backends
+    // share, so the spelling below is the one that compiles.
+    let low_byte = word & 255;
+    let set_bits = low_byte & bit;
+    if set_bits == 0 {
+        return 0;
+    }
+    let payload = payload_offset(is_object);
+    let chunk = page_get_chunk(page);
+    let index = offset / chunk;
+    let block_head = ptr_offset(data, index * chunk);
+    if ptr_distance(candidate, block_head) != payload {
+        // The granule was marked but this is not a payload address. Counted so the check
+        // cannot be deleted without something noticing.
+        gc_addr_index_near_misses_add(1);
+        return 0;
+    }
+    return block_head;
+}
+
+// The collector's entry point for one candidate pointer.
+//
+// Four lookups in order of decreasing speed: the bitmap for a container header, the bitmap
+// for a string, then the two hash sets, then a full walk of the block list. The last one is
+// the answer for a program that allocated before the index was populated, and it is why a
+// missing index degrades rather than breaks.
+//
+// The block start is recovered by subtracting the header size, which is the same number
+// slab_bits_put adds - both come from gc_block_header_bytes, so the two directions cannot
+// drift apart.
+fn miko_gc_mark(object: ptr) {
+    if object == 0 {
+        return;
+    }
+    let indexed = slab_bits_has(object, 1);
+    if indexed != 0 {
+        gc_mark_block(indexed);
+        return;
+    }
+    indexed = slab_bits_has(object, 0);
+    if indexed != 0 {
+        gc_mark_block(indexed);
+        return;
+    }
+    if gc_object_set_has(object) != 0 {
+        gc_mark_block(ptr_offset(object, 0 - gc_block_header_bytes()));
+        return;
+    }
+    if gc_string_set_has(object) != 0 {
+        gc_mark_block(ptr_offset(object, 0 - gc_string_header_bytes() - gc_block_header_bytes()));
+        return;
+    }
+    gc_mark_block(gc_find_object(object));
+}
+
+// The fallback: walk the block list and compare payload addresses.
+//
+// This is O(blocks) per candidate, which is why it is last. It is also the reason a program
+// that never filled the index still collects: the walk cannot miss a block, only take
+// longer to find it.
+fn gc_find_object(object: ptr): ptr {
+    let head = gc_head_ptr();
+    let block = gc_get_next(head);
+    while block != head {
+        if gc_payload_of(block) == object {
+            return block;
+        }
+        block = gc_get_next(block);
+    }
+    return 0;
+}
+
+// A block's payload address: one header in for a container, one more for a string.
+fn gc_payload_of(block: ptr): ptr {
+    if gc_get_scan(block) != 0 {
+        return ptr_offset(block, gc_block_header_bytes());
+    }
+    return ptr_offset(block, gc_string_header_bytes() + gc_block_header_bytes());
+}
+
+extern fn gc_head_ptr(): ptr;

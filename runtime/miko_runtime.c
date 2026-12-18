@@ -1794,27 +1794,25 @@ static void miko_gc_mark_block(MikoGcBlock* block) {
     if (block->scan != NULL) block->scan(miko_gc_payload(block), miko_gc_mark);
 }
 
-void miko_gc_mark(void* object) {
-    if (object == NULL) return;
-    MikoGcBlock* indexed = NULL;
-    if (miko_slab_bits_has(object, 1, &indexed)) {
-        miko_gc_mark_block(indexed);
-        return;
-    }
-    if (miko_slab_bits_has(object, 0, &indexed)) {
-        miko_gc_mark_block(indexed);
-        return;
-    }
-    if (miko_gc_set_has_in(&miko_gc_object_set, object)) {
-        miko_gc_mark_block((MikoGcBlock*)((char*)object - sizeof(MikoGcBlock)));
-        return;
-    }
-    if (miko_gc_set_has(object)) {
-        miko_gc_mark_block((MikoGcBlock*)((char*)object - MIKO_HEADER_SIZE) - 1);
-        return;
-    }
-    miko_gc_mark_block(miko_gc_find_object(object));
-}
+/* T123 part 2: miko_gc_mark moved to compiler/miko_gc.miko.
+ *
+ * The four lookups it tries - the object bitmap, the string bitmap, the object set, the
+ * string set, then a walk of the block list - are all pointer arithmetic, which the
+ * language now expresses. The declaration stays because miko_gc_mark_block passes this
+ * symbol to a scan callback (line above), and that call is a C function pointer: Miko has
+ * no function types, so the recursion mark_block -> scan -> miko_gc_mark -> mark_block
+ * crosses the boundary exactly once per marked block.
+ *
+ * A declaration rather than a definition because the Miko module defines the symbol, and
+ * two definitions are a link error - which is how this line came to exist. */
+void miko_gc_mark(void* object);
+
+/* miko_slab_bits_has and miko_gc_find_object are still compiled but no longer called
+ * from C: the Miko mark function calls the Miko copies. They are left in place for one
+ * release so the two implementations can be compared side by side - tools/gc-mark-parity
+ * drives both through the same inputs. Deleting them now would delete the only
+ * independent implementation of the check that decides whether an address is a live
+ * payload, and that check is the correctness of the whole collector. */
 
 /* Marks every element of a vec, for the collector.
  *
@@ -3645,3 +3643,69 @@ int gc_slab_on(void) { return miko_slab_on(); }
 int gc_addr_index_on(void) { return miko_addr_index_on(); }
 void gc_share_record_bytes(long long from_slab, long long bytes) { miko_share_record((int)from_slab, (size_t)bytes); }
 void gc_addr_index_add_page(MikoSlabPage* page) { miko_addr_index_add(page); }
+
+/* ---- T123 part 2: the address index and the mark test, reached from Miko ------------
+ *
+ * The index is a table of page pointers keyed by page number; the bitmap attached to each
+ * page says which 16-byte granules hold a payload. Both the probe and the exact check are
+ * pointer arithmetic, so they moved to compiler/miko_gc.miko. What is here is the table
+ * itself and the two field selections that need the C struct layout.
+ *
+ * gc_addr_index_slot / gc_addr_index_slots exist because miko_addr_index is a `static`
+ * array of pointers whose size doubles at run time. Miko cannot hold it - no global
+ * arrays, T105 - and cannot name it, so each probe asks for one slot. */
+MikoSlabPage* gc_addr_index_slot(long long slot) { return miko_addr_index[slot]; }
+long long gc_addr_index_slots(void) { return (long long)miko_addr_index_slots; }
+long long gc_addr_index_inserts(void) { return (long long)miko_addr_index_inserts; }
+void gc_addr_index_inserts_add(long long delta) { miko_addr_index_inserts += (unsigned long long)delta; }
+long long gc_addr_index_near_misses(void) { return (long long)miko_addr_index_near_misses; }
+void gc_addr_index_near_misses_add(long long delta) { miko_addr_index_near_misses += (unsigned long long)delta; }
+
+/* The two payload offsets. sizeof(MikoGcBlock) is 40 and MIKO_HEADER_SIZE is 16, but they
+ * are asked for rather than written as literals: miko_gc.miko mirrors the block layout by
+ * hand, and if this file's struct ever changed shape, the constants would silently disagree
+ * with the bitmap. */
+long long gc_obj_payload_offset(void) { return (long long)sizeof(MikoGcBlock); }
+long long gc_str_payload_offset(void) { return (long long)(sizeof(MikoGcBlock) + MIKO_HEADER_SIZE); }
+long long gc_block_header_bytes(void) { return (long long)sizeof(MikoGcBlock); }
+long long gc_string_header_bytes(void) { return (long long)MIKO_HEADER_SIZE; }
+
+/* Which of a page's two bitmaps a lookup means. `is_object` is 1 for a container header and
+ * 0 for a string: the payload sits at a different offset in each, so one bitmap could not
+ * tell a verified object hit from a string hit. */
+void* gc_page_bits(MikoSlabPage* page, long long is_object) {
+    return is_object ? (void*)page->obj_bits : (void*)page->str_bits;
+}
+long long gc_page_bits_bytes(MikoSlabPage* page) { return (long long)page->bits_bytes; }
+void gc_page_bits_clear(MikoSlabPage* page) {
+    if (page->obj_bits != NULL) { memset(page->obj_bits, 0, page->bits_bytes); }
+    if (page->str_bits != NULL) { memset(page->str_bits, 0, page->bits_bytes); }
+}
+
+/* Marks one block and runs its scan callback.
+ *
+ * This is the one collector operation that cannot be written in Miko: `block->scan` is a
+ * function pointer, Miko has no function types, and the callback's signature is a C ABI
+ * detail. It is kept whole rather than split, because a half in Miko calling a half in C
+ * would put the recursion - mark_block -> scan -> miko_gc_mark -> mark_block - across a
+ * language boundary for no gain. */
+void gc_mark_block(void* block) { miko_gc_mark_block((MikoGcBlock*)block); }
+
+/* The bits of an address, for the index's hash and for the containment test.
+ *
+ * Miko refuses ptr <-> i64 in both directions and T88 §1.2 made that refusal deliberate:
+ * an address a program can turn into an integer is an address it can compute with. The
+ * collector still needs the bits, so the conversion lives here - in the runtime, which is
+ * not a Miko program - and the Miko side reaches it through a named function. Every such
+ * use is in compiler/miko_gc.miko, which is short enough to read.
+ *
+ * gc_int_to_ptr is the inverse and exists for the same reason: a probe computes a slot and
+ * asks the table for that page, and nothing in Miko can spell "the page stored at slot n"
+ * without going through an integer. */
+long long gc_ptr_to_int(void* p) { return (long long)(size_t)p; }
+void* gc_int_to_ptr(long long value) { return (void*)(size_t)value; }
+
+MikoGcBlock* gc_head_ptr(void) { return &miko_gc_head; }
+long long gc_set_fail_after(void) { return miko_gc_set_fail_after; }
+int gc_object_set_has(void* object) { return miko_gc_set_has_in(&miko_gc_object_set, object); }
+int gc_string_set_has(void* object) { return miko_gc_set_has(object); }
