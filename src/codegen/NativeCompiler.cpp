@@ -468,7 +468,13 @@ private:
         auto* strcmpType = llvm::FunctionType::get(int32Type, {ptrType, ptrType}, false);
         // miko_str_cmp, not strcmp: a string may hold NUL bytes now that its
         // length is stored explicitly, and strcmp would stop at the first one.
-        strcmp_ = llvm::Function::Create(strcmpType, llvm::Function::ExternalLinkage, "miko_str_cmp", module_.get());
+        //
+        // T95c: this is getOrDeclare, not Function::Create. compiler/miko_runtime.miko
+        // now defines miko_str_cmp, so an unconditional Create produced a second
+        // function that LLVM renamed to `miko_str_cmp.1` - and the link then failed
+        // with `undefined symbol: miko_str_cmp.1`, referenced 1288 times. The
+        // declaration looked harmless in the source and was fatal at link time.
+        strcmp_ = getOrDeclare("miko_str_cmp", strcmpType);
 
         // `run_command` shells out through the runtime (miko_run_command), so a
         // compiled miko program can drive a toolchain the same way the

@@ -4867,7 +4867,12 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare i32 @miko_file_is_open_handle(i64)\n");
     out = append_str(out, "declare void @miko_file_destroy_handle(i64)\n");
     out = append_str(out, "declare ptr @miko_input()\n");
-    out = append_str(out, "declare i32 @miko_str_cmp(ptr, ptr)\n");
+    // T95c: miko_str_cmp is defined by compiler/miko_runtime.miko now. Its
+    // `declare` had to go in the same commit as the C definition - keeping both
+    // produced an IR that declared AND defined the symbol, which clang rejected
+    // with "invalid redefinition of function 'miko_str_cmp'". The migration
+    // looked complete in the diff while the link said otherwise; that is the
+    // failure this comment exists to make harder to repeat.
     out = append_str(out, "declare i64 @miko_str_len(ptr)\n");
     out = append_str(out, "declare void @exit(i32)\n");
     out = append_str(out, "declare void @miko_runtime_fail(ptr, ptr, ptr)\n");

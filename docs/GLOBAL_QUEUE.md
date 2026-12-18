@@ -44,16 +44,45 @@ self : 2  20013  20013  1
 
 **T94 的分级（161 个函数）**：
 
-| 分级 | 合计 | 前提 |
-|---|---|---|
-| `needs-collector-internals` | **87（54%）** | **位运算 + 全局变量（都不存在）** |
-| `needs-threads` | 33 | ~~条件编译~~ → **`extern fn` 即可**（toolchain 已证） |
-| `needs-ffi` | 30 | `extern fn`（**已交付**） |
-| `pure-computation` | 11 | 无 |
+| 分级 | 合计 | 前提 | 前提状态 |
+|---|---|---|---|
+| `needs-collector-internals` | **87（54%）** | 位运算 + 全局变量 | **都已交付**（T104 `4379c43`、T105 `31ce489`） |
+| `needs-threads` | 33 | `extern fn` | ✅ 已交付 |
+| `needs-ffi` | 30 | `extern fn` | ✅ 已交付 |
+| `pure-computation` | 11 | 无 | ✅ |
 
 **迁移路径：`5% → 44% → 100%`**（toolchain 把 `24%` 与 `44%` 两档合并了）。
 
 **剩下的墙是那 87 个函数** —— 它们操作 `MikoGcBlock` 双向链表、slab 页、set 散列表，而 Miko 表达不了。
+
+### T95c：第一块 `pure-computation` 已落地（2026-12-18）
+
+`miko_str_cmp` 从 C 搬进 `compiler/miko_runtime.miko`，C 侧定义删除。
+
+| 判据 | 读数 |
+|---|---|
+| 自举收敛 | gen1 == gen2 == `481B22C614915098…`，5,615,611 B |
+| 逐代等价 | 第二代用第一代产物自举，IR 逐字节相同 |
+| 行为 | 11 项比较语义全对（相等/前缀序/首异字节/空串/UTF-8 高位/长前缀） |
+| 回归 | difftest **202 pass / 2 known / 0 fail**，与基线一致 |
+| 符号 | IR 里 `define @miko_str_cmp` 1 处、`declare` 0 处 |
+
+**这次迁移暴露了两个必须记下的缺陷，都不是语法问题，是"迁移只做了一半"：**
+
+1. **`ir_runtime_decls` 的 `declare` 没有随定义一起删除**（`codegen_ll.miko:4867`）。
+   IR 同时 declare 和 define 同一符号，clang 报 `invalid redefinition`。
+   **diff 看起来完整，链接才知道没做完。**
+
+2. **C++ 前端 `declareRuntime` 用 `Function::Create` 无条件创建 `miko_str_cmp`**（`NativeCompiler.cpp:471`）。
+   同名第二份被 LLVM 改名为 `miko_str_cmp.1`，链接报 `undefined symbol: miko_str_cmp.1`，**被引用 1288 次**。
+   该函数旁边已有 `getOrDeclare` 先例（T95 写的），这一处漏用了。
+
+**给下一个迁移者的硬规则**：搬一个 runtime 符号要同时改**四处** ——
+C 定义、Miko 定义、`ir_runtime_decls` 的 declare、`NativeCompiler.cpp` 的 `getOrDeclare`。
+少任何一处，**diff 通过、编译通过、链接失败**，而且报错名字不是你以为的那个。
+
+**另一条不显然的边界**：`miko_str_len` 不能这样搬。`len()` 会降低成 `call @miko_str_len`，
+在 Miko 里定义它、再用 `len()` 就是无限递归。这和 `miko_to_string_char` 是同一个陷阱。
 
 ---
 

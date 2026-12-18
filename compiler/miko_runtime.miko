@@ -119,6 +119,55 @@ fn miko_str_contains(text: string, needle: string): i32 {
     return 0;
 }
 
+// T95c: `miko_str_cmp`, graded `pure-computation` by T94 (6 external, 5 static).
+//
+// Why this one and not `miko_str_len`, even though the latter looks smaller: `len()`
+// LOWERS TO `call @miko_str_len`. Defining `miko_str_len` in Miko and calling `len()`
+// inside it is infinite recursion at the IR level - the same trap documented above for
+// `miko_to_string_char`. `miko_str_cmp` does not fall into it: it CALLS `len()` and
+// therefore calls the C definition, which stays where it is.
+//
+// Why `char_at` and not `memcmp`: the self backend emits no call to `memcmp` anywhere
+// (measured - 0 occurrences in the 5.6 MB baseline IR), so there is no existing symbol
+// for an `extern fn` to bind to. `char_at` is already a managed-string builtin that
+// lowers to `@miko_char_at`, so comparing byte by byte is the version that needs no new
+// C surface at all.
+//
+// Return type is i32 and the result is clamped to -1/0/1, matching the C function
+// exactly: the generated IR calls `call i32 @miko_str_cmp` and compares to zero, so a
+// raw difference would still work but would no longer be the same contract. Callers
+// that sort on this value rely on the clamp, and a changed contract is not a migration.
+//
+// Lengths come from `len()` (the C header), so an embedded NUL is an ordinary byte and
+// the shared prefix is min(na, nb), which is what `memcmp(a, b, shared)` did.
+fn miko_str_cmp(a: string, b: string): i32 {
+    let na = len(a);
+    let nb = len(b);
+    let shared = na;
+    if nb < na {
+        shared = nb;
+    }
+    let i: i64 = 0;
+    while i < shared {
+        let ca = char_at(a, i);
+        let cb = char_at(b, i);
+        if ca != cb {
+            if ca < cb {
+                return -1;
+            }
+            return 1;
+        }
+        i = i + 1;
+    }
+    if na == nb {
+        return 0;
+    }
+    if na < nb {
+        return -1;
+    }
+    return 1;
+}
+
 // First byte offset of `needle` in `text`, or -1. Both lengths come from the
 // managed string header, so an embedded NUL is just another byte.
 fn miko_str_index_of(text: string, needle: string): i64 {

@@ -3540,25 +3540,15 @@ long long miko_str_to_i64(const char* text) {
     return value;
 }
 
-// Order two strings the way `<`, `==` and `!=` mean them.
-//
-// Compares by header length, not by strcmp: a string may now legitimately hold
-// NUL bytes (read_file of a binary), and strcmp would silently treat the first
-// NUL as the end. The ordering itself is byte-lexicographic, so a shorter string
-// that is a prefix of a longer one sorts first - the same answer strcmp gives.
-int miko_str_cmp(const char* a, const char* b) {
-    long long na = miko_str_len(a);
-    long long nb = miko_str_len(b);
-    long long shared = na < nb ? na : nb;
-    int order = shared > 0 ? memcmp(a, b, (size_t)shared) : 0;
-    if (order != 0) {
-        return order < 0 ? -1 : 1;
-    }
-    if (na == nb) {
-        return 0;
-    }
-    return na < nb ? -1 : 1;
-}
+/* miko_str_cmp moved to compiler/miko_runtime.miko (T95c). It is T94's
+ * `pure-computation` tier: header lengths plus a byte comparison, no allocation.
+ * The Miko version compares with char_at rather than memcmp because the self
+ * backend emits no memcmp call anywhere, so there was no symbol to bind to.
+ *
+ * Its contract is unchanged and load-bearing: lengths from the header (an embedded
+ * NUL is an ordinary byte), shared prefix of min(na, nb), result clamped to
+ * -1/0/1. `miko_str_len` itself stays in C because `len()` lowers to a call to
+ * it - defining it in Miko would make it call itself. */
 
 /* miko_str_index_of and miko_str_contains moved to compiler/miko_runtime.miko
  * (T95, T95b). The generated module defines both symbols. */
