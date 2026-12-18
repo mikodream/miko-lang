@@ -671,6 +671,17 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         return Value::integer(static_cast<long long>(now.time_since_epoch().count()));
     }
 
+    // T123: the interpreter has no raw memory. It refuses by NAME, not as an unknown
+    // function - a tree walker that said "unknown function 'ptr_offset'" would send the
+    // reader looking for a typo in a call that is spelled correctly, and this project has
+    // already paid for that shape of wrong reason (T88 §2.1: `&x` was refused for the
+    // wrong reason on one engine). `gc_stat` refuses the same way for the same cause.
+    if (name == "ptr_offset" || name == "ptr_load_i64" || name == "ptr_store_i64"
+        || name == "ptr_load_ptr" || name == "ptr_store_ptr") {
+        throw std::runtime_error(name + " has no interpreter implementation: the interpreter has no raw memory, "
+                                 "and reporting a value about a different quantity would be worse than refusing");
+    }
+
     const auto it = functions_.find(name);
     if (it == functions_.end()) {
         throw std::runtime_error("unknown function '" + name + "'");

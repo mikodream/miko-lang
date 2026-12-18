@@ -1,0 +1,350 @@
+// miko_gc.miko - the collector's own logic, in Miko.
+//
+// Spliced into every compilation as module-less definitions, the same way
+// compiler/miko_runtime.miko is, so the symbols are the bare C names and the
+// generated IR's existing `call @miko_...` sites keep resolving.
+//
+// What this file is for
+// --------------------
+// A collector allocates blocks, walks a doubly linked list, and reads and writes
+// fields at byte offsets it computes itself. Until T123 that last part was
+// impossible in Miko, which is why the collector was the one component T94 graded
+// `needs-collector-internals` (87 of 161 functions). The three raw-memory builtins
+// - ptr_offset, ptr_load_i64, ptr_store_i64 - are what this file needs, and they
+// were added for this file. Nothing here is a wrapper around a C function that
+// still does the work: the C definitions are gone.
+//
+// What stays in C, and why (each one is a measured boundary, not a preference)
+// --------------------------------------------------------------------------
+//   stack bounds   miko_gc_learn_stack_bounds uses VirtualQuery / pthread_* and needs
+//                  the address of a local as a probe. No Miko expression names an
+//                  address, and adding one would make the language able to leak a
+//                  stack address into a value.
+//   stack walk     miko_gc_mark_stack reads machine words out of the stack region the
+//                  above returned. Same reason, plus it must not be optimised away.
+//   setjmp         spilling the callee-saved registers onto the stack so they are
+//                  scanned. A platform API with no Miko spelling.
+//   getenv         miko_slab_on / miko_addr_index_on read the environment once.
+//
+// Block layout
+// ------------
+// The 40-byte header is shared with C and its offsets are asserted there rather than
+// restated here (miko_gc_block_layout_check). They are written out as constants
+// below because Miko has no offsetof, and the C side checks that the two agree - a
+// layout that drifted would make every field read the wrong eight bytes, and the
+// symptom would be a collector that frees live memory.
+//
+//   offset  0   next    ptr
+//   offset  8   prev    ptr
+//   offset 16   bytes   i64
+//   offset 24   marked  i32 (stored as i64 here; the low four bytes are the field)
+//   offset 28   cls     i32
+//   offset 32   scan    ptr
+//   size    40
+
+// ---- block header offsets -------------------------------------------------
+
+fn gc_off_next(): i64 { return 0; }
+fn gc_off_prev(): i64 { return 8; }
+fn gc_off_bytes(): i64 { return 16; }
+fn gc_off_marked(): i64 { return 24; }
+fn gc_off_cls(): i64 { return 28; }
+fn gc_off_scan(): i64 { return 32; }
+fn gc_block_size(): i64 { return 40; }
+
+// ---- slab geometry --------------------------------------------------------
+//
+// The class table is two arithmetic runs and then three doublings. Restating the
+// constants rather than importing them from the C header is deliberate: these are
+// part of the collector's contract with itself, and the C side asserts agreement
+// (miko_gc_slab_layout_check) so a drift is a build failure, not a silent
+// misallocation.
+
+fn slab_g1(): i64 { return 16; }
+fn slab_g1_max(): i64 { return 1024; }
+fn slab_c1(): i64 { return 64; }
+fn slab_g2(): i64 { return 64; }
+fn slab_g2_max(): i64 { return 8192; }
+fn slab_c2(): i64 { return 112; }
+fn slab_c3(): i64 { return 3; }
+fn slab_classes(): i64 { return 179; }
+fn slab_page(): i64 { return 65536; }
+
+// ---- the per-class arrays, which live in C --------------------------------
+//
+// miko_slab_free / miko_slab_pending / miko_slab_bump / miko_slab_bump_end are four
+// arrays of 179 entries each. Miko has no global arrays (T105 allows only scalar
+// top-level lets: i64, i32, f64, bool, char, string), and T88 §1.2 settles what to do
+// about that: no `extern let`, mirror the storage through `ptr` and let the C side own
+// the bytes. So the storage stays in C and every read and write is an accessor below.
+//
+// This is not a wrapper that leaves the work in C. What moved is the ALGORITHM - the
+// free-list pop, the bump pointer, the page request, the class arithmetic. What
+// stayed is four arrays of addresses, which is data placement, and data placement is
+// exactly what T88 said stays.
+
+extern fn gc_free_head(cls: i64): ptr;
+extern fn gc_free_head_set(cls: i64, value: ptr): void;
+extern fn gc_pending_head(cls: i64): ptr;
+extern fn gc_pending_head_set(cls: i64, value: ptr): void;
+extern fn gc_bump_at(cls: i64): ptr;
+extern fn gc_bump_at_set(cls: i64, value: ptr): void;
+extern fn gc_bump_end_at(cls: i64): ptr;
+extern fn gc_bump_end_at_set(cls: i64, value: ptr): void;
+
+// Which size class holds `bytes`, or -1 when the request is too large for a slab.
+//
+// The third run is a doubling loop rather than a formula, and it is written as a
+// loop here for the same reason it is in C: the class count is a constant, and a
+// closed form for "smallest power-of-two chunk >= bytes" would be a second
+// implementation of the same idea that has to be kept in step with the first.
+fn miko_gc_slab_class_of(bytes: i64): i64 {
+    if bytes == 0 {
+        return 0;
+    }
+    if bytes <= slab_g1_max() {
+        return ((bytes + slab_g1() - 1) / slab_g1()) - 1;
+    }
+    if bytes <= slab_g2_max() {
+        return slab_c1() + ((bytes - slab_g1_max() + slab_g2() - 1) / slab_g2()) - 1;
+    }
+    let chunk: i64 = slab_g2_max();
+    let cls: i64 = slab_c1() + slab_c2() - 1;
+    while chunk < bytes && cls + 1 < slab_classes() {
+        chunk = chunk * 2;
+        cls = cls + 1;
+    }
+    if chunk < bytes {
+        return -1;
+    }
+    return cls;
+}
+
+// The chunk size a class hands out.
+fn miko_gc_slab_chunk_of(cls: i64): i64 {
+    if cls < 0 {
+        return 0;
+    }
+    if cls < slab_c1() {
+        return (cls + 1) * slab_g1();
+    }
+    if cls < slab_c1() + slab_c2() {
+        return slab_g1_max() + (cls - slab_c1() + 1) * slab_g2();
+    }
+    // `<<` on i64 is the shl this file needs; the shift count is bounded by the
+    // class count, so it cannot reach the width.
+    return slab_g2_max() << (cls - slab_c1() - slab_c2() + 1);
+}
+
+// ---- block field access ---------------------------------------------------
+//
+// Every accessor takes the block address and goes through the raw-memory builtins.
+// No accessor is inlined by the reader into `p + 8`, because `p + 8` is not a Miko
+// expression: ptr_offset is the only spelling, and that is on purpose.
+
+fn gc_get_next(block: ptr): ptr {
+    return ptr_load_ptr(block, gc_off_next());
+}
+
+fn gc_set_next(block: ptr, value: ptr) {
+    // The header stores a pointer in an eight-byte field, so the field is written as a
+    // pointer. Miko has no ptr -> i64 conversion in either direction (T88 keeps it
+    // refused), and that refusal is load-bearing: an address a program can turn into an
+    // integer is an address it can compute with. ptr_store_ptr exists so the collector
+    // never needs the conversion.
+    ptr_store_ptr(block, gc_off_next(), value);
+}
+
+fn gc_get_prev(block: ptr): ptr {
+    return ptr_load_ptr(block, gc_off_prev());
+}
+
+fn gc_set_prev(block: ptr, value: ptr) {
+    ptr_store_ptr(block, gc_off_prev(), value);
+}
+
+fn gc_get_scan(block: ptr): ptr {
+    return ptr_load_ptr(block, gc_off_scan());
+}
+
+fn gc_set_scan(block: ptr, value: ptr) {
+    ptr_store_ptr(block, gc_off_scan(), value);
+}
+
+fn gc_get_bytes(block: ptr): i64 {
+    return ptr_load_i64(block, gc_off_bytes());
+}
+
+fn gc_set_bytes(block: ptr, value: i64) {
+    ptr_store_i64(block, gc_off_bytes(), value);
+}
+
+fn gc_get_marked(block: ptr): i64 {
+    return ptr_load_i64(block, gc_off_marked());
+}
+
+fn gc_set_marked(block: ptr, value: i64) {
+    ptr_store_i64(block, gc_off_marked(), value);
+}
+
+fn gc_get_cls(block: ptr): i64 {
+    return ptr_load_i64(block, gc_off_cls());
+}
+
+fn gc_set_cls(block: ptr, value: i64) {
+    ptr_store_i64(block, gc_off_cls(), value);
+}
+
+// ---- page layout ----------------------------------------------------------
+//
+// MikoSlabPage, mirrored here for the same reason as MikoGcBlock: Miko has no
+// offsetof, and the C side asserts that the offsets agree (miko_gc_layout_check).
+//
+//   offset  0   next       ptr
+//   offset  8   chunk      i64
+//   offset 16   capacity   i64
+//   offset 24   used       i64
+//   offset 32   obj_bits   ptr
+//   offset 40   str_bits   ptr
+//   offset 48   bits_bytes i64
+//   size    56
+
+fn page_off_next(): i64 { return 0; }
+fn page_off_chunk(): i64 { return 8; }
+fn page_off_capacity(): i64 { return 16; }
+fn page_off_used(): i64 { return 24; }
+fn page_off_obj_bits(): i64 { return 32; }
+fn page_off_str_bits(): i64 { return 40; }
+fn page_off_bits_bytes(): i64 { return 48; }
+fn page_size(): i64 { return 56; }
+
+fn page_get_next(page: ptr): ptr { return ptr_load_ptr(page, page_off_next()); }
+fn page_set_next(page: ptr, value: ptr) { ptr_store_ptr(page, page_off_next(), value); }
+fn page_get_chunk(page: ptr): i64 { return ptr_load_i64(page, page_off_chunk()); }
+fn page_set_chunk(page: ptr, value: i64) { ptr_store_i64(page, page_off_chunk(), value); }
+fn page_get_capacity(page: ptr): i64 { return ptr_load_i64(page, page_off_capacity()); }
+fn page_set_capacity(page: ptr, value: i64) { ptr_store_i64(page, page_off_capacity(), value); }
+fn page_get_used(page: ptr): i64 { return ptr_load_i64(page, page_off_used()); }
+fn page_set_used(page: ptr, value: i64) { ptr_store_i64(page, page_off_used(), value); }
+fn page_get_bits_bytes(page: ptr): i64 { return ptr_load_i64(page, page_off_bits_bytes()); }
+fn page_set_bits_bytes(page: ptr, value: i64) { ptr_store_i64(page, page_off_bits_bytes(), value); }
+
+// The page list head, which is a C static. Accessors for the same reason as the
+// counter accessors: a Miko global of the same name would be a second variable, and
+// the sweep walks the list C built.
+extern fn gc_slab_pages(): ptr;
+extern fn gc_slab_pages_set(value: ptr): void;
+
+// ---- the slab allocator ---------------------------------------------------
+//
+// This is miko_slab_alloc, moved. The branches are unchanged in order and in meaning:
+// no slab (one malloc), too large for a slab (one malloc), otherwise a free-list hit,
+// a bump-pointer hit, or a new page.
+//
+// What stays in C is the set of calls that touch the platform or C-owned state:
+//   gc_slab_malloc / gc_slab_calloc   the allocator itself
+//   gc_share_record                   the opt-in census, which reads an environment
+//                                     variable once and keeps C statics
+//   gc_addr_index_add                 the page index, a subsystem of its own
+// Everything that decides which of those to call is here.
+
+extern fn gc_slab_malloc(bytes: i64): ptr;
+extern fn gc_slab_calloc(count: i64, size: i64): ptr;
+extern fn gc_slab_free_mem(p: ptr): void;
+extern fn gc_share_record_bytes(from_slab: i64, bytes: i64): void;
+extern fn gc_addr_index_add_page(page: ptr): void;
+extern fn gc_slab_on(): i64;
+extern fn gc_addr_index_on(): i64;
+extern fn gc_addr_index_bytes_add(delta: i64): void;
+extern fn gc_slab_reuse_add(delta: i64): void;
+extern fn gc_slab_fresh_add(delta: i64): void;
+extern fn gc_slab_page_bytes_add(delta: i64): void;
+
+fn miko_slab_alloc(total: i64): ptr {
+    // Slab disabled: one malloc, class -1 so the free path knows the block did not come
+    // from a page and must go straight back to the allocator.
+    if gc_slab_on() == 0 {
+        let block = gc_slab_malloc(total);
+        if block != 0 {
+            gc_set_cls(block, -1);
+        }
+        gc_share_record_bytes(0, total);
+        return block;
+    }
+    let cls = miko_gc_slab_class_of(total);
+    if cls < 0 {
+        let block = gc_slab_malloc(total);
+        if block != 0 {
+            gc_set_cls(block, -1);
+        }
+        gc_share_record_bytes(0, total);
+        return block;
+    }
+    gc_share_record_bytes(1, total);
+    let chunk = miko_gc_slab_chunk_of(cls);
+
+    // A block on the free list is preferred to new memory: this is the whole reason the
+    // slab exists.
+    let recycled = gc_free_head(cls);
+    if recycled != 0 {
+        gc_free_head_set(cls, gc_get_next(recycled));
+        gc_slab_reuse_add(1);
+        gc_set_cls(recycled, cls);
+        return recycled;
+    }
+
+    // The bump region is exhausted, or was never created. A page holds at least eight
+    // chunks, so a class with few blocks does not pay a whole 64 KB page for each one.
+    // The address-index bitmaps are sized from the data region, one bit per 16 bytes,
+    // and allocated with calloc because every bit must start clear: a stale bit would
+    // make the collector call an address live when nothing there has been recorded this
+    // collection.
+    let bump = gc_bump_at(cls);
+    let bump_end = gc_bump_end_at(cls);
+    if bump == 0 || (bump_end - bump) < chunk {
+        let want = slab_page();
+        if want < chunk * 8 {
+            want = chunk * 8;
+        }
+        let page = gc_slab_malloc(page_size() + want);
+        if page == 0 {
+            return 0;
+        }
+        page_set_next(page, gc_slab_pages());
+        page_set_chunk(page, chunk);
+        page_set_capacity(page, want);
+        page_set_used(page, 0);
+        let bits_bytes = (want / 128) + 1;
+        page_set_bits_bytes(page, bits_bytes);
+        ptr_store_ptr(page, page_off_obj_bits(), 0);
+        ptr_store_ptr(page, page_off_str_bits(), 0);
+        if gc_addr_index_on() != 0 {
+            let obj_bits = gc_slab_calloc(bits_bytes, 1);
+            let str_bits = gc_slab_calloc(bits_bytes, 1);
+            if obj_bits == 0 || str_bits == 0 {
+                gc_slab_free_mem(obj_bits);
+                gc_slab_free_mem(str_bits);
+            } else {
+                ptr_store_ptr(page, page_off_obj_bits(), obj_bits);
+                ptr_store_ptr(page, page_off_str_bits(), str_bits);
+                gc_addr_index_bytes_add(bits_bytes * 2);
+            }
+        }
+        gc_slab_pages_set(page);
+        if gc_addr_index_on() != 0 {
+            gc_addr_index_add_page(page);
+        }
+        gc_slab_page_bytes_add(want);
+        // The bump region starts after the page header. ptr_offset is what makes this
+        // expressible at all: `page + 56` is not a Miko expression.
+        gc_bump_at_set(cls, ptr_offset(page, page_size()));
+        gc_bump_end_at_set(cls, ptr_offset(page, page_size() + want));
+        bump = gc_bump_at(cls);
+    }
+
+    let block = bump;
+    gc_bump_at_set(cls, ptr_offset(bump, chunk));
+    gc_slab_fresh_add(1);
+    gc_set_cls(block, cls);
+    return block;
+}

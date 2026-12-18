@@ -429,11 +429,79 @@ static char* miko_slab_bump_end[MIKO_SLAB_CLASSES];
 static MikoSlabPage* miko_slab_pages = NULL;
 static unsigned long long miko_slab_page_bytes = 0;
 static unsigned long long miko_slab_fresh = 0;
+
+/* ---- T123: the per-class arrays, reached from Miko -------------------------------
+ *
+ * The four arrays above hold 179 addresses each. Miko has no global arrays (T105
+ * allows only scalar top-level lets) and T88 §1.2 settled the policy: there is no
+ * `extern let`, so a structure the runtime owns is reached through `ptr` with the
+ * layout mirrored on the Miko side. These accessors are that policy applied to four
+ * arrays of addresses.
+ *
+ * What this is NOT is a place where collector logic hides. The free-list pop, the
+ * bump pointer, the page request and the class arithmetic all live in
+ * compiler/miko_gc.miko; each accessor below does one array index and nothing else.
+ * A reader checking whether the collector really moved can confirm it by looking for
+ * an accessor body longer than one statement - there is none.
+ *
+ * The class index is not bounds-checked here. miko_slab_alloc clamps it with
+ * miko_gc_slab_class_of before calling, which returns -1 for an oversized request, and
+ * every call site tests for -1 first. A check here would be a second, weaker copy of
+ * that guard and would report a caller's bug as an index error. */
+MikoGcBlock* gc_free_head(long long cls) { return miko_slab_free[cls]; }
+void gc_free_head_set(long long cls, MikoGcBlock* value) { miko_slab_free[cls] = value; }
+MikoGcBlock* gc_pending_head(long long cls) { return miko_slab_pending[cls]; }
+void gc_pending_head_set(long long cls, MikoGcBlock* value) { miko_slab_pending[cls] = value; }
+char* gc_bump_at(long long cls) { return miko_slab_bump[cls]; }
+void gc_bump_at_set(long long cls, char* value) { miko_slab_bump[cls] = value; }
+char* gc_bump_end_at(long long cls) { return miko_slab_bump_end[cls]; }
+void gc_bump_end_at_set(long long cls, char* value) { miko_slab_bump_end[cls] = value; }
+
+/* The counters miko_slab_alloc and its callers move. They are scalars, but they are
+ * also C `static`, so Miko cannot name them: a top-level `let` of the same name in
+ * miko_gc.miko would be a SECOND variable holding its own value, and the C code that
+ * reports gc_stat would read zeros. Accessors are the only spelling that keeps one
+ * variable behind one name. */
+
+/* The platform calls miko_slab_alloc makes. Three of these are one libc call each and
+ * exist only because Miko cannot spell the call; the choice of WHICH to make, and in
+ * what order, is in compiler/miko_gc.miko.
+ *
+ * gc_slab_free_mem takes a possibly-NULL pointer on purpose: the page-creation path
+ * frees two bitmaps when either allocation failed, and one of them may be NULL. A
+ * wrapper that refused NULL would force the caller to duplicate the test. */
+void* gc_slab_malloc(long long bytes) { return malloc((size_t)bytes); }
+void* gc_slab_calloc(long long count, long long size) { return calloc((size_t)count, (size_t)size); }
+void gc_slab_free_mem(void* p) { free(p); }
 static unsigned long long miko_slab_reuse = 0;
 static unsigned long long miko_slab_poisoned = 0;
 static unsigned long long miko_slab_pending_count = 0;
 static long long miko_slab_disabled = -1;
 static long long miko_gc_poison_enabled = -1;
+
+/* The counters miko_slab_alloc and its callers move. They are scalars, but they are
+ * also C `static`, so Miko cannot name them: a top-level `let` of the same name in
+ * miko_gc.miko would be a SECOND variable holding its own value, and the C code that
+ * reports gc_stat would read zeros. Accessors are the only spelling that keeps one
+ * variable behind one name.
+ *
+ * These definitions sit after every variable they touch, not next to the array
+ * accessors above. The first placement was with them, and the build rejected it with
+ * "use of undeclared identifier miko_slab_reuse" - a C function body needs its
+ * globals declared above it, and the slab counters are declared further down the
+ * file than the arrays are. */
+unsigned long long gc_slab_page_bytes(void) { return miko_slab_page_bytes; }
+void gc_slab_page_bytes_add(unsigned long long delta) { miko_slab_page_bytes += delta; }
+unsigned long long gc_slab_fresh(void) { return miko_slab_fresh; }
+void gc_slab_fresh_add(unsigned long long delta) { miko_slab_fresh += delta; }
+unsigned long long gc_slab_reuse(void) { return miko_slab_reuse; }
+void gc_slab_reuse_add(unsigned long long delta) { miko_slab_reuse += delta; }
+unsigned long long gc_slab_poisoned(void) { return miko_slab_poisoned; }
+void gc_slab_poisoned_add(unsigned long long delta) { miko_slab_poisoned += delta; }
+unsigned long long gc_slab_pending_count(void) { return miko_slab_pending_count; }
+void gc_slab_pending_count_set(unsigned long long value) { miko_slab_pending_count = value; }
+MikoSlabPage* gc_slab_pages(void) { return miko_slab_pages; }
+void gc_slab_pages_set(MikoSlabPage* value) { miko_slab_pages = value; }
 
 /* ---- address index: find a block's page from the block's address ----------------
  *
@@ -484,6 +552,11 @@ static long long miko_addr_index_disabled = -1;
 static unsigned long long miko_addr_index_inserts = 0;
 static unsigned long long miko_addr_index_fallbacks = 0;
 static unsigned long long miko_addr_index_bytes = 0;
+/* T123: the page-creation path in compiler/miko_gc.miko charges the bitmaps it just
+ * allocated to this counter. Declared here rather than in the slab accessor block
+ * because this variable is defined here; a forward reference would compile only
+ * because of an implicit declaration that the build rejects under -Werror. */
+void gc_addr_index_bytes_add(long long delta) { miko_addr_index_bytes += (unsigned long long)delta; }
 /* Test hook: MIKO_GC_SET_FAIL_AFTER=N makes the Nth and every later set-growth attempt
  * fail, as if calloc had returned NULL. Without it the degraded path is unreachable on a
  * machine with memory, so it would be code nobody has ever run - and "nobody has run it"
@@ -719,30 +792,13 @@ unsigned long long miko_gc_slab_fresh_count(void) {
     return miko_slab_fresh;
 }
 
-size_t miko_gc_slab_chunk_of(int cls) {
-    if (cls < 0) { return 0; }
-    if (cls < MIKO_SLAB_C1) { return (size_t)(cls + 1) * MIKO_SLAB_G1; }
-    if (cls < MIKO_SLAB_C1 + MIKO_SLAB_C2) {
-        return (size_t)MIKO_SLAB_G1_MAX + (size_t)(cls - MIKO_SLAB_C1 + 1) * MIKO_SLAB_G2;
-    }
-    return (size_t)MIKO_SLAB_G2_MAX << (cls - MIKO_SLAB_C1 - MIKO_SLAB_C2 + 1);
-}
-
-/* -1 means "too large for a slab, use malloc". */
-int miko_gc_slab_class_of(size_t bytes) {
-    if (bytes == 0) { return 0; }
-    if (bytes <= MIKO_SLAB_G1_MAX) {
-        return (int)((bytes + MIKO_SLAB_G1 - 1) / MIKO_SLAB_G1) - 1;
-    }
-    if (bytes <= MIKO_SLAB_G2_MAX) {
-        return MIKO_SLAB_C1 + (int)((bytes - MIKO_SLAB_G1_MAX + MIKO_SLAB_G2 - 1) / MIKO_SLAB_G2) - 1;
-    }
-    size_t chunk = (size_t)MIKO_SLAB_G2_MAX;
-    int cls = MIKO_SLAB_C1 + MIKO_SLAB_C2 - 1;
-    while (chunk < bytes && cls + 1 < MIKO_SLAB_CLASSES) { chunk = chunk * 2; cls = cls + 1; }
-    if (chunk < bytes) { return -1; }
-    return cls;
-}
+/* T123: both moved to compiler/miko_gc.miko. They are the two pure functions the slab
+ * allocator is built from - class arithmetic and chunk arithmetic - and they are the
+ * only part of the collector that never touched a pointer, which is why they moved
+ * first. The declarations stay because miko_slab_release (below) still calls
+ * miko_gc_slab_chunk_of, and that function is still C: it is on the sweep path. */
+size_t miko_gc_slab_chunk_of(int cls);
+int miko_gc_slab_class_of(size_t bytes);
 
 static int miko_slab_on(void) {
     if (miko_slab_disabled < 0) {
@@ -862,73 +918,18 @@ unsigned long long miko_gc_slab_share_run_x1000(void) {
     return (miko_share_slab_bytes * 1000ULL) / total;
 }
 
-static MikoGcBlock* miko_slab_alloc(size_t total) {
-    if (!miko_slab_on()) {
-        MikoGcBlock* block = (MikoGcBlock*)malloc(total);
-        if (block != NULL) { block->cls = -1; }
-        miko_share_record(0, total);
-        return block;
-    }
-    int cls = miko_gc_slab_class_of(total);
-    if (cls < 0) {
-        MikoGcBlock* block = (MikoGcBlock*)malloc(total);
-        if (block != NULL) { block->cls = -1; }
-        miko_share_record(0, total);
-        return block;
-    }
-    miko_share_record(1, total);
-    const size_t chunk = miko_gc_slab_chunk_of(cls);
-
-    MikoGcBlock* block = miko_slab_free[cls];
-    if (block != NULL) {
-        miko_slab_free[cls] = block->next;
-        miko_slab_reuse = miko_slab_reuse + 1;
-        block->cls = cls;
-        return block;
-    }
-
-    if (miko_slab_bump[cls] == NULL ||
-        (size_t)(miko_slab_bump_end[cls] - miko_slab_bump[cls]) < chunk) {
-        size_t want = MIKO_SLAB_PAGE;
-        if (want < chunk * 8) { want = chunk * 8; }
-        MikoSlabPage* page = (MikoSlabPage*)malloc(sizeof(MikoSlabPage) + want);
-        if (page == NULL) { return NULL; }
-        page->next = miko_slab_pages;
-        page->chunk = chunk;
-        page->capacity = want;
-        page->used = 0;
-        /* The address index bitmaps, one bit per 16 bytes of the data region. calloc rather than
-         * malloc because a freshly created page holds no live blocks and the bits must start clear:
-         * setbuild sets a bit for every live block in the page, and a stale bit would make the
-         * collector treat an address as live when nothing there has been recorded this collection. */
-        page->bits_bytes = want / 128 + 1;
-        page->obj_bits = NULL;
-        page->str_bits = NULL;
-        if (miko_addr_index_on()) {
-            page->obj_bits = (unsigned char*)calloc(page->bits_bytes, 1);
-            page->str_bits = (unsigned char*)calloc(page->bits_bytes, 1);
-            if (page->obj_bits == NULL || page->str_bits == NULL) {
-                free(page->obj_bits);
-                free(page->str_bits);
-                page->obj_bits = NULL;
-                page->str_bits = NULL;
-            } else {
-                miko_addr_index_bytes += (unsigned long long)page->bits_bytes * 2u;
-            }
-        }
-        miko_slab_pages = page;
-        if (miko_addr_index_on()) { miko_addr_index_add(page); }
-        miko_slab_page_bytes = miko_slab_page_bytes + (unsigned long long)want;
-        miko_slab_bump[cls] = (char*)page + sizeof(MikoSlabPage);
-        miko_slab_bump_end[cls] = miko_slab_bump[cls] + want;
-    }
-
-    block = (MikoGcBlock*)miko_slab_bump[cls];
-    miko_slab_bump[cls] = miko_slab_bump[cls] + chunk;
-    miko_slab_fresh = miko_slab_fresh + 1;
-    block->cls = cls;
-    return block;
-}
+/* T123: miko_slab_alloc moved to compiler/miko_gc.miko.
+ *
+ * The three branches - no slab, too large for a slab, and the free-list / bump /
+ * new-page path - are unchanged in order and in meaning. What is left here is the
+ * storage the function reads and writes: four arrays of 179 addresses each, which
+ * Miko has no syntax for (T105 allows only scalar top-level lets) and which T88
+ * §1.2 says stay in C behind accessors.
+ *
+ * The callers below are unchanged: the Miko definition has the same symbol and the
+ * same IR signature, so `miko_slab_alloc(sizeof(MikoGcBlock) + bytes)` resolves to
+ * it exactly as it resolved to this function. */
+MikoGcBlock* miko_slab_alloc(size_t total);
 
 /* Release: poison now, but do not let the chunk be handed out again until the next collection.
  * See the invariant in the header comment above. */
@@ -3628,3 +3629,19 @@ void miko_runtime_fail(const char* code, const char* message, const char* where)
     }
     exit(1);
 }
+
+/* ---- T123: the bridge from compiler/miko_gc.miko --------------------------------
+ *
+ * The four functions below wrap `static` helpers, which cannot be linked from another
+ * translation unit. Each wrapper is one call and no logic: the decision to consult the
+ * environment once, to record a census sample, or to index a freshly created page is
+ * still made where the function is called from - in Miko.
+ *
+ * They are `static inline` on purpose in the sense that matters here: they exist only
+ * so that the Miko module can name the C function, and a reader who wants to know
+ * what the collector does should not stop at them. miko_slab_on caches an environment
+ * lookup; gc_slab_on does not cache anything of its own. */
+int gc_slab_on(void) { return miko_slab_on(); }
+int gc_addr_index_on(void) { return miko_addr_index_on(); }
+void gc_share_record_bytes(long long from_slab, long long bytes) { miko_share_record((int)from_slab, (size_t)bytes); }
+void gc_addr_index_add_page(MikoSlabPage* page) { miko_addr_index_add(page); }

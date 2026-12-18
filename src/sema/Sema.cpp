@@ -341,7 +341,16 @@ void Sema::analyzeStmt(const Stmt& statement) {
 
     if (const auto* returnStmt = dynamic_cast<const ReturnStmt*>(&statement)) {
         Type type = returnStmt->value() ? inferExpr(*returnStmt->value()) : Type::voidType();
-        if (!canImplicitlyConvert(type, currentReturnType_)) {
+        // T123: `return 0` from a function returning ptr is the null pointer. A failed
+        // allocation reports failure by returning null, and Miko has no `null` keyword,
+        // so the literal 0 is the only spelling. Only the literal: any other integer
+        // would be an i64 -> ptr conversion, which T88 refuses in both directions.
+        bool returnsNull = false;
+        if (currentReturnType_.kind() == TypeKind::Ptr && returnStmt->value() != nullptr) {
+            const auto* integer = dynamic_cast<const IntegerExpr*>(returnStmt->value());
+            returnsNull = integer != nullptr && integer->value() == "0";
+        }
+        if (!returnsNull && !canImplicitlyConvert(type, currentReturnType_)) {
             // T55 S2: 87 is this path - `return 2147483648;` from a function
             // declared i32. It must be refused here, in the type checker, not by
             // codegen after the type checker has already said the program is fine.
@@ -503,6 +512,48 @@ Type Sema::inferBinaryResult(const BinaryExpr& binary, Type left, Type right) {
     const std::string& op = binary.op();
     if (op == "+" && left.kind() == TypeKind::String && right.kind() == TypeKind::String) {
         return annotateResult(node, Type(TypeKind::String));
+    }
+
+    // T123: a declared ptr's arithmetic and its null test.
+    //
+    //   p + n / n + p    p advanced by n bytes          -> ptr
+    //   p - n            p moved back by n bytes        -> ptr
+    //   p - q            the byte distance between them -> i64
+    //   p == 0 / 0 != p  the null test                  -> bool
+    //
+    // The null test accepts ONLY the literal 0, checked on the AST rather than on the
+    // inferred type: `p == n` for a general integer n would be a ptr -> i64 comparison
+    // in disguise, which T88 refuses in both directions, and accepting it here would
+    // reopen that door one spelling at a time.
+    //
+    // `<`, `<=`, `>` and `>=` stay refused on ptr. Two addresses have no defined order
+    // in C, and a language that gave them one would be endorsing something the C layer
+    // leaves undefined - the same reasoning that keeps ptr <-> i64 refused.
+    if (op == "+" || op == "-") {
+        const bool leftIsPtr = left.kind() == TypeKind::Ptr;
+        const bool rightIsPtr = right.kind() == TypeKind::Ptr;
+        const bool leftIsInt = left.kind() == TypeKind::I64 || left.kind() == TypeKind::I32;
+        const bool rightIsInt = right.kind() == TypeKind::I64 || right.kind() == TypeKind::I32;
+        if (leftIsPtr && rightIsInt) {
+            return annotateResult(node, Type(TypeKind::Ptr));
+        }
+        if (op == "+" && rightIsPtr && leftIsInt) {
+            return annotateResult(node, Type(TypeKind::Ptr));
+        }
+        if (op == "-" && leftIsPtr && rightIsPtr) {
+            return annotateResult(node, Type(TypeKind::I64));
+        }
+    }
+    if (op == "==" || op == "!=") {
+        const bool leftIsPtr = left.kind() == TypeKind::Ptr;
+        const bool rightIsPtr = right.kind() == TypeKind::Ptr;
+        auto isZeroLiteral = [](const Expr& e) -> bool {
+            const auto* integer = dynamic_cast<const IntegerExpr*>(&e);
+            return integer != nullptr && integer->value() == "0";
+        };
+        if ((leftIsPtr && isZeroLiteral(binary.right())) || (rightIsPtr && isZeroLiteral(binary.left()))) {
+            return annotateResult(node, Type(TypeKind::Bool));
+        }
     }
 
     if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
@@ -1411,6 +1462,59 @@ Type Sema::inferExpr(const Expr& expression) {
                 report(*call->arguments()[0], "gc_stat expects a counter name, got '" + argumentType.name() + "'");
             }
             return Type(TypeKind::I64);
+        }
+
+        // T123 raw memory. The first argument must be a declared `ptr`, never a string:
+        // both reach LLVM as `ptr`, so letting a string through would hand out a byte
+        // offset into a managed string's payload, and a store there would overwrite the
+        // header that len() reads. This check is the reason the builtin exists at all
+        // rather than a `ptr + i64` operator - an operator would have to decide from a
+        // type tag the reader cannot see.
+        if (builtinName == "ptr_offset" || builtinName == "ptr_load_i64" || builtinName == "ptr_store_i64"
+            || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr") {
+            const std::size_t expected = (builtinName == "ptr_store_i64" || builtinName == "ptr_store_ptr") ? 3 : 2;
+            if (call->arguments().size() != expected) {
+                report(*call, builtinName + " expects " + std::to_string(expected) + " arguments");
+                for (const auto& argument : call->arguments()) {
+                    inferExpr(*argument);
+                }
+                return builtinName == "ptr_offset" ? Type(TypeKind::Ptr)
+                     : builtinName == "ptr_load_i64" ? Type(TypeKind::I64)
+                     : builtinName == "ptr_load_ptr" ? Type(TypeKind::Ptr) : Type::voidType();
+            }
+            Type pointerType = inferExpr(*call->arguments()[0]);
+            if (pointerType.kind() != TypeKind::Ptr) {
+                report(*call->arguments()[0], builtinName + " expects a declared ptr as its first argument, got '" + pointerType.name() + "'");
+            }
+            for (std::size_t index = 1; index < call->arguments().size(); ++index) {
+                Type argumentType = inferExpr(*call->arguments()[index]);
+                // Argument 1 is always the byte offset. In the store forms, argument 2 is
+                // the value being stored, and its type follows the builtin: i64 for
+                // ptr_store_i64, a declared ptr for ptr_store_ptr. A string in either
+                // place would put a managed payload address, or a number, into a
+                // collector field that the sweep later dereferences.
+                if (index == 1) {
+                    if (!argumentType.isInteger()) {
+                        report(*call->arguments()[index], builtinName + " expects an integer offset, got '" + argumentType.name() + "'");
+                    }
+                } else if (builtinName == "ptr_store_ptr") {
+                    // The literal 0 is the null pointer, and it is the only integer
+                    // accepted here. A page's bitmaps start as NULL, so the collector
+                    // must be able to write null into a pointer field, and there is no
+                    // `null` keyword. Any other integer would be a ptr -> i64
+                    // conversion in disguise, which T88 refuses.
+                    const auto* integer = dynamic_cast<const IntegerExpr*>(call->arguments()[index].get());
+                    const bool isZeroLiteral = integer != nullptr && integer->value() == "0";
+                    if (argumentType.kind() != TypeKind::Ptr && !isZeroLiteral) {
+                        report(*call->arguments()[index], builtinName + " expects a declared ptr or the literal 0 as its third argument, got '" + argumentType.name() + "'");
+                    }
+                } else if (!argumentType.isInteger()) {
+                    report(*call->arguments()[index], builtinName + " expects an integer value, got '" + argumentType.name() + "'");
+                }
+            }
+            return builtinName == "ptr_offset" ? Type(TypeKind::Ptr)
+                 : builtinName == "ptr_load_i64" ? Type(TypeKind::I64)
+                 : builtinName == "ptr_load_ptr" ? Type(TypeKind::Ptr) : Type::voidType();
         }
 
         const auto function = functions_.find(call->callee());

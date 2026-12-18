@@ -33,8 +33,24 @@ import "token.miko" as token;
 // @miko_char_at / @miko_write_file / @miko_str_index_of without a second
 // lowering table. Parsed fresh every time so a compiler built from these
 // sources cannot drift away from the runtime source it ships.
-fn runtime_functions_ast(): string {
-    let path = "compiler/miko_runtime.miko";
+//
+// T123: two files now. compiler/miko_runtime.miko holds the string and file
+// functions T95 moved; compiler/miko_gc.miko holds the collector. They are parsed
+// separately and their trees concatenated rather than merged into one file, because
+// they have different lifetimes: the runtime functions are ordinary library code,
+// while the collector's definitions replace C functions that still exist in
+// runtime/miko_runtime.c as declarations. Keeping them apart makes the next move -
+// another function out of C - a change to one file and one list.
+//
+// Order matters only in that both precede the program module; nothing in either file
+// calls a function from the other.
+fn runtime_source_paths(): string {
+    return "compiler/miko_runtime.miko
+compiler/miko_gc.miko
+";
+}
+
+fn parse_runtime_file(path: string): string {
     let source = read_file(path);
     let stream = lexer.lex(source);
     let bad_token = token.first_invalid(stream);
@@ -43,6 +59,25 @@ fn runtime_functions_ast(): string {
         exit(1);
     }
     return parser.parse_program(stream);
+}
+
+fn runtime_functions_ast(): string {
+    let paths = runtime_source_paths();
+    let out = "";
+    let i: i64 = 0;
+    let n = len(paths);
+    while i < n {
+        let line_end = i;
+        while line_end < n && char_at(paths, line_end) != '\n' {
+            line_end = line_end + 1;
+        }
+        let path = substring(paths, i, line_end - i);
+        if path != "" {
+            out = out + parse_runtime_file(path);
+        }
+        i = line_end + 1;
+    }
+    return out;
 }
 
 // The modules that make up the compiler itself, in dependency order.

@@ -14,6 +14,19 @@
         "sha256": "1b637eb8b680744b960fa756eb6e1e890d83bb5c7cd3b13bbf4d54586ddc98b8"
       }
     },
+    "0f868f1edf1ab148846281c5935824ee4d5455d23176b7a3f5a5a832a4fb0074/windows-x64": {
+      "sourceFingerprint": "0f868f1edf1ab148846281c5935824ee4d5455d23176b7a3f5a5a832a4fb0074",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T09:07:02.7389819+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "0f868f1edf1ab148846281c5935824ee4d5455d23176b7a3f5a5a832a4fb0074",
+        "bytes": 1133568,
+        "irBytes": 4151358,
+        "path": "dist/miko.exe",
+        "sha256": "3e2dc829bfdec886c86ab967b772772de4f240d2a3102913c41e4d3400616af5"
+      }
+    },
     "267de1cee0f3b5a779abd1f30fbfee87f2d02410eedd893e480e83e9d306c25a/windows-x64": {
       "sourceFingerprint": "267de1cee0f3b5a779abd1f30fbfee87f2d02410eedd893e480e83e9d306c25a",
       "platform": "windows-x64",
@@ -319,6 +332,19 @@
         "sourceFileCount": 12
       }
     },
+    "6caef6a46092aa5c58d490643ec7e70c6089c169137535e17181cf7b6ed11649/windows-x64": {
+      "sourceFingerprint": "6caef6a46092aa5c58d490643ec7e70c6089c169137535e17181cf7b6ed11649",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T08:52:38.8349276+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "6caef6a46092aa5c58d490643ec7e70c6089c169137535e17181cf7b6ed11649",
+        "bytes": 1124352,
+        "irBytes": 4048379,
+        "path": "dist/miko.exe",
+        "sha256": "3fdf88ce9005cd398cd8ac6003d96c971ea0b6c88f8037cdebd06c3d689cf227"
+      }
+    },
     "6d8817bb096ab58dfa995aec0b13c1ca726b1713376599af7d1126f0ca20d181/windows-x64": {
       "sourceFingerprint": "6d8817bb096ab58dfa995aec0b13c1ca726b1713376599af7d1126f0ca20d181",
       "platform": "windows-x64",
@@ -346,6 +372,19 @@
         "sourceFileCount": 12
       }
     },
+    "83fd3708ac7268f967eab83518f41f101c7378704b89afdd8d56b090c3bda657/windows-x64": {
+      "sourceFingerprint": "83fd3708ac7268f967eab83518f41f101c7378704b89afdd8d56b090c3bda657",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T08:51:10.0812355+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "83fd3708ac7268f967eab83518f41f101c7378704b89afdd8d56b090c3bda657",
+        "bytes": 1123328,
+        "irBytes": 4043120,
+        "path": "dist/miko.exe",
+        "sha256": "f5819e88b882ef79837be9d7db30b35c239452de8ec99e4902efda4a6c9b6ba4"
+      }
+    },
     "87a52f3303a54af0770999a540a1731f086f637782bc67b0dc2ad887ade44c55/windows-x64": {
       "sourceFingerprint": "87a52f3303a54af0770999a540a1731f086f637782bc67b0dc2ad887ade44c55",
       "platform": "windows-x64",
@@ -371,6 +410,19 @@
         "observedStage0Stale": false,
         "recordedAt": "2026-12-07T20:10:54.1206364+08:00",
         "sourceFileCount": 12
+      }
+    },
+    "a6d348fb840f4604e749d39443810daabd7cdf258f49f9da69432965ba6fdd1d/windows-x64": {
+      "sourceFingerprint": "a6d348fb840f4604e749d39443810daabd7cdf258f49f9da69432965ba6fdd1d",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T09:08:25.0867491+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "a6d348fb840f4604e749d39443810daabd7cdf258f49f9da69432965ba6fdd1d",
+        "bytes": 1133056,
+        "irBytes": 4151364,
+        "path": "dist/miko.exe",
+        "sha256": "3b50b51ae21b0e3558210177f4a89c0096d3793b731bef801b8120a16f4d9458"
       }
     },
     "a86bb699aac94e6b265eea147035215ddc00f587c03129685177a66259eab1c2/windows-x64": {
@@ -598,6 +650,19 @@
         "sha256": "b749a9c126444162ee339287d9c6cf25f0e88012017f2a2a5a21cc5bef7fb5f3"
       }
     },
+    "e9c99623112148ae00e43d9f4913a9a5ebb85c637d813d223f0e14de58d67962/windows-x64": {
+      "sourceFingerprint": "e9c99623112148ae00e43d9f4913a9a5ebb85c637d813d223f0e14de58d67962",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T08:43:34.3060674+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "e9c99623112148ae00e43d9f4913a9a5ebb85c637d813d223f0e14de58d67962",
+        "bytes": 1121280,
+        "irBytes": 4022267,
+        "path": "dist/miko.exe",
+        "sha256": "45b88c7cd4a48a64b84024437f4407c337403566e0694e06ffbf8b770aa10f43"
+      }
+    },
     "ebf54033ce79126c81f43fd18f9a0efc81314fbcafc9ad6d369e79c5ba45ab0a/windows-x64": {
       "sourceFingerprint": "ebf54033ce79126c81f43fd18f9a0efc81314fbcafc9ad6d369e79c5ba45ab0a",
       "platform": "windows-x64",
@@ -609,6 +674,32 @@
         "irBytes": 3152095,
         "path": "dist/miko.exe",
         "sha256": "0cdfd50a69c1dba39772522e29901bc447b69c125bedca0ea3b8d7bd875f5d23"
+      }
+    },
+    "ef0b4dd3d87481610c65e6a821609ffb90b37f7900661c3cce10b07855f20e84/windows-x64": {
+      "sourceFingerprint": "ef0b4dd3d87481610c65e6a821609ffb90b37f7900661c3cce10b07855f20e84",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T08:51:47.576006+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "ef0b4dd3d87481610c65e6a821609ffb90b37f7900661c3cce10b07855f20e84",
+        "bytes": 1124352,
+        "irBytes": 4046773,
+        "path": "dist/miko.exe",
+        "sha256": "9c6f929c9f587fa40e26dafd62b47deed1c3f72dddcf7afdbfa9c3322800410f"
+      }
+    },
+    "ef37f404fd5256bff670c375e613b436cbf1dc27d954424a29e844e200b83d25/windows-x64": {
+      "sourceFingerprint": "ef37f404fd5256bff670c375e613b436cbf1dc27d954424a29e844e200b83d25",
+      "platform": "windows-x64",
+      "stage0Identity": {
+        "builtAt": "2026-12-18T08:50:04.1948165+08:00",
+        "builtFrom": "build-vs-llvm/Release/miko.exe",
+        "builtFromFingerprint": "ef37f404fd5256bff670c375e613b436cbf1dc27d954424a29e844e200b83d25",
+        "bytes": 1123840,
+        "irBytes": 4044143,
+        "path": "dist/miko.exe",
+        "sha256": "1a625055d954394c23bf6fc95d78ca0d6c286f374ed73bfd50b45c5afeb58a7b"
       }
     },
     "eff7c3f2f625c37c8c81945405ba3d7282295a4da0a5e27d637b66b3903aa9f3/windows-x64": {

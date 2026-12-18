@@ -40,13 +40,30 @@ main_ll
     return names;
 }
 
-// T95 runtime functions are Miko source. They must be emitted with bare names
-// (no `Module` header), because the generated IR calls @miko_char_at directly.
+// T95 runtime functions and the T123 collector are Miko source. They must be emitted
+// with bare names (no `Module` header), because the generated IR calls
+// @miko_char_at and @miko_slab_alloc directly.
 fn runtime_functions_ast(): string {
-    let path = "compiler/miko_runtime.miko";
-    let source = read_file(path);
-    let stream = lexer.lex(source);
-    return parser.parse_program(stream);
+    let paths = "compiler/miko_runtime.miko
+compiler/miko_gc.miko
+";
+    let out = "";
+    let i: i64 = 0;
+    let n = len(paths);
+    while i < n {
+        let line_end = i;
+        while line_end < n && char_at(paths, line_end) != '\n' {
+            line_end = line_end + 1;
+        }
+        let path = substring(paths, i, line_end - i);
+        if path != "" {
+            let source = read_file(path);
+            let stream = lexer.lex(source);
+            out = out + parser.parse_program(stream);
+        }
+        i = line_end + 1;
+    }
+    return out;
 }
 
 fn module_at(list: string, index: i64): string {

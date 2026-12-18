@@ -16,6 +16,9 @@ enum class BuiltinValueCategory {
     String,
     Array,
     Vec,
+    /* T123: a declared `ptr`. Distinct from String even though both reach LLVM as `ptr`,
+     * because the raw-memory builtins below refuse a String and accept only this. */
+    Ptr,
     Void
 };
 
@@ -32,7 +35,9 @@ enum class BuiltinCategory {
     /* Reading the collector's own accounting. It is not Pure: two calls with the same
      * arguments can return different numbers, because the program kept allocating. It is
      * not Process either: nothing outside the program changes the answer. */
-    Gc
+    Gc,
+    /* T123: raw memory at a byte offset. Nothing here allocates or looks at a header. */
+    Memory
 };
 
 enum class BuiltinCapability {
@@ -43,7 +48,8 @@ enum class BuiltinCapability {
     Random,
     Time,
     Collection,
-    Gc
+    Gc,
+    Memory
 };
 
 enum class BuiltinLowering {
@@ -68,7 +74,7 @@ struct BuiltinSpec {
 // This is the complete source-level stage0 builtin set. Keep implementation
 // helpers, the `main` entry point, LLVM intrinsics, and C ABI symbols out of
 // this table. Their names are implementation details rather than Miko calls.
-inline constexpr std::array<BuiltinSpec, 45> kBuiltinSpecs = {{
+inline constexpr std::array<BuiltinSpec, 50> kBuiltinSpecs = {{
     {"print", 1, "any-value", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "printable-value rules are backend-specific"},
     {"len", 1, "string|array|vec", BuiltinValueCategory::I64, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "length is byte-based for strings"},
     {"input", 0, "", BuiltinValueCategory::String, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeHostOperation, "reads one line from standard input"},
@@ -93,6 +99,22 @@ inline constexpr std::array<BuiltinSpec, 45> kBuiltinSpecs = {{
     {"vec_set", 3, "vec<T>,i64,T", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "index and element checks are backend-owned"},
     {"vec_clear", 1, "vec<T>", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "clears elements while preserving vector identity"},
     {"vec_reserve", 2, "vec<T>,i64", BuiltinValueCategory::Void, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "negative capacity is a runtime error"},
+    /* T123 raw memory: what a collector written in Miko needs. A collector reads and
+     * writes fields at byte offsets of blocks it owns, which is the one thing a managed
+     * language has no operator for. Deliberately named builtins and no general
+     * `ptr + i64` operator: `ptr + ptr` already means string concatenation, and
+     * overloading `+` would make which of the two a reader gets depend on a type tag
+     * they cannot see. Offsets are byte-granular (getelementptr i8); the first argument
+     * must be a declared `ptr`, never a string. */
+    {"ptr_offset", 2, "ptr,i64", BuiltinValueCategory::Ptr, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "byte-granular; a string is not a ptr"},
+    {"ptr_load_i64", 2, "ptr,i64", BuiltinValueCategory::I64, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "reads eight bytes at a byte offset; alignment is the caller's"},
+    {"ptr_store_i64", 3, "ptr,i64,i64", BuiltinValueCategory::Void, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "writes eight bytes at a byte offset; alignment is the caller's"},
+    /* Pointer-typed fields, for the collector's own linked list. A ptr -> i64 conversion
+     * would cover this in one builtin, but T88 keeps that conversion refused in both
+     * directions and the refusal is load-bearing: an address a program can turn into an
+     * integer is an address it can compute with. */
+    {"ptr_load_ptr", 2, "ptr,i64", BuiltinValueCategory::Ptr, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "reads a pointer-sized field at a byte offset"},
+    {"ptr_store_ptr", 3, "ptr,i64,ptr", BuiltinValueCategory::Void, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "writes a pointer-sized field at a byte offset"},
     {"to_string_i64", 1, "i64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "decimal representation"},
     {"to_string_f64", 1, "f64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "backend formatting precision is preserved"},
     {"to_string_bool", 1, "bool", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns true or false"},
@@ -116,7 +138,7 @@ inline constexpr std::array<BuiltinSpec, 45> kBuiltinSpecs = {{
     {"gc_stat", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Gc, BuiltinCapability::Gc, BuiltinLowering::NativeTypedRuntime, "the native collector's own counters; an unknown counter name is an error, not a zero; the interpreter has no collector and refuses instead of reporting a value about a different quantity"}
 }};
 
-static_assert(kBuiltinSpecs.size() == 45, "stage0 builtin inventory must contain exactly 45 entries");
+static_assert(kBuiltinSpecs.size() == 50, "stage0 builtin inventory must contain exactly 50 entries");
 
 inline const BuiltinSpec* builtinSpec(std::string_view name) {
     for (const BuiltinSpec& spec : kBuiltinSpecs) {
@@ -127,7 +149,7 @@ inline const BuiltinSpec* builtinSpec(std::string_view name) {
     return nullptr;
 }
 
-inline const std::array<BuiltinSpec, 45>& builtinSpecs() {
+inline const std::array<BuiltinSpec, 50>& builtinSpecs() {
     return kBuiltinSpecs;
 }
 

@@ -10,9 +10,9 @@
 // express, while the conditions and control flow live in this file.
 
 extern fn miko_char_at_byte(text: string, index: i64): i32;
-extern fn miko_char_at_fail(text: string, index: i64, length: i64);
-extern fn miko_write_file_fail(path: string);
-extern fn miko_make_parent_dirs(path: string);
+extern fn miko_char_at_fail(text: string, index: i64, length: i64): void;
+extern fn miko_write_file_fail(path: string): void;
+extern fn miko_make_parent_dirs(path: string): void;
 // The shared fatal-error entry. Miko has no way to write to stderr and stop in one
 // statement, and T107 requires all three engines to produce the same line, so the
 // message is built here in Miko and the writing stays in C.
@@ -22,7 +22,7 @@ extern fn miko_make_parent_dirs(path: string);
 // ir_runtime_decls already covers - without that skip the IR carried two identical
 // declares and clang said "invalid redefinition of function 'miko_runtime_fail'".
 // The skip is in extern_decl_line's caller; see ir_runtime_declared().
-extern fn miko_runtime_fail(code: string, message: string, where: string);
+extern fn miko_runtime_fail(code: string, message: string, where: string): void;
 
 // A byte value in 0..255. The bounds check and the fatal message are the same
 // as the C function this replaces; the unchecked byte fetch stays in C only

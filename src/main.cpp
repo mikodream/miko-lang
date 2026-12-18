@@ -1089,10 +1089,22 @@ LoadedProgram loadProgramWithImports(const std::string& inputPath, bool injectRu
     // another entry module so their LLVM symbols stay bare (`miko_char_at`,
     // not `__miko_miko_runtime__miko_char_at`). The interpreter path does not
     // ask for this injection; only --compile needs the generated definitions.
+    //
+    // T123 adds compiler/miko_gc.miko, which now defines miko_slab_alloc. The list
+    // is here rather than in a config file because it has to stay in step with the
+    // same list in compiler/main_ll.miko's runtime_source_paths - a file the C++
+    // frontend never reads. When one of the two gains a file and the other does
+    // not, the symptom is `undefined symbol: <the function just moved>`, which is
+    // exactly how this list was found to be missing the second entry.
     if (injectRuntimeFunctions) {
-        const std::string runtimePath = "compiler/miko_runtime.miko";
-        loadProgramRecursive(canonicalPath(runtimePath), structs, enums, functions, globals,
-                             sources, loading, loadedModules, true, "");
+        const std::vector<std::string> runtimePaths = {
+            "compiler/miko_runtime.miko",
+            "compiler/miko_gc.miko",
+        };
+        for (const auto& runtimePath : runtimePaths) {
+            loadProgramRecursive(canonicalPath(runtimePath), structs, enums, functions, globals,
+                                 sources, loading, loadedModules, true, "");
+        }
     }
     loadProgramRecursive(canonicalPath(inputPath), structs, enums, functions, globals, sources, loading, loadedModules, true, "");
     auto program = std::make_unique<miko::Program>(std::vector<std::unique_ptr<miko::ImportDecl>>{}, std::move(structs), std::move(enums), std::move(functions));

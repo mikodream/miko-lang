@@ -1082,6 +1082,18 @@ private:
         }
 
         ValueInfo value = emitExpr(*statement.value());
+        // T123: `return 0` from a function returning ptr is the null pointer, and it is
+        // the only way to report a failed allocation. Handled here rather than inside
+        // convertValue because convertValue takes a ValueInfo, not the AST, and cannot
+        // tell a literal 0 from any other i32 that happens to be zero - the whole point
+        // of the rule is that only the literal is accepted.
+        if (currentFunction_->returnType.kind() == TypeKind::Ptr) {
+            const auto* integer = dynamic_cast<const IntegerExpr*>(statement.value());
+            if (integer != nullptr && integer->value() == "0") {
+                builder_.CreateRet(llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0)));
+                return;
+            }
+        }
         if (currentFunction_->returnType.isArray() || currentFunction_->returnType.kind() == TypeKind::Struct) {
             if (value.type != currentFunction_->returnType) {
                 throw std::runtime_error("cannot return '" + value.type.name() + "' from function returning '" + currentFunction_->returnType.name() + "'");
@@ -1974,7 +1986,7 @@ private:
 
         ValueInfo left = emitExpr(expression.left());
         ValueInfo right = emitExpr(expression.right());
-        return emitBinaryOp(op, left, right);
+        return emitBinaryOp(op, left, right, &expression);
     }
 
     static bool isFlattenableArithmeticOp(const std::string& op) {
@@ -1987,7 +1999,7 @@ private:
     // division checks cannot drift between the two. This helper takes values, not an
     // AST node: synthesising a node for the iterative path would duplicate the AST
     // that the flattening exists to avoid walking.
-    ValueInfo emitBinaryOp(const std::string& op, ValueInfo left, ValueInfo right) {
+    ValueInfo emitBinaryOp(const std::string& op, ValueInfo left, ValueInfo right, const BinaryExpr* node = nullptr) {
         if (op == "+" && left.type.kind() == TypeKind::String && right.type.kind() == TypeKind::String) {
             return emitStringConcat(left.value, right.value);
         }
@@ -2015,6 +2027,46 @@ private:
             && left.type.kind() == TypeKind::Ptr && right.type.kind() == TypeKind::Ptr) {
             if (op == "==") return {builder_.CreateICmpEQ(left.value, right.value), Type(TypeKind::Bool)};
             return {builder_.CreateICmpNE(left.value, right.value), Type(TypeKind::Bool)};
+        }
+
+        // T123: a declared ptr's arithmetic and its null test, mirroring the self
+        // backend's branches in codegen_ll.miko. Byte-granular GEP and nothing else;
+        // `p - q` is the one place a ptrtoint is emitted, and it is emitted twice to
+        // produce a distance the caller cannot otherwise compute.
+        //
+        // The null test keys on the AST, not on the value: `binary.right()` has to BE an
+        // IntegerExpr holding "0". Sema already refused every other integer against a
+        // ptr, so reaching here with a non-literal means sema and this function have
+        // drifted apart - which is why the check is repeated rather than assumed.
+        auto isZeroLiteral = [](const Expr* e) -> bool {
+            const auto* integer = dynamic_cast<const IntegerExpr*>(e);
+            return integer != nullptr && integer->value() == "0";
+        };
+        llvm::Value* nullPointer = llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0));
+        if (op == "==" || op == "!=") {
+            if (left.type.kind() == TypeKind::Ptr && node != nullptr && isZeroLiteral(&node->right())) {
+                return {op == "==" ? builder_.CreateICmpEQ(left.value, nullPointer) : builder_.CreateICmpNE(left.value, nullPointer),
+                        Type(TypeKind::Bool)};
+            }
+            if (right.type.kind() == TypeKind::Ptr && node != nullptr && isZeroLiteral(&node->left())) {
+                return {op == "==" ? builder_.CreateICmpEQ(right.value, nullPointer) : builder_.CreateICmpNE(right.value, nullPointer),
+                        Type(TypeKind::Bool)};
+            }
+        }
+        if (op == "+" && left.type.kind() == TypeKind::Ptr) {
+            return {builder_.CreateGEP(llvm::Type::getInt8Ty(context_), left.value, right.value, "ptr.add"), Type(TypeKind::Ptr)};
+        }
+        if (op == "+" && right.type.kind() == TypeKind::Ptr) {
+            return {builder_.CreateGEP(llvm::Type::getInt8Ty(context_), right.value, left.value, "ptr.add"), Type(TypeKind::Ptr)};
+        }
+        if (op == "-" && left.type.kind() == TypeKind::Ptr && right.type.kind() != TypeKind::Ptr) {
+            llvm::Value* back = builder_.CreateNeg(right.value, "ptr.back");
+            return {builder_.CreateGEP(llvm::Type::getInt8Ty(context_), left.value, back, "ptr.sub"), Type(TypeKind::Ptr)};
+        }
+        if (op == "-" && left.type.kind() == TypeKind::Ptr && right.type.kind() == TypeKind::Ptr) {
+            llvm::Value* a = builder_.CreatePtrToInt(left.value, llvm::Type::getInt64Ty(context_), "ptr.a");
+            llvm::Value* b = builder_.CreatePtrToInt(right.value, llvm::Type::getInt64Ty(context_), "ptr.b");
+            return {builder_.CreateSub(a, b, "ptr.dist"), Type(TypeKind::I64)};
         }
 
         Type type = commonType(left.type, right.type);
@@ -2238,6 +2290,56 @@ private:
                 throw std::runtime_error("gc_stat expects a counter name");
             }
             return {builder_.CreateCall(gcStat_, {argument.value}, "gc.stat"), Type(TypeKind::I64)};
+        }
+
+        // T123 raw memory. Byte-granular GEP, never a typed one: the collector computes
+        // offsets from sizeof-style constants it owns, and a typed GEP would silently
+        // scale them. Not inbounds either - a collector legitimately walks one past the
+        // end of a block to find the next header, and `inbounds` would make that
+        // undefined behaviour the optimiser is free to exploit.
+        if (builtinName == "ptr_offset" || builtinName == "ptr_load_i64" || builtinName == "ptr_store_i64"
+            || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr") {
+            const std::size_t expected = (builtinName == "ptr_store_i64" || builtinName == "ptr_store_ptr") ? 3 : 2;
+            if (expression.arguments().size() != expected) {
+                throw std::runtime_error(builtinName + " expects " + std::to_string(expected) + " arguments");
+            }
+            ValueInfo base = emitExpr(*expression.arguments()[0]);
+            if (base.type.kind() != TypeKind::Ptr) {
+                throw std::runtime_error(builtinName + " expects a declared ptr as its first argument, got '" + base.type.name() + "'");
+            }
+            ValueInfo offset = convertValue(emitExpr(*expression.arguments()[1]), Type(TypeKind::I64));
+            llvm::Value* address = builder_.CreateGEP(llvm::Type::getInt8Ty(context_), base.value, offset.value, "ptr.addr");
+            if (builtinName == "ptr_offset") {
+                return {address, Type(TypeKind::Ptr)};
+            }
+            if (builtinName == "ptr_load_i64") {
+                return {builder_.CreateLoad(llvm::Type::getInt64Ty(context_), address, "ptr.load"), Type(TypeKind::I64)};
+            }
+            if (builtinName == "ptr_load_ptr") {
+                return {builder_.CreateLoad(llvm::PointerType::get(context_, 0), address, "ptr.load.ptr"), Type(TypeKind::Ptr)};
+            }
+            if (builtinName == "ptr_store_ptr") {
+                // The literal 0 is the null pointer. A page's bitmaps start as NULL and
+                // the allocation-failure path puts them back, so the collector has to be
+                // able to write null into a pointer field - and Miko has no `null`
+                // keyword. Only the literal is accepted; any other integer would be a
+                // ptr -> i64 conversion in disguise.
+                const auto* integer = dynamic_cast<const IntegerExpr*>(expression.arguments()[2].get());
+                const bool storesNull = integer != nullptr && integer->value() == "0";
+                if (storesNull) {
+                    builder_.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0)), address);
+                    return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 0), Type::voidType()};
+                }
+                ValueInfo pointer = emitExpr(*expression.arguments()[2]);
+                if (pointer.type.kind() != TypeKind::Ptr) {
+                    throw std::runtime_error("ptr_store_ptr expects a declared ptr or the literal 0 as its third argument, got '" + pointer.type.name() + "'");
+                }
+                builder_.CreateStore(pointer.value, address);
+                return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 0), Type::voidType()};
+            }
+            ValueInfo stored = convertValue(emitExpr(*expression.arguments()[2]), Type(TypeKind::I64));
+            builder_.CreateStore(stored.value, address);
+            return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 0), Type::voidType()};
         }
 
         if (builtinName == "input") {
@@ -3178,6 +3280,24 @@ private:
             }
             if (builtinName == "clock_ms" || builtinName == "mono_ms") {
                 return Type(TypeKind::I64);
+            }
+            // T123 raw memory. This is the TYPE-INFERENCE chain, not the emission chain;
+            // both need an entry or the call is reported as `unknown function` before
+            // emission is ever reached. Measured: with only the emission branch added,
+            // cpp said "unknown function 'ptr_offset'" while self compiled the same
+            // source - two engines, two answers, one source.
+            if (builtinName == "ptr_offset" || builtinName == "ptr_load_i64" || builtinName == "ptr_store_i64"
+                || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr") {
+                for (const auto& argument : call->arguments()) {
+                    inferExprType(*argument);
+                }
+                if (builtinName == "ptr_offset" || builtinName == "ptr_load_ptr") {
+                    return Type(TypeKind::Ptr);
+                }
+                if (builtinName == "ptr_load_i64") {
+                    return Type(TypeKind::I64);
+                }
+                return Type::voidType();
             }
             if (builtinName == "exit" || builtinName == "eprint") {
                 for (const auto& argument : call->arguments()) {

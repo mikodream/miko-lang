@@ -2322,6 +2322,21 @@ pub fn is_builtin_name(name: string): bool {
         || name == "to_string_f64" || name == "str_to_f64" || name == "f64_to_i64"
         || name == "sqrt_f64" || name == "floor_f64" || name == "ceil_f64" || name == "round_f64"
         || name == "append_str" || name == "gc_stat"
+        // T123 raw-memory builtins. The collector is written in Miko, and a collector
+        // reads and writes fields at byte offsets of blocks it owns - that is the one
+        // thing a managed language has no operator for. Three names, deliberately:
+        // offset, load, store. No general ptr arithmetic operator, because `ptr + ptr`
+        // already means string concatenation in this file (see the `op == "+"` branch
+        // that calls miko_str_concat) and overloading `+` would make which of the two
+        // a reader gets depend on a type tag they cannot see.
+        || name == "ptr_offset" || name == "ptr_load_i64" || name == "ptr_store_i64"
+        // Pointer-typed fields, needed by the collector's own linked list: `next`,
+        // `prev` and `scan` are pointers. A ptr -> i64 conversion would have covered
+        // this in one builtin, but T88 keeps that conversion refused in both
+        // directions and the refusal is load-bearing (a leaked address is not a
+        // number a program should be able to compute with). Two more named builtins
+        // are cheaper than reopening that door.
+        || name == "ptr_load_ptr" || name == "ptr_store_ptr"
         // Vec builtins, T89. Presence here is what routes a call to lower_builtin_call instead
         // of falling through to a whole-program function lookup and being emitted as
         // `@program__vec_push` - an undefined symbol clang catches and nobody expects.
@@ -2904,6 +2919,47 @@ fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): E
         let s2: GenState = st_emit(t2.state, t2.name + " = " + bop2 + " i64 " + lc.value + ", " + cnt.name);
         return EmitResult { state: s2, value: t2.name, ty: "i64" };
     }
+    // T123: a declared ptr's arithmetic, in the three forms the collector needs and
+    // no more. Each one lowers to a byte-granular getelementptr or a ptrtoint pair -
+    // never to a value the language could then do something else with.
+    //
+    //   p + n / n + p   p advanced by n bytes
+    //   p - n           p moved back by n bytes
+    //   p - q           the byte distance between two addresses, as i64
+    //
+    // The distance form is the one that needs ptrtoint, and it is deliberately the
+    // only place in this backend that emits one: a program that can subtract two
+    // addresses can also ask for the difference of two addresses it should not
+    // compare, and keeping the conversion inside a single opcode is what makes it
+    // auditable. `tools/vec-ir-check.ps1` forbids zext/trunc on vec indices, not
+    // ptrtoint, so this does not widen that gate.
+    if op == "+" && left.ty == "miko_ptr" && (right.ty == "i64" || right.ty == "i32") {
+        let off: TokResult = coerce_i64(state, right.value, right.ty);
+        let t: NameResult = st_new_temp(off.state);
+        let s: GenState = st_emit(t.state, t.name + " = getelementptr i8, ptr " + left.value + ", i64 " + off.value);
+        return EmitResult { state: s, value: t.name, ty: "miko_ptr" };
+    }
+    if op == "+" && right.ty == "miko_ptr" && (left.ty == "i64" || left.ty == "i32") {
+        let off: TokResult = coerce_i64(state, left.value, left.ty);
+        let t: NameResult = st_new_temp(off.state);
+        let s: GenState = st_emit(t.state, t.name + " = getelementptr i8, ptr " + right.value + ", i64 " + off.value);
+        return EmitResult { state: s, value: t.name, ty: "miko_ptr" };
+    }
+    if op == "-" && left.ty == "miko_ptr" && (right.ty == "i64" || right.ty == "i32") {
+        let off: TokResult = coerce_i64(state, right.value, right.ty);
+        let t: NameResult = st_new_temp(off.state);
+        let s: GenState = st_emit(t.state, t.name + " = getelementptr i8, ptr " + left.value + ", i64 -" + off.value);
+        return EmitResult { state: s, value: t.name, ty: "miko_ptr" };
+    }
+    if op == "-" && left.ty == "miko_ptr" && right.ty == "miko_ptr" {
+        let l: NameResult = st_new_temp(state);
+        let sl: GenState = st_emit(l.state, l.name + " = ptrtoint ptr " + left.value + " to i64");
+        let r: NameResult = st_new_temp(sl);
+        let sr: GenState = st_emit(r.state, r.name + " = ptrtoint ptr " + right.value + " to i64");
+        let t: NameResult = st_new_temp(sr);
+        let s: GenState = st_emit(t.state, t.name + " = sub i64 " + l.name + ", " + r.name);
+        return EmitResult { state: s, value: t.name, ty: "i64" };
+    }
     if op == "+" && (left.ty == "ptr" || right.ty == "ptr") {
         let lc: TokResult = coerce_value(state, left.value, left.ty, "ptr");
         let rc: TokResult = coerce_value(lc.state, right.value, right.ty, "ptr");
@@ -2964,6 +3020,27 @@ fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): E
         if left.ty == "miko_ptr" && right.ty == "miko_ptr" {
             let t: NameResult = st_new_temp(state);
             let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " ptr " + left.value + ", " + right.value);
+            return EmitResult { state: s, value: t.name, ty: "i1" };
+        }
+        // T123: a declared ptr against the integer literal 0, in either order. `p != 0`
+        // is how a program asks whether an allocation succeeded, and it is the only
+        // null test a Miko program has - there is no `null` keyword and no ptr -> i64
+        // conversion to write the test any other way.
+        //
+        // Only the LITERAL 0 is accepted. `p == n` for a general integer n would be a
+        // ptr -> i64 comparison wearing a different spelling, which is the conversion
+        // T88 refuses; a program that needs that is doing pointer arithmetic the
+        // language does not offer. The value side must be an i64/i32 constant that is
+        // textually 0 - not `1 - 1`, because a constant-folding test here would need
+        // this emitter to evaluate expressions it has no business evaluating.
+        if left.ty == "miko_ptr" && (right.ty == "i64" || right.ty == "i32") && right.value == "0" {
+            let t: NameResult = st_new_temp(state);
+            let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " ptr " + left.value + ", null");
+            return EmitResult { state: s, value: t.name, ty: "i1" };
+        }
+        if right.ty == "miko_ptr" && (left.ty == "i64" || left.ty == "i32") && left.value == "0" {
+            let t: NameResult = st_new_temp(state);
+            let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " ptr null, " + right.value);
             return EmitResult { state: s, value: t.name, ty: "i1" };
         }
         if left.ty == "ptr" && right.ty == "ptr" {
@@ -3254,6 +3331,20 @@ fn param_ty_at(param_tys: string, k: i64): string {
 // naming the type it actually found, because "not a vec" and "a vec this backend cannot
 // lower" are different messages about different mistakes.
 fn vec_call_target(state: GenState, first_toks: string): VecTarget {
+    // `state` must be the state AFTER every argument has been evaluated, not the state
+    // before the first one.
+    //
+    // This function emits a `load` for the header pointer, which takes a temporary
+    // number. Callers used to pass `first.state` - the state before the second argument
+    // was parsed - and the two counters then advanced in parallel from the same point:
+    // `second` had already taken t709 for its own value, and this load took t709 again.
+    // The IR carried two `%t709 =` lines and clang refused the module with "multiple
+    // definition of local value named 't709'".
+    //
+    // Passing `second.state` fixes it without changing what is loaded, because the
+    // symbol table is global: `first` contributes its type, not its position. The
+    // argument was named `state` rather than `after_args` precisely because the wrong
+    // caller would still compile.
     let toks = trim_spaces(first_toks);
     let p = tok_next(toks, 0);
     if tok_peek(toks, p) != "" {
@@ -3341,7 +3432,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return emit_vec_new(state);
     }
     if callee == "vec_push" {
-        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        let target: VecTarget = vec_call_target(second.state, group_at(arg_groups, 0));
         if target.elem == "" {
             eprint("codegen_ll: vec_push needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
             exit(1);
@@ -3350,7 +3441,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return TokResult { state: s, pos: 0, value: "0", ty: "void" };
     }
     if callee == "vec_pop" {
-        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        let target: VecTarget = vec_call_target(second.state, group_at(arg_groups, 0));
         if target.elem == "" {
             eprint("codegen_ll: vec_pop needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
             exit(1);
@@ -3358,7 +3449,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return emit_vec_pop(target.state, target.header, target.elem);
     }
     if callee == "vec_set" {
-        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        let target: VecTarget = vec_call_target(second.state, group_at(arg_groups, 0));
         if target.elem == "" {
             eprint("codegen_ll: vec_set needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
             exit(1);
@@ -3367,7 +3458,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return TokResult { state: s, pos: 0, value: "0", ty: "void" };
     }
     if callee == "vec_clear" {
-        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        let target: VecTarget = vec_call_target(second.state, group_at(arg_groups, 0));
         if target.elem == "" {
             eprint("codegen_ll: vec_clear needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
             exit(1);
@@ -3376,7 +3467,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         return TokResult { state: s, pos: 0, value: "0", ty: "void" };
     }
     if callee == "vec_reserve" {
-        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        let target: VecTarget = vec_call_target(second.state, group_at(arg_groups, 0));
         if target.elem == "" {
             eprint("codegen_ll: vec_reserve needs a declared vec as its first argument, and its element type is not known here (found '" + target.ty + "')");
             exit(1);
@@ -3400,7 +3491,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
                 return TokResult { state: t.state, pos: 0, value: number_to_text(n), ty: "i64" };
             }
         }
-        let target: VecTarget = vec_call_target(first.state, group_at(arg_groups, 0));
+        let target: VecTarget = vec_call_target(second.state, group_at(arg_groups, 0));
         if target.elem != "" {
             return emit_vec_len(target.state, target.header);
         }
@@ -3428,6 +3519,104 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         let t: NameResult = st_new_temp(first.state);
         let s2: GenState = st_emit(t.state, t.name + " = call i64 @miko_gc_stat(ptr " + first.value + ")");
         return TokResult { state: s2, pos: 0, value: t.name, ty: "i64" };
+    }
+    // The pointer-typed pair has its own block below: ptr_store_i64 and ptr_store_ptr
+    // share a prefix (offset + address) but not the stored value, and the i64 block
+    // above ends with an unconditional `return`. Listing them here would make the
+    // store form of ptr_store_ptr emit `store i64 <offset>` - measured: that is
+    // exactly what happened before this split, and the program printed `true` anyway
+    // because the pointer it compared happened to be the offset's own value.
+    if callee == "ptr_offset" || callee == "ptr_load_i64" || callee == "ptr_store_i64" {
+        // T123 raw memory. The first argument must be a DECLARED `ptr`, tagged
+        // "miko_ptr" by miko_type_for. A string also reaches LLVM as `ptr`, and letting
+        // one through here would hand out a byte offset into a managed string's
+        // payload - the caller could then overwrite the header that len() reads. So the
+        // check is on the tag, not on the IR type.
+        if first.ty != "miko_ptr" {
+            eprint("codegen_ll: `" + callee + "` needs a declared ptr as its first argument (found '" + first.ty + "')");
+            exit(1);
+        }
+        // Every offset is byte-granular: getelementptr i8, not a typed GEP. The collector
+        // computes offsets from sizeof-style constants it owns, and a typed GEP would
+        // silently scale them.
+        if callee == "ptr_offset" {
+            let off: TokResult = coerce_i64(second.state, second.value, second.ty);
+            let t: NameResult = st_new_temp(off.state);
+            let s2: GenState = st_emit(t.state, t.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off.value);
+            return TokResult { state: s2, pos: 0, value: t.name, ty: "miko_ptr" };
+        }
+        if callee == "ptr_load_i64" {
+            let off: TokResult = coerce_i64(second.state, second.value, second.ty);
+            let addr: NameResult = st_new_temp(off.state);
+            let sa: GenState = st_emit(addr.state, addr.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off.value);
+            let t: NameResult = st_new_temp(sa);
+            let s2: GenState = st_emit(t.state, t.name + " = load i64, ptr " + addr.name);
+            return TokResult { state: s2, pos: 0, value: t.name, ty: "i64" };
+        }
+        // ptr_store_i64: a statement, so the value it yields is void. Returning "0" with
+        // ty "void" is what vec_reserve does above; a call used as a value is a type
+        // error at the caller, which is the behaviour we want.
+        //
+        // Both coercions start from `third.state`, the furthest point any argument
+        // reached. Starting the offset from `second.state` looks equivalent and is not:
+        // when both arguments already have type i64, coerce_i64 returns them unchanged
+        // and hands back the SAME state it was given, so `off.state` is still behind
+        // `third.state` - and the temporary taken for the GEP then duplicates a number
+        // the third argument already owns. Measured on the probe program: clang reported
+        // "multiple definition of local value named 't447'", where t447 was both the
+        // loaded value and the address.
+        let off: TokResult = coerce_i64(third.state, second.value, second.ty);
+        let value: TokResult = coerce_i64(off.state, third.value, third.ty);
+        let addr: NameResult = st_new_temp(value.state);
+        let sa: GenState = st_emit(addr.state, addr.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off.value);
+        let s2: GenState = st_emit(sa, "store i64 " + value.value + ", ptr " + addr.name);
+        return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
+    }
+    if callee == "ptr_load_ptr" || callee == "ptr_store_ptr" {
+        // The pointer-typed pair. A collector's linked list stores addresses in its
+        // header, and there is no ptr <-> i64 conversion to route them through - so the
+        // field is read and written as a pointer, which is what it is. The stored value
+        // must itself be a declared ptr: a string here would put a managed payload
+        // address into a list node, and the sweep would then free memory it does not own.
+        //
+        // The offset is coerced from whichever state is FURTHEST, and the two forms differ
+        // in which one that is: ptr_load_ptr has two arguments, so `second.state` is the
+        // end; ptr_store_ptr has three, so `third.state` is. Coercing the offset from
+        // `second.state` in the store form hands out a temporary number the third argument
+        // already owns - measured: clang rejected the IR with "multiple definition of local
+        // value named 't304'", where t304 was both the stored pointer and the offset.
+        if first.ty != "miko_ptr" {
+            eprint("codegen_ll: `" + callee + "` needs a declared ptr as its first argument (found '" + first.ty + "')");
+            exit(1);
+        }
+        if callee == "ptr_load_ptr" {
+            let off: TokResult = coerce_i64(second.state, second.value, second.ty);
+            let addr: NameResult = st_new_temp(off.state);
+            let sa: GenState = st_emit(addr.state, addr.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off.value);
+            let t: NameResult = st_new_temp(sa);
+            let s2: GenState = st_emit(t.state, t.name + " = load ptr, ptr " + addr.name);
+            return TokResult { state: s2, pos: 0, value: t.name, ty: "miko_ptr" };
+        }
+        // The stored pointer may also be the literal 0, meaning null. A page's bitmaps
+        // start as NULL and the allocation-failure path puts them back, so the collector
+        // has to be able to write null into a pointer field - and there is no `null`
+        // keyword to spell it with. Only the literal is accepted, for the same reason the
+        // null TEST accepts only the literal: any other integer would be a ptr -> i64
+        // conversion in disguise.
+        let stores_null = third.ty != "miko_ptr" && third.value == "0";
+        if third.ty != "miko_ptr" && !stores_null {
+            eprint("codegen_ll: `ptr_store_ptr` needs a declared ptr or the literal 0 as its third argument (found '" + third.ty + "')");
+            exit(1);
+        }
+        let stored_ptr = "null";
+        if !stores_null {
+            stored_ptr = third.value;
+        }
+        let off3: TokResult = coerce_i64(third.state, second.value, second.ty);
+        let addr3: NameResult = st_new_temp(off3.state);
+        let sa3: GenState = st_emit(addr3.state, addr3.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off3.value);
+        let s2: GenState = st_emit(sa3, "store ptr " + stored_ptr + ", ptr " + addr3.name);
+        return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
     }
     if callee == "append_str" {
         // s = append_str(s, piece): appends into the existing buffer instead of
@@ -5963,6 +6152,28 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             let has_value = (starts_with_at(value_line, 0, "Expr ") && len(value_line) > 5) || starts_with_at(value_line, 0, "Call ") || starts_with_at(value_line, 0, "Binary ");
             if has_value {
                 let value: LineResult = lower_line_expr(state, tree, j);
+                // T123: `return 0` from a function returning a declared ptr is the null
+                // pointer, and it is how a failed allocation reports failure. The test is
+                // on the literal text and on the value's own type, not on `cur_rt`: both
+                // `ptr` and `miko_ptr` spell their IR type as `ptr`, so `cur_rt` alone
+                // cannot tell a string from an address. Measured before this branch
+                // existed: the IR carried `ret ptr 0`, and clang rejected it with
+                // "integer constant must have integer type".
+                let null_ret = false;
+                if cur_rt == "ptr" && value.value == "0" {
+                    if value.ty == "i64" || value.ty == "i32" {
+                        null_ret = true;
+                    }
+                }
+                if null_ret {
+                    if !value.state.terminated {
+                        state = st_terminate(value.state, "ret ptr null");
+                    } else {
+                        state = value.state;
+                    }
+                    i = value.next;
+                    continue;
+                }
                 let coerced: TokResult = coerce_value(value.state, value.value, value.ty, cur_rt);
                 if !coerced.state.terminated {
                     state = st_terminate(coerced.state, "ret " + cur_rt + " " + coerced.value);
