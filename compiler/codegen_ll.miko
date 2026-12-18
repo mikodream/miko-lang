@@ -4903,11 +4903,12 @@ fn ir_runtime_decls(structs: string): string {
     // reason it stays in C - its single byte needs the to_string_char builtin,
     // which lowers to this same symbol. miko_str_to_i64 stays declared because
     // parsing needs a zext i32 to i64, which vec-ir-check.ps1 forbids.
-    // miko_to_string_code_point stays declared for the same reason - it is still
-    // the C UTF-8 encoder T107 added.
+    // T95d: miko_to_string_code_point moved to compiler/miko_runtime.miko, so its
+    // declare goes with it. It escapes the trap that keeps miko_to_string_char in C
+    // because its body builds bytes with the to_string_char builtin - a DIFFERENT
+    // symbol - and never calls itself.
     out = append_str(out, "declare ptr @miko_to_string_i64(i64)\n");
     out = append_str(out, "declare ptr @miko_to_string_char(i32)\n");
-    out = append_str(out, "declare ptr @miko_to_string_code_point(i64)\n");
     out = append_str(out, "declare i64 @miko_str_to_i64(ptr)\n");
     out = append_str(out, "declare void @miko_print_f64(double)\n");
     out = append_str(out, "declare ptr @miko_to_string_f64(double)\n");
@@ -4986,7 +4987,25 @@ fn extern_decl_line(name: string, ret: string, params: string): string {
     // own vocabulary, where a declared `ptr` is the "miko_ptr" tag, and that tag must
     // never reach the IR. Writing it raw produced `declare miko_ptr @malloc(i64)`,
     // which is not LLVM.
+    //
+    // T95d: a name that ir_runtime_decls already declares is emitted empty here. Both
+    // lists describe the same symbol - `miko_runtime_fail` is in ir_runtime_decls for
+    // user programs with no extern, and in compiler/miko_runtime.miko as an extern for
+    // the runtime module. Emitting both produced two identical `declare`s and clang
+    // answered "invalid redefinition of function 'miko_runtime_fail'". An empty line
+    // is the safe skip: LLVM treats a blank line as nothing, and the alternative -
+    // a conditional caller - would have to thread a flag through every branch above.
+    if ir_runtime_declared(name) {
+        return "";
+    }
     return "declare " + ir_type_for(ret) + " @" + name + "(" + extern_param_ir(params) + ")\n";
+}
+
+// The names ir_runtime_decls emits a `declare` for. Kept as an explicit list rather
+// than derived from ir_runtime_decls's string because that function builds one big
+// string; parsing it back would be the kind of reflection this codebase avoids.
+fn ir_runtime_declared(name: string): bool {
+    return name == "miko_runtime_fail";
 }
 
 // Maps a comma-separated parameter type list through ir_type_for.

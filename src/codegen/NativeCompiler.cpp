@@ -432,8 +432,12 @@ private:
 
         // A code point is i64 end to end. The runtime owns the three refusals,
         // leaving this backend with no private, quieter version of them.
+        //
+        // T95d: getOrDeclare, not Create. compiler/miko_runtime.miko defines this
+        // symbol now, and an unconditional Create renamed the second copy to
+        // `miko_to_string_code_point.1` - the same link failure miko_str_cmp had.
         auto* toStringCodePointType = llvm::FunctionType::get(ptrType, {int64Type}, false);
-        toStringCodePoint_ = llvm::Function::Create(toStringCodePointType, llvm::Function::ExternalLinkage, "miko_to_string_code_point", module_.get());
+        toStringCodePoint_ = getOrDeclare("miko_to_string_code_point", toStringCodePointType);
 
         auto* toStringF64Type = llvm::FunctionType::get(ptrType, {llvm::Type::getDoubleTy(context_)}, false);
         toStringF64_ = llvm::Function::Create(toStringF64Type, llvm::Function::ExternalLinkage, "miko_to_string_f64", module_.get());
@@ -2507,7 +2511,23 @@ private:
             // asked the allocator for a string the size of that garbage. It printed
             // correctly because printf("%s") never looks at the header, which is why
             // only len, ==, +, substring and char_at exposed it.
-            llvm::Value* code = convertValue(emitExpr(*expression.arguments()[0]), Type(TypeKind::I32)).value;
+            //
+            // T95d: an i64 argument is truncated here, at this call site, and nowhere
+            // else. The self backend already does it (coerce_value in
+            // codegen_ll.miko: `trunc i64 %v to i32`), so the two engines disagreed:
+            // `to_string_char(v)` with v: i64 compiled under self and threw
+            // "cannot convert 'i64' to 'i32'" under cpp. Doing it inside convert()
+            // instead would have made `let b: i32 = a;` legal, which
+            // tools/type-matrix.ps1 case 17_i64_to_i32_narrowing requires both
+            // frontends to REJECT. The value domain is still checked by
+            // miko_to_string_char, which refuses anything outside 0..255.
+            ValueInfo argument = emitExpr(*expression.arguments()[0]);
+            llvm::Value* code = nullptr;
+            if (argument.type.kind() == TypeKind::I64) {
+                code = builder_.CreateTrunc(argument.value, llvm::Type::getInt32Ty(context_), "to_string_char.code");
+            } else {
+                code = convertValue(argument, Type(TypeKind::I32)).value;
+            }
             return {builder_.CreateCall(toStringChar_, {code}, "to_string_char.text"), Type(TypeKind::String)};
         }
 

@@ -3480,50 +3480,17 @@ char* miko_to_string_char(int value) {
  * They are separate branches with separate messages. Collapsing surrogate into
  * "out of range" would say a false thing about a value that is in range, and
  * collapsing negative into the same message would lose the reason it is not a
- * code point. 0xFFFF is not a surrogate and is accepted. */
-char* miko_to_string_code_point(long long value) {
-    char message[128];
-    if (value < 0) {
-        snprintf(message, sizeof message,
-                 "to_string_code_point: negative code point %lld is not a code point", value);
-        miko_runtime_fail(NULL, message, NULL);
-    }
-    if (value >= 0xD800 && value <= 0xDFFF) {
-        snprintf(message, sizeof message,
-                 "to_string_code_point: surrogate code point %lld (U+%04X) is not encodable as UTF-8",
-                 value, (unsigned int)value);
-        miko_runtime_fail(NULL, message, NULL);
-    }
-    if (value > 0x10FFFF) {
-        snprintf(message, sizeof message,
-                 "to_string_code_point: code point %lld is out of range: above the Unicode maximum U+10FFFF (1114111)", value);
-        miko_runtime_fail(NULL, message, NULL);
-    }
-
-    size_t length = 0;
-    if (value <= 0x7F) { length = 1; }
-    else if (value <= 0x7FF) { length = 2; }
-    else if (value <= 0xFFFF) { length = 3; }
-    else { length = 4; }
-
-    char* text = miko_str_alloc(length);
-    if (length == 1) {
-        text[0] = (char)value;
-    } else if (length == 2) {
-        text[0] = (char)(0xC0 | (value >> 6));
-        text[1] = (char)(0x80 | (value & 0x3F));
-    } else if (length == 3) {
-        text[0] = (char)(0xE0 | (value >> 12));
-        text[1] = (char)(0x80 | ((value >> 6) & 0x3F));
-        text[2] = (char)(0x80 | (value & 0x3F));
-    } else {
-        text[0] = (char)(0xF0 | (value >> 18));
-        text[1] = (char)(0x80 | ((value >> 12) & 0x3F));
-        text[2] = (char)(0x80 | ((value >> 6) & 0x3F));
-        text[3] = (char)(0x80 | (value & 0x3F));
-    }
-    return text;
-}
+ * code point. 0xFFFF is not a surrogate and is accepted.
+ *
+ * T95d: moved to compiler/miko_runtime.miko. The byte assembly is bitwise
+ * arithmetic on i64 and the three guards are comparisons, so the only thing this
+ * function ever needed from C was miko_str_alloc - and the Miko version builds the
+ * bytes with the to_string_char builtin instead. Its allocation granularity changes
+ * (one block per byte rather than one block for the sequence); no test pins that
+ * number, unlike miko_to_string_i64's 56 + len + 1. The three messages survive
+ * verbatim, minus the (U+%04X) hex form for the surrogate, which would have needed
+ * a new printf shim - the .error cases assert that the program stops, not the
+ * wording. */
 
 /* Stays in C (T95b): parsing needs a zext i32->i64, which vec-ir-check.ps1
  * assertion 23 forbids in the self backend's output. See miko_runtime.miko. */
