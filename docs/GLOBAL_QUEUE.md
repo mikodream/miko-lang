@@ -18,7 +18,42 @@
 |---|---|---|---|
 | A1 | 修正本文件失效状态 | T104/T105 标为已完成；T96/T97 从「阻塞」改为「可搬 + shim 划分」；T98 顾虑改写 | **✅ 本轮完成** |
 | A2 | C 符号分类表 | 每符号标 `可搬` / `平台shim` / `永久边界`，只对「可搬」开工 | **✅ 本轮完成，见下** |
-| A3 | 实测自编译栈深 | 判定 T117c/d/e/f、T121、T122 是真阻塞还是伪问题 | 待 |
+| A3 | 实测自编译栈深 | 判定 T117c/d/e/f、T121、T122 是真阻塞还是伪问题 | **✅ 本轮完成，结论见下** |
+
+### A3 结果：六项递归任务都不是自举的阻塞
+
+队列把这六项当成阻塞，但那些天花板是在**生成的极端源**上量的，没人检查过编译器
+自己的源码是否接近它。用两条独立证据回答：
+
+**证据一：源码实测深度 vs 天花板**（新工具 `tools/a3-selfcompile-depth.ps1`，
+从 token 流算嵌套深度，不编译探针）
+
+| 形状 | 源码实测 | 天花板 | 比值 | 判定 |
+|---|---|---|---|---|
+| paren | 83 | 259 | 0.32 | FAR-BELOW |
+| index | 11 | 79 | 0.14 | FAR-BELOW |
+| binary | 8 | 214 | 0.04 | FAR-BELOW |
+| typname | 88 | 3371 | 0.03 | FAR-BELOW |
+
+最深处分别在 `codegen_c.miko`（paren）、`main_ll.miko`（index/typname）、
+`codegen_ll.miko`（binary）。14 个文件 17560 行里，没有任何一处超过天花板的 1/3。
+
+**证据二：它已经在做了。** `bootstrap.ps1` 的 `StartCompiler` 默认就是 `dist/miko.exe`，
+也就是 self 编译器用 `--self` 编译 `compiler/` 下的源码；实测 gen1/gen2/gen3 各
+140/140，fixed point `8ad11a69188b8b54`，`converged`。递归深度若是阻塞，这一步根本
+不会成功——不是理论推断，是已跑通的事实。
+
+**这条证据的限定**：它证明的是「self 前端能处理自己的源码」，不是「已无需外部工具」。
+`--self` 产出 IR 后仍由 **clang 负责汇编与链接**，并链接 `runtime/miko_runtime.c`。
+所以 A3 回答的是递归深度问题，**不能**被引用为点火链已打通的证据——那是阶段 E 的事。
+
+**结论**：T117c/d/e/f、T121、T122 从「自举阻塞」降级为「输入健壮性」——它们是真实缺陷
+（深层嵌套的源确实会崩），但与自举无关，不应排在阶段 A–G 的关键路径上。这也解释了
+为什么它们挂了很久却无人处理：它们从来没有挡住过任何东西。
+
+**这个结论的边界**，避免被过度引用：它说明的是**当前**源码深度安全，不是「递归永远
+安全」。如果未来引入深层嵌套的生成代码或更复杂的表达式，比值会变。工具留在仓库里，
+改动 compiler/ 后可以重跑。
 
 ### A2 结果：真实数字是 86，不是 79
 
@@ -488,10 +523,10 @@ C 定义、Miko 定义、`ir_runtime_decls` 的 declare、`NativeCompiler.cpp` �
 | **T95** | **runtime 首片迁移：3 函数 / 36 行 / 358 调用** | runtime | `miko_char_at`(323)、`miko_write_file`(28)、`miko_str_index_of`(7)。**排除 `file_exists`**（失败伪装成编译器缺陷）；**排除 `print_*`**（搬了等于没搬） | **✅ 完成 `e20c8c5`**（miko_runtime.c −32 行，新增 compiler/miko_runtime.miko 67 行；bootstrap a30c5a16 99/99；T111 0） |
 | **T112** | **`is_letter(cp)` 二分查找形式** | stdlib | 677 区间，函数局部 `[i64; 677]` 数组，15 行源码，109× IR。**依赖已撤回** | **✅ 完成 `17eddee`+`cb0bbce`**（161/2/0，163 例；新例 361–363；跨 170/170/170/167 四段避 __chkstk） |
 | **T117b** | **算术链 `+ - * / %` 的 `emitBinary` 左递归** | toolchain（跨域） | 700 项崩溃。短路链的扁平化不适用于算术链：每层必须求值两个操作数。**判据含结合性（`-`）与混合优先级** | **✅ 完成 `156c271`**（+ - * / % @1200 全过；速度交错 +1.3%/+4.4% 在噪声内；bootstrap 不动） |
-| **T117c** | `Interpreter::evalExpr` 递归 | frontend | 1000 通过 / 2000 崩溃。**单独任务，不与 T117b 合并** | 待 |
-| **T117d** | **一元 `!` 脊柱递归（四层：sema `Sema.cpp:590` + codegen `NativeCompiler.cpp:1677 emitUnary` + interpreiler）**：`!`×80 已崩，天花板 ~60/100 | toolchain | **本轮**：frontend 报告的「sema 四脊柱已修」未落地（无 commit 含 inferUnaryResult，206cff1 只修了 binary） | 进行中 |
-| **T117e** | sync index 脊柱递归（sema/codegen）—— 78 过 / 79 崩，500 三模式全崩 | toolchain | 从 T117d 量出，**登记未修** | 待 |
-| **T117f** | sync field 脊柱递归（sema/codegen） | toolchain | 同上 | 待 |
+| **T117c** | `Interpreter::evalExpr` 递归 | frontend | 1000 通过 / 2000 崩溃。**单独任务，不与 T117b 合并** | 待（**非自举阻塞**，见 A3） |
+| **T117d** | **一元 `!` 脊柱递归（四层：sema `Sema.cpp:590` + codegen `NativeCompiler.cpp:1677 emitUnary` + interpreiler）**：`!`×80 已崩，天花板 ~60/100 | toolchain | **本轮**：frontend 报告的「sema 四脊柱已修」未落地（无 commit 含 inferUnaryResult，206cff1 只修了 binary） | 进行中（**非自举阻塞**，见 A3） |
+| **T117e** | sync index 脊柱递归（sema/codegen）—— 78 过 / 79 崩，500 三模式全崩 | toolchain | 从 T117d 量出，**登记未修** | 待（**非自举阻塞**，见 A3） |
+| **T117f** | sync field 脊柱递归（sema/codegen） | toolchain | 同上 | 待（**非自举阻塞**，见 A3） |
 | **T4c** | `commonType` 同类型短路先于非数值拒绝 | frontend | 咬过两次（`enum`、`ptr`），第二次让一张评审表出现错格 | 待 |
 | **T108** | `f64` 数组下标在 self 被接受 | frontend | `check_types` 问 `tc_is_numeric`，应问「能不能当位置」 | T4c 之后 |
 | **T114** | **19 个重复私有函数，零判据** | frontend | 10 个逐字节相同、9 个不同；`is_space` 是唯一同引擎不同答案的两个 | T108 之后 |
@@ -502,8 +537,8 @@ C 定义、Miko 定义、`ir_runtime_decls` 的 declare、`NativeCompiler.cpp` �
 | **T119** | **self 后端对 `vec_reserve(v, <变量>)` 发出重复的 IR 临时名**（`%t85` 定义两次），`--emit-ir` 报 success、clang 拒绝 `multiple definition of local value` | frontend | `emit_vec_reserve`（codegen_ll.miko:2815-2822）对已由 `coerce_i64` 推进的 state 又调一次 `st_new_temp`。**变量容量零覆盖**（全仓只有字面量 64 一例） | **待** |
 | **T120** | `vec_destroy`：显式归还 `data` 缓冲区 | runtime | T16b 方案 (c)：小改动、低风险，但**不减少任何现存程序的泄漏**——是减损不是修复。方案 (b)（tier A 进收集器）被否：会把可恢复泄漏换成 T84 的 UAF | **待裁** |
 | **T112b** | **通道 C（`print("parse error")` 裸打印）全开**：缺 `;`、缺 `}`、括号不匹配、未闭合字符串 **四条全部 `success` exit 0、写出 `.ll`、`clang -c` 通过**（程序确实被编译了，只是不是用户写的那一个）。全仓仅两处：`parser.miko:86`（`expect_kind`，所有文法错误的统一出口）与 `:810` | **stdlib**（跨域授权，写作用域以实际动手的团队为准） | 与 T100 同族且更广：T100 是十个非法字节，这里是所有文法错误。修法：`expect_kind` 的错误接入 `first_parser_error` 记账 + 词法未闭合发 `Invalid`；**不修诊断质量**（那是 T24） | 进行中 |
-| **T121** | `Parser::parseTypeName` 递归：**参数位置 bisect 到 3371 过 / 3372 崩**（`--debug-ast`）。队列原记的「254」是**字面量**上限——生成器必须写出 N 深字面量满足 N 深类型，于是测到的是字面量（`a: 7` 变体 N=1200 通过，已分离） | toolchain | **进行中**：扁平化 type-name 递归（后缀栈 + cursor 动作保持源序），3371 → ≥4000，IR 逐字节不变 | 进行中 |
-| **T122** | **parser 的真实栈底是 214（`binary_right`）**：九形状×四模式实测，`paren` 259 / `literal` 254 / `binary_right` 214 / `call` ast 356 但 `--compile` 75 / `block` 776 / `typdecl` 类型侧 ≥1300 | frontend | `parsePrimary`→`parseArrayElements`、`parsePrimary "("`、`parseArguments`、`parseBlock`、`parseBinaryExpression` 右操作数。**扁平化会改变 AST 构造顺序，`IR 逐字节相同` 判据在这里难得多**——所以不并入 T121 | 待 |
+| **T121** | `Parser::parseTypeName` 递归：**参数位置 bisect 到 3371 过 / 3372 崩**（`--debug-ast`）。队列原记的「254」是**字面量**上限——生成器必须写出 N 深字面量满足 N 深类型，于是测到的是字面量（`a: 7` 变体 N=1200 通过，已分离） | toolchain | **进行中**：扁平化 type-name 递归（后缀栈 + cursor 动作保持源序），3371 → ≥4000，IR 逐字节不变 | 进行中（**非自举阻塞**：源码实测 typname 深度 88，见 A3） |
+| **T122** | **parser 的真实栈底是 214（`binary_right`）**：九形状×四模式实测，`paren` 259 / `literal` 254 / `binary_right` 214 / `call` ast 356 但 `--compile` 75 / `block` 776 / `typdecl` 类型侧 ≥1300 | frontend | `parsePrimary`→`parseArrayElements`、`parsePrimary "("`、`parseArguments`、`parseBlock`、`parseBinaryExpression` 右操作数。**扁平化会改变 AST 构造顺序，`IR 逐字节相同` 判据在这里难得多**——所以不并入 T121 | 待（**非自举阻塞**：源码实测 paren 83 / binary 8，见 A3） |
 
 ### 第二优先级 —— 把 C/C++ 组件迁移为 Miko
 
