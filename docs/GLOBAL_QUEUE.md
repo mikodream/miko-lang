@@ -6,6 +6,73 @@
 
 ---
 
+## 零、完全自举路线图（2026-12-24 立项，取代下文散落的排期）
+
+**范围已由项目所有者确定三项**：解释器算自举范围（用 Miko 重写）；采用「用 Miko 写的最小
+后端」而非种子二进制；C++ 实现最终删除。本节是这三条决定的执行序，下文的历史表格保留作
+记录，但**排期以本节为准**。
+
+### 阶段 A —— 修地基（只产出判断，不写产品代码）
+
+| # | 任务 | 产出 | 状态 |
+|---|---|---|---|
+| A1 | 修正本文件失效状态 | T104/T105 标为已完成；T96/T97 从「阻塞」改为「可搬 + shim 划分」；T98 顾虑改写 | **✅ 本轮完成** |
+| A2 | 79 个 C 符号分类表 | 每符号标 `可搬` / `平台shim` / `永久边界`，只对「可搬」开工 | 待 |
+| A3 | 实测自编译栈深 | 判定 T117c/d/e/f、T121、T122 是真阻塞还是伪问题 | 待 |
+
+### 阶段 B —— GC 与代码生成
+
+| # | 任务 | 理由 | 状态 |
+|---|---|---|---|
+| B1 | 修 T124 | 有最小复现 `299`；编译器符号表本身就是 `vec<...>`，根不可靠则自编译成功只是没踩中 | 待 |
+| B2 | self 补 `vec<string>` | `vec_elem_ir` 只认 i64/i32/char/f64/bool | 待 |
+| B3 | struct 字段的 vec 元素类型推断 | 实测 `found ''`；`StringMap` 正是此形 | 待 |
+
+B2+B3 完成后 `stdlib/core/string`（5 处）与 `collections`（7 处）可进 self 门禁。
+
+### 阶段 C —— 语义对齐（两个后端必须是同一门语言）
+
+| # | 任务 | 实测差异 | 状态 |
+|---|---|---|---|
+| C1 | self 拒绝 `f64` 下标 | cpp 拒绝，self 接受并生成 IR | 待 |
+| C2 | T4c `commonType` 同类型短路 | 咬过两次 | 待 |
+| C3 | T114 19 个重复私有函数 | — | 待 |
+| C4 | T116 `f().field` 两模式不一致 | — | 待 |
+
+### 阶段 D —— Interpreter 用 Miko 重写
+
+`src/runtime/Interpreter.cpp`（1309 行）→ `compiler/interp.miko`。现状 `dist/miko.exe`
+没有 `--run`。完成后 interp 列从 C++ 切到 self，这是阶段 G 的前置。
+
+### 阶段 E —— 最小后端
+
+目标是把点火火柴从 **C++ 10931 行** 降为 **clang + `codegen_c.miko`（1637 行）**：
+输入 Miko 源，输出 C 源，由 C 编译器点火，之后 `miko-c.exe` 自编 `compiler/*.miko` 并收敛。
+严格零依赖物理上不成立（总要有人把字节交给 OS），这是务实边界。
+
+### 阶段 F —— 缩减 C 运行时
+
+按 A2 分类表搬「可搬」部分。**`miko_str_len` 必须留 C**（`len()` 直接 lowering，搬了递归）；
+`miko_print_*`/`miko_eprint_*` 搬了等于没搬；`miko_to_string_f64` 的 `%.12g` 需补原语或
+接受为边界。目标是把 C 缩到平台适配层，不是清零。
+
+### 阶段 G —— 删除 C++（有顺序要求）
+
+| 序 | 前置条件 |
+|---|---|
+| G1 | 阶段 D 完成——interp 列不再依赖 C++ |
+| G2 | 阶段 E 完成——不再需要 C++ 点火 |
+| G3 | 阶段 C 完成——语义已对齐 |
+| G4 | 建立替代可观测性——self 与 `.expected` 不符时能定位到哪一层（`--debug-ast`/`--debug-sema` 是否够用需确认） |
+| G5 | 归档 `src/**/*.cpp`（T98） |
+
+**关于删除 C++ 的一个前提更正**：`difftest` 的判据是**手写 `.expected` 文件**，不是跨引擎
+一致。harness 原话：「Golden snapshots 无法发现两个实现分歧，本 harness 能」。所以 cpp 是
+**第二个意见**，不是**唯一意见**；删它不会让 213 个用例的判据失效，损失的是「另一个实现能
+跑对」这条诊断线索，由 G4 补偿。
+
+---
+
 ## 一、基线（2026-12-17，**HEAD `116342d`**，T93+T16b+T117ef+T95b 已合入）
 
 | 维度 | 事实 | 证据 |
@@ -389,11 +456,25 @@ C 定义、Miko 定义、`ir_runtime_decls` 的 declare、`NativeCompiler.cpp` �
 
 | # | 任务 | 团队 | 说明 | 状态 |
 |---|---|---|---|---|
-| **T96** | slab 分配器 + 空闲链 + 地址索引 | runtime | **需位运算**（T104） | 阻塞 |
-| **T97** | GC 标记清扫 + 保守栈扫描 | runtime | **约 130 行留平台 shim** | 阻塞 |
-| **T104** | **位运算符 `& \| ^ << >>`** | frontend | **完全不存在**。slab 位图与地址索引的前提。需先有 T100 | 待 |
-| **T105** | **顶层 `let`（全局变量）+ 运行时扫描全局区** | frontend+runtime | **完全不存在**。收集器根集的前提 | T104 之后 |
-| **T98** | `src/**/*.cpp` 归档判定 | toolchain | release 已不依赖；但需先回答「删掉独立实现之后，谁给第二个意见」 | 待 |
+| **T96** | slab 分配器 + 空闲链 + 地址索引 | runtime | 策略已迁（`slab_bits_*`、`addr_index_find`、`slab_class_of`）；剩 75 个 `extern fn` 存取器与宿主分配 | **可搬部分待分类** |
+| **T97** | GC 标记清扫 + 保守栈扫描 | runtime | `miko_gc_mark`/`gc_sweep`/`gc_find_object` 已在 Miko；C 侧只剩 `mark_words`/`mark_stack` 与 OS 栈边界 API | **平台 shim 已划清** |
+| **T104** | **位运算符 `& \| ^ << >>`** | frontend | **✅ 完成**：`213`–`227` 15 例三引擎全绿 | **已实现** |
+| **T105** | **顶层 `let`（全局变量）+ 运行时扫描全局区** | frontend+runtime | **✅ 完成**：`268`–`279` 12 例全绿；`miko_gc_register_root_range` 在 main 顶部注册 | **已实现** |
+| **T98** | `src/**/*.cpp` 归档判定 | toolchain | release 已不依赖。原顾虑「谁给第二个意见」需改写：difftest 判据是手写 `.expected`，cpp 是第二意见；删它失去的是 self 失败时的对照线索 | 待（前置见阶段 G） |
+
+**上表五行已于 2026-12-24 逐项复核，其中四行的状态是错的**，留着它们会让任何基于此表的
+排期都从错数据出发。复核方法与结论：
+
+| # | 表格原记 | 实测 | 依据 |
+|---|---|---|---|
+| **T104** | 完全不存在 | **✅ 已实现** | `213`–`227`（15 例）三引擎全绿；`vec-ir-check` 依赖的 `sext`/GEP i64 均成立 |
+| **T105** | 完全不存在 | **✅ 已实现** | `268`–`279`（12 例）全绿；`miko_gc_register_root_range` 在 main 顶部注册全局区 |
+| **T96** | 阻塞（需 T104） | **策略已在 Miko，剩平台原语** | `compiler/miko_gc.miko` 已有 `slab_bits_put/has`、`addr_index_find`、`miko_gc_slab_class_of/chunk_of`；75 个 `extern fn` 是存取器与宿主分配，不是策略 |
+| **T97** | 阻塞 | **标记/清扫已在 Miko，栈扫描确为 shim** | `miko_gc_mark`、`gc_sweep`、`gc_find_object` 在 Miko；C 侧只剩 `miko_gc_mark_words/mark_stack` 与 `VirtualQuery`/`pthread_getattr_np` |
+| **T98** | 待（谁给第二个意见） | **前提已部分失效** | difftest 的判据是手写 `.expected`（harness 原话：golden snapshots 无法发现两个实现分歧，本 harness 能），cpp 是**第二意见**不是**唯一意见**；删它损失的是可观测性，不是判据 |
+
+因此 T96/T97 不再是「阻塞」，而是「可搬部分 + 平台 shim」的划分问题；T104/T105 应从
+待办里划掉；T98 的顾虑要改写——不是「没有 oracle」，而是「self 失败时失去对照线索」。
 
 ### 第三优先级 —— 自举流水线（基本完成）
 
