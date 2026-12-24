@@ -17,8 +17,61 @@
 | # | 任务 | 产出 | 状态 |
 |---|---|---|---|
 | A1 | 修正本文件失效状态 | T104/T105 标为已完成；T96/T97 从「阻塞」改为「可搬 + shim 划分」；T98 顾虑改写 | **✅ 本轮完成** |
-| A2 | 79 个 C 符号分类表 | 每符号标 `可搬` / `平台shim` / `永久边界`，只对「可搬」开工 | 待 |
+| A2 | C 符号分类表 | 每符号标 `可搬` / `平台shim` / `永久边界`，只对「可搬」开工 | **✅ 本轮完成，见下** |
 | A3 | 实测自编译栈深 | 判定 T117c/d/e/f、T121、T122 是真阻塞还是伪问题 | 待 |
+
+### A2 结果：真实数字是 86，不是 79
+
+先修了量尺。`tools/runtime-symbol-audit.ps1` 与 `runtime-migration-gate.ps1` 的原正则
+**同时**有两个缺陷，合起来会让分类表建立在错误的集合上：
+
+1. **把声明算成定义**。`runtime/miko_runtime.c` 里有 `void miko_gc_mark(void* object);`，
+   它存在只是为了让 C 调用 Miko 的定义。旧正则把它算成 C 定义，于是**一个已完全迁移的
+   符号看起来没迁移**。
+2. **只认六种返回类型**（`char*`/`void`/`int`/`long long`/`double`/`unsigned long long`）。
+   返回 `void*`、`MikoFile*`、`MikoMutex*`、`MikoThread*` 的 8 个定义对它**完全不可见**：
+   `miko_file_open`、`miko_file_read`、`miko_file_write`、`miko_gc_alloc_object`、
+   `miko_mutex_create`、`miko_thread_create`、`miko_vec_new`、`miko_vec_reserve`。
+   对门禁来说这不只是漏数——**它无法证明一个定义已经消失**。
+
+两个脚本现在共用同一条规则：参数表后跟 `{` 才算定义，后跟 `;` 只是声明；并排除 `static`。
+门禁另外改为同时读 `miko_runtime.miko` 与 `miko_gc.miko`（`miko_gc_mark` 的定义在后者的
+里，只读前者会误报未迁移）。验证：4 个已迁移符号在两侧模块均通过，`miko_vec_new` 与
+`miko_file_open`（指针返回类）都被正确拒绝。
+
+**修正后：86 个非 static C 定义 / 12 个 Miko 定义 / 0 重复 / 4 个纯声明**
+（`miko_gc_mark`、`miko_gc_slab_chunk_of`、`miko_gc_slab_class_of`、`miko_slab_alloc`——
+它们的唯一函数体在 Miko）。
+
+### 86 个符号的分类（按「Miko 能否表达」判，不按前缀）
+
+分桶是**算出来的**，不是估的：每一桶列出符号名，脚本核对 `claimed + movable == 86`。
+中途修正过两次——第一版把 `miko_file_*` 写成 10 个（实为 13），把「可搬」写成 34 个
+（实为 18），那份草稿会让阶段 F 多排 16 个本不属于它的符号。
+
+| 分类 | 数量 | 判据 |
+|---|---|---|
+| **永久边界** | 16 | `miko_print_*`(5)、`miko_eprint_*`(2)、`miko_runtime_fail`、`miko_runtime_error`、`miko_mutex_*`(4)、`miko_thread_*`(3)。写字节给 OS 或线程/互斥；Miko 无对应拼写，搬了只是把同一段 C 挪个位置 |
+| **必须留 C** | 1 | `miko_str_len`。`len()` 直接 lowering 到它；Miko 定义会无限递归 |
+| **宿主分配/OS 栈** | 6 | `miko_gc_alloc_object`、`miko_gc_register_root_range`、`miko_gc_safepoint`、`miko_gc_scan_vec`、`miko_gc_thread_register`、`miko_gc_thread_unregister`。需要 malloc、全局区地址、线程身份或回调 ABI |
+| **文件句柄适配** | 13 | `miko_file_*` 全体。`FILE*` 不可用 Miko 表达；**策略已迁**，这批是适配层 |
+| **需补原语** | 2 | `miko_to_string_f64`、`miko_str_to_f64`。`%.12g` 与 `strtod` 是宿主策略 |
+| **宿主状态** | 12 | 时钟(`miko_clock_ms`/`miko_mono_ms`)、PRNG(`miko_seed_i64`/`miko_rand_i64`)、argv(`miko_arg_at`/`miko_arg_count`/`miko_set_args`)、GC 触发与报告(`miko_gc_collect_now`/`miko_gc_debug_report`/`miko_gc_stat*`) |
+| **GC 计数器** | 18 | `miko_gc_addr_index_*`(4)、`miko_gc_freed_count`、`miko_gc_live_longs`、`miko_gc_run_count`、`miko_gc_slab_*`(11)。读整数；本身可搬，但要先决定计数器归属 |
+| **可搬** | 18 | 见下 |
+
+**可搬的 18 个**：`miko_char_at_byte`、`miko_char_at_fail`、`miko_str_alloc`、`miko_str_concat`、
+`miko_str_append`、`miko_str_set_byte`、`miko_str_set_byte_i32`、`miko_str_payload_offset`、
+`miko_str_adopt_public`、`miko_substring`、`miko_vec_new`、`miko_vec_reserve`、
+`miko_vec_header_bytes`、`miko_read_file_fail`、`miko_write_file_fail`、`miko_make_parent_dirs`、
+`miko_input`、`miko_run_command`。
+
+**注意「可搬 18」比预期小得多**：86 个里 68 个是边界或宿主耦合。这说明「把 C 清零」不是
+迁移问题，而是**原语补全**问题——要动的是 `miko_print_*`、`FILE*`、线程、`%.12g` 这些，
+它们各自需要新原语，不是把 C 重写成 Miko。
+
+**阶段 F 顺序**：先 `miko_vec_header_bytes`/`miko_str_payload_offset`（常量，零风险），
+再 `miko_str_*`（6 个），最后文件策略 3 个（`read_file_fail`/`write_file_fail`/`make_parent_dirs`）。
 
 ### 阶段 B —— GC 与代码生成
 
