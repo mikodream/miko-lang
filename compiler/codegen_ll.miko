@@ -206,12 +206,21 @@ fn number_to_text(value: i64): string {
     if value == 0 {
         return "0";
     }
+    let negative = value < 0;
     let digits = "";
     let v = value;
-    while v > 0 {
-        let d = v % 10;
-        digits = substring("0123456789", d, 1) + digits;
+    // Keep the running value non-positive. Negating INT64_MIN would overflow,
+    // but every signed remainder still has a representable magnitude in 0..9.
+    if v > 0 {
+        v = 0 - v;
+    }
+    while v < 0 {
+        let digit = 0 - (v % 10);
+        digits = substring("0123456789", digit, 1) + digits;
         v = v / 10;
+    }
+    if negative {
+        return "-" + digits;
     }
     return digits;
 }
@@ -1978,6 +1987,7 @@ fn rewrite_enum_types(tree: string, enums: string): string {
                     replacement = pad_spaces(indent) + "Param " + substring(line, 6, colon - 6) + ": i64";
                 }
             } else {
+
                 if starts_with_at(line, 0, "ReturnType ") {
                     let ty3 = substring(line, 11, len(line) - 11);
                     if enum_is_name(enums, ty3) {
@@ -2337,6 +2347,14 @@ pub fn is_builtin_name(name: string): bool {
         // number a program should be able to compute with). Two more named builtins
         // are cheaper than reopening that door.
         || name == "ptr_load_ptr" || name == "ptr_store_ptr"
+        // Width-matched field access. A struct field is not always eight bytes: MikoGcBlock
+        // has `int marked` at offset 24 and `int cls` at offset 28, and a page bitmap is one
+        // byte per eight granules. Writing any of them with ptr_store_i64 lands on the field
+        // next door - measured, marking a block zeroed its `cls`, so miko_slab_release
+        // returned slab memory to the allocator and the collector's live set climbed to
+        // 5.8 GB for a heap of 42 773 blocks.
+        || name == "ptr_load_i32" || name == "ptr_store_i32"
+        || name == "ptr_load_u8" || name == "ptr_store_u8"
         // Vec builtins, T89. Presence here is what routes a call to lower_builtin_call instead
         // of falling through to a whole-program function lookup and being emitted as
         // `@program__vec_push` - an undefined symbol clang catches and nobody expects.
@@ -2830,8 +2848,7 @@ fn emit_vec_clear(state: GenState, header: string): GenState {
 fn emit_vec_reserve(state: GenState, header: string, elem: string, want: string, want_ty: string): GenState {
     let elem_size = number_to_text(vec_elem_size(elem));
     let widened: TokResult = coerce_i64(state, want, want_ty);
-    let t: NameResult = st_new_temp(widened.state);
-    let s: GenState = st_emit(t.state, t.name + " = call ptr @miko_vec_reserve(ptr " + header
+    let s: GenState = st_emit(widened.state, "call ptr @miko_vec_reserve(ptr " + header
         + ", i64 " + widened.value + ", i64 " + elem_size + ")");
     return s;
 }
@@ -3043,7 +3060,9 @@ fn emit_binop(state: GenState, op: string, left: TokResult, right: TokResult): E
             let s: GenState = st_emit(t.state, t.name + " = icmp " + comparison_pred(op) + " ptr null, " + right.value);
             return EmitResult { state: s, value: t.name, ty: "i1" };
         }
-        if left.ty == "ptr" && right.ty == "ptr" {
+        let left_is_string = left.ty == "ptr" || left.ty == "string";
+        let right_is_string = right.ty == "ptr" || right.ty == "string";
+        if left_is_string && right_is_string {
             let t: NameResult = st_new_temp(state);
             let cmp: GenState = st_emit(t.state, t.name + " = call i32 @miko_str_cmp(ptr " + left.value + ", ptr " + right.value + ")");
             let t2: NameResult = st_new_temp(cmp);
@@ -3495,7 +3514,7 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
         if target.elem != "" {
             return emit_vec_len(target.state, target.header);
         }
-        if first.ty != "ptr" {
+        if first.ty != "ptr" && first.ty != "string" {
             eprint("codegen_ll: `len` applied to a value of type '" + first.ty + "', which this backend cannot lower");
             exit(1);
         }
@@ -3526,7 +3545,9 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
     // store form of ptr_store_ptr emit `store i64 <offset>` - measured: that is
     // exactly what happened before this split, and the program printed `true` anyway
     // because the pointer it compared happened to be the offset's own value.
-    if callee == "ptr_offset" || callee == "ptr_load_i64" || callee == "ptr_store_i64" {
+    if callee == "ptr_offset" || callee == "ptr_load_i64" || callee == "ptr_store_i64"
+        || callee == "ptr_load_i32" || callee == "ptr_store_i32"
+        || callee == "ptr_load_u8" || callee == "ptr_store_u8" {
         // T123 raw memory. The first argument must be a DECLARED `ptr`, tagged
         // "miko_ptr" by miko_type_for. A string also reaches LLVM as `ptr`, and letting
         // one through here would hand out a byte offset into a managed string's
@@ -3552,6 +3573,50 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
             let t: NameResult = st_new_temp(sa);
             let s2: GenState = st_emit(t.state, t.name + " = load i64, ptr " + addr.name);
             return TokResult { state: s2, pos: 0, value: t.name, ty: "i64" };
+        }
+        // The narrow forms. `MikoGcBlock` is 40 bytes with `int marked` at 24 and `int cls` at
+        // 28, and a page bitmap is one byte per eight granules: writing any of those with the
+        // eight-byte form lands on the field next door. Measured, that is not a subtle bug -
+        // `marked = 1` wrote over `cls`, `miko_slab_release` then saw cls == 0 and returned
+        // slab memory to the allocator, and the collector's live set climbed to 5.8 GB while
+        // the hash sets absorbed 31 million inserts for a heap of 42 773 blocks.
+        //
+        // u8 loads zero-extend: a bitmap byte with its top bit set is 128, not -128, and the
+        // mask arithmetic in slab_bits_has depends on that. i32 loads sign-extend, because
+        // `cls` uses -1 for "came from malloc" and that -1 has to survive the round trip.
+        if callee == "ptr_load_i32" || callee == "ptr_load_u8" {
+            let off: TokResult = coerce_i64(second.state, second.value, second.ty);
+            let addr: NameResult = st_new_temp(off.state);
+            let sa: GenState = st_emit(addr.state, addr.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off.value);
+            let t: NameResult = st_new_temp(sa);
+            if callee == "ptr_load_u8" {
+                let s2: GenState = st_emit(t.state, t.name + " = load i8, ptr " + addr.name);
+                let t2: NameResult = st_new_temp(s2);
+                let s3: GenState = st_emit(t2.state, t2.name + " = zext i8 " + t.name + " to i64");
+                return TokResult { state: s3, pos: 0, value: t2.name, ty: "i64" };
+            }
+            let s2: GenState = st_emit(t.state, t.name + " = load i32, ptr " + addr.name);
+            let t2: NameResult = st_new_temp(s2);
+            let s3: GenState = st_emit(t2.state, t2.name + " = sext i32 " + t.name + " to i64");
+            return TokResult { state: s3, pos: 0, value: t2.name, ty: "i64" };
+        }
+        if callee == "ptr_store_i32" || callee == "ptr_store_u8" {
+            // Offset from `third.state` for the same reason the i64 store does: both
+            // arguments have already been evaluated, so starting earlier duplicates a
+            // temporary the third argument owns.
+            let off: TokResult = coerce_i64(third.state, second.value, second.ty);
+            let val: TokResult = coerce_i64(off.state, third.value, third.ty);
+            let addr: NameResult = st_new_temp(val.state);
+            let sa: GenState = st_emit(addr.state, addr.name + " = getelementptr i8, ptr " + first.value + ", i64 " + off.value);
+            let narrow: NameResult = st_new_temp(sa);
+            if callee == "ptr_store_u8" {
+                let sn: GenState = st_emit(narrow.state, narrow.name + " = trunc i64 " + val.value + " to i8");
+                let s2: GenState = st_emit(sn, "store i8 " + narrow.name + ", ptr " + addr.name);
+                return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
+            }
+            let sn: GenState = st_emit(narrow.state, narrow.name + " = trunc i64 " + val.value + " to i32");
+            let s2: GenState = st_emit(sn, "store i32 " + narrow.name + ", ptr " + addr.name);
+            return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
         }
         // ptr_store_i64: a statement, so the value it yields is void. Returning "0" with
         // ty "void" is what vec_reserve does above; a call used as a value is a type
@@ -5048,13 +5113,15 @@ fn ir_runtime_decls(structs: string): string {
     // compiler/miko_runtime.miko, which every driver splices in ahead of the
     // program module. Declaring them here too would be an LLVM redefinition.
     out = append_str(out, "declare ptr @miko_substring(ptr, i64, i64)\n");
-    out = append_str(out, "declare ptr @miko_read_file(ptr)\n");
+    // miko_read_file is provided by the spliced Miko runtime module.
+    // T123: file_exists now lives in the Miko runtime and consumes the
+    // length-aware file-handle adapter instead of the C-string fopen helper.
     out = append_str(out, "declare i64 @miko_file_open_handle(ptr, ptr)\n");
+    out = append_str(out, "declare i32 @miko_file_close_handle(i64)\n");
+    out = append_str(out, "declare void @miko_file_destroy_handle(i64)\n");
     out = append_str(out, "declare ptr @miko_file_read_handle(i64)\n");
     out = append_str(out, "declare i32 @miko_file_write_handle(i64, ptr)\n");
-    out = append_str(out, "declare i32 @miko_file_close_handle(i64)\n");
     out = append_str(out, "declare i32 @miko_file_is_open_handle(i64)\n");
-    out = append_str(out, "declare void @miko_file_destroy_handle(i64)\n");
     out = append_str(out, "declare ptr @miko_input()\n");
     // T95c: miko_str_cmp is defined by compiler/miko_runtime.miko now. Its
     // `declare` had to go in the same commit as the C definition - keeping both
@@ -5068,7 +5135,7 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare void @miko_eprint_str(ptr)\n");
     out = append_str(out, "declare void @miko_eprint_i64(i64)\n");
     out = append_str(out, "declare i32 @miko_run_command(ptr)\n");
-    out = append_str(out, "declare i32 @miko_file_exists(ptr)\n");
+    // T123 migration: file_exists is defined in compiler/miko_runtime.miko.
     out = append_str(out, "declare i64 @miko_mono_ms()\n");
     out = append_str(out, "declare i64 @miko_clock_ms()\n");
     out = append_str(out, "declare i64 @miko_gc_stat(ptr)\n");
@@ -5085,20 +5152,14 @@ fn ir_runtime_decls(structs: string): string {
     // declared"; in the self backend the same collision reaches clang as
     // "invalid redefinition of function".
     //
-    // miko_to_string_i64 stays declared AND stays in C: moving it changed the GC
-    // allocation contract 39_gc_counters and 270_t105_global_string_across_gc
-    // pin (one block of 56 + len + 1), and Miko's incremental string building
-    // cannot reproduce it. miko_to_string_char stays declared for the same
-    // reason it stays in C - its single byte needs the to_string_char builtin,
-    // which lowers to this same symbol. miko_str_to_i64 stays declared because
-    // parsing needs a zext i32 to i64, which vec-ir-check.ps1 forbids.
+    // miko_str_to_i64 is defined by compiler/miko_runtime.miko. The parser uses
+    // the newly permitted character-byte widening contract at this boundary.
     // T95d: miko_to_string_code_point moved to compiler/miko_runtime.miko, so its
     // declare goes with it. It escapes the trap that keeps miko_to_string_char in C
     // because its body builds bytes with the to_string_char builtin - a DIFFERENT
     // symbol - and never calls itself.
-    out = append_str(out, "declare ptr @miko_to_string_i64(i64)\n");
-    out = append_str(out, "declare ptr @miko_to_string_char(i32)\n");
-    out = append_str(out, "declare i64 @miko_str_to_i64(ptr)\n");
+    // miko_to_string_char is provided by the spliced Miko runtime module.
+
     out = append_str(out, "declare void @miko_print_f64(double)\n");
     out = append_str(out, "declare ptr @miko_to_string_f64(double)\n");
     out = append_str(out, "declare double @miko_str_to_f64(ptr)\n");
@@ -5194,7 +5255,7 @@ fn extern_decl_line(name: string, ret: string, params: string): string {
 // than derived from ir_runtime_decls's string because that function builds one big
 // string; parsing it back would be the kind of reflection this codebase avoids.
 fn ir_runtime_declared(name: string): bool {
-    return name == "miko_runtime_fail";
+    return name == "miko_runtime_fail" || name == "miko_read_file";
 }
 
 // Maps a comma-separated parameter type list through ir_type_for.
@@ -5967,8 +6028,24 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             continue;
         }
 
+        // An extern declaration has no body, but its ReturnType node is still
+        // part of the AST. Close any preceding runtime function before skipping
+        // the declaration; otherwise that orphan ReturnType can overwrite
+        // cur_rt and the previous function closes with the wrong LLVM return.
+        if starts_with_at(line, 0, "ExternFunction ") {
+            if cur_fn != "" {
+                state = st_close_function(state, cur_rt);
+                state = st_set_syms(state, global_syms_for(globals_table, state.module, globals_count));
+                cur_fn = "";
+                header_open = false;
+            }
+            i = next_line_index(tree, i);
+            continue;
+        }
+
         if starts_with_at(line, 0, "Function ") {
             if cur_fn != "" {
+
                 state = st_close_function(state, cur_rt);
                 state = st_set_syms(state, global_syms_for(globals_table, state.module, globals_count));
             }
@@ -5997,6 +6074,14 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             if cur_fn != "main" {
                 cur_rt = ir_type_for_table(state.structs, substring(line, 11, len(line) - 11));
             }
+            i = next_line_index(tree, i);
+            continue;
+        }
+
+        if starts_with_at(line, 0, "ExternFunction ") {
+            // Declarations were emitted by emit_extern_decls. Skip this node so
+            // the following ReturnType does not flow into cur_rt of a previous
+            // definition in the linear walk.
             i = next_line_index(tree, i);
             continue;
         }

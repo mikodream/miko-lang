@@ -10,6 +10,8 @@
 // so deleting the register call from the .ll makes this case read a dead block
 // (live_bytes 0 and a garbage length) - the negative control that makes this
 // criterion mean something.
+// Keep the final runtime function's void return intact when this driver appends
+// user code; the appended AST must begin on a fresh line.
 let held: string = "";
 
 extern fn miko_gc_collect_now(): i64;

@@ -1,0 +1,5 @@
+// Values outside the signed i64 range must be rejected before accumulator overflow.
+fn main() {
+    let too_large: i64 = str_to_i64("9223372036854775808");
+    print(to_string_i64(too_large));
+}

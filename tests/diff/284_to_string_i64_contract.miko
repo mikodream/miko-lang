@@ -1,0 +1,12 @@
+// Contract witness for decimal formatting: zero and both signed boundaries.
+fn main() {
+    print(len(to_string_i64(12345)));
+    print(len(to_string_i64(0)));
+    print(len(to_string_i64(-1)) - 2);
+    print(to_string_i64(9223372036854775807));
+    print(to_string_i64(-9223372036854775807 - 1));
+    let negative: i64 = 0 - 12345;
+    print(to_string_i64(negative));
+    let adjacent: i64 = 0 - 12346;
+    print(to_string_i64(adjacent));
+}

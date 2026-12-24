@@ -1,0 +1,7 @@
+// A path with an embedded NUL is one Miko string, not its C-string prefix.
+// It must not report that the prefix file exists.
+fn main() {
+    print(file_exists("CMakeLists.txt"));
+    print(file_exists("file-that-does-not-exist.miko"));
+    print(file_exists("CMakeLists.txt\x00ignored"));
+}

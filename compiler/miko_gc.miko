@@ -180,19 +180,19 @@ fn gc_set_bytes(block: ptr, value: i64) {
 }
 
 fn gc_get_marked(block: ptr): i64 {
-    return ptr_load_i64(block, gc_off_marked());
+    return ptr_load_i32(block, gc_off_marked());
 }
 
 fn gc_set_marked(block: ptr, value: i64) {
-    ptr_store_i64(block, gc_off_marked(), value);
+    ptr_store_i32(block, gc_off_marked(), value);
 }
 
 fn gc_get_cls(block: ptr): i64 {
-    return ptr_load_i64(block, gc_off_cls());
+    return ptr_load_i32(block, gc_off_cls());
 }
 
 fn gc_set_cls(block: ptr, value: i64) {
-    ptr_store_i64(block, gc_off_cls(), value);
+    ptr_store_i32(block, gc_off_cls(), value);
 }
 
 // ---- page layout ----------------------------------------------------------
@@ -483,18 +483,18 @@ fn slab_bits_put(block: ptr, is_object: i64): i64 {
         return 0;
     }
     let byte_index = granule >> 3;
-    let old = ptr_load_i64(bits, byte_index);
-    // A bitmap is eight bits to a byte, and ptr_load_i64 reads a whole word. The byte the
-    // bit lives in is the low byte of that word on a little-endian target; storing the word
-    // back unchanged except for that byte keeps the seven neighbours.
+    // One byte, read and written as one byte.
     //
-    // `0xFFFFFFFFFFFFFF00` cannot be written as a hex literal - it is above i64's positive
-    // range - so the mask is the negative with the same bits: -256.
+    // The eight-byte form was here first and it was wrong in two ways at once. It read
+    // seven bytes past the one it wanted - at the end of a page's bitmap that is past the
+    // end of the allocation - and it wrote eight bytes back, so setting bit 0 of byte 3 also
+    // rewrote bytes 4..10 with whatever they held at read time. The masks made the
+    // neighbours come back unchanged in the common case, which is why the damage was
+    // intermittent: two puts interleaved between one read and its write lost the second bit.
+    let old = ptr_load_u8(bits, byte_index);
     let bit = 1 << (granule & 7);
-    let low_byte = old & 255;
-    let neighbours = old & (0 - 256);
-    let updated = neighbours | (low_byte | bit);
-    ptr_store_i64(bits, byte_index, updated);
+    let updated = old | bit;
+    ptr_store_u8(bits, byte_index, updated);
     gc_addr_index_inserts_add(1);
     return 1;
 }
@@ -531,15 +531,14 @@ fn slab_bits_has(candidate: ptr, is_object: i64): ptr {
     if bits == 0 || (granule >> 3) >= bits_bytes {
         return 0;
     }
-    let word = ptr_load_i64(bits, granule >> 3);
+    let word = ptr_load_u8(bits, granule >> 3);
     let bit = 1 << (granule & 7);
     // The mask is bound to a name before the test. Written inline as
     // `if ((word & 255) & bit) == 0` the parser reads the leading parenthesised expression
     // as the condition's block and reports "expected '{' before block, got EqualEqual".
     // That is a parser limitation, not a language rule - but it is the parser both backends
     // share, so the spelling below is the one that compiles.
-    let low_byte = word & 255;
-    let set_bits = low_byte & bit;
+    let set_bits = word & bit;
     if set_bits == 0 {
         return 0;
     }
@@ -617,3 +616,163 @@ fn gc_payload_of(block: ptr): ptr {
 }
 
 extern fn gc_head_ptr(): ptr;
+
+// ---- the sweep ------------------------------------------------------------
+//
+// What survives and what dies. Every block the mark phase did not reach is unlinked from
+// the doubly linked list, its bytes charged to free_bytes, and its chunk parked for reuse
+// at the start of the next collection.
+//
+// The counters have to fall exactly as the blocks do, including the scanned one, or the
+// next collection reserves for blocks that are no longer there - so this function is the
+// one place block_count and scanned_block_count move together with the list.
+//
+// Not free(): the memory belongs to a slab page that is never given back. The chunk is
+// poisoned and parked instead, and gc_miko_slab_release does that part - it still owns the
+// poison decision and the pending list, which are theirs.
+
+extern fn gc_miko_slab_release(block: ptr): void;
+extern fn gc_share_sample_now(): void;
+extern fn gc_live_bytes(): i64;
+extern fn gc_live_bytes_set(value: i64): void;
+extern fn gc_free_bytes(): i64;
+extern fn gc_free_bytes_add(delta: i64): void;
+extern fn gc_block_count(): i64;
+extern fn gc_block_count_add(delta: i64): void;
+extern fn gc_scanned_block_count(): i64;
+extern fn gc_scanned_block_count_add(delta: i64): void;
+extern fn gc_peak_live_bytes(): i64;
+extern fn gc_peak_live_bytes_set(value: i64): void;
+extern fn gc_freed_blocks(): i64;
+extern fn gc_freed_blocks_add(delta: i64): void;
+extern fn gc_runs(): i64;
+extern fn gc_runs_add(delta: i64): void;
+extern fn gc_degrades(): i64;
+extern fn gc_degrades_add(delta: i64): void;
+extern fn gc_degrades_no_roots(): i64;
+extern fn gc_degrades_no_roots_add(delta: i64): void;
+extern fn gc_threshold(): i64;
+extern fn gc_next_collect(): i64;
+extern fn gc_next_collect_set(value: i64): void;
+extern fn gc_stress(): i64;
+extern fn gc_sets_incomplete(): i64;
+extern fn gc_now_us(): i64;
+extern fn gc_sweep_us(): i64;
+extern fn gc_sweep_us_add(delta: i64): void;
+extern fn gc_sweep_max_us(): i64;
+extern fn gc_sweep_max_us_set(value: i64): void;
+extern fn gc_pause_total_us(): i64;
+extern fn gc_pause_total_us_add(delta: i64): void;
+extern fn gc_pause_max_us(): i64;
+extern fn gc_pause_max_us_set(value: i64): void;
+
+// The sweep's body: walk the list once, unlink what is unmarked, keep what is marked.
+//
+// `sets_broken` and `no_roots` are passed in rather than read, because they are two
+// different faults with two different fixes that happen to require the same response: a set
+// that could not grow is missing keys, and a missing key is indistinguishable from "this
+// address is not a block"; no registered thread means no stack was scanned at all. Either
+// way a live block can be left unmarked, and sweeping then frees an object the program
+// still holds. The collector's rule is that leaking is recoverable and freeing a live
+// string is not, so the degraded path clears every mark bit, reports every block as live,
+// and counts the event - separately, so a report cannot show one cause as the other.
+//
+// Returns the live byte count the sweep computed. The caller stores the peak sample and the
+// next threshold from it, because both are decisions about the pause rather than about the
+// list.
+fn gc_sweep(sets_broken: i64, no_roots: i64): i64 {
+    let live: i64 = 0;
+    let head = gc_head_ptr();
+    if sets_broken != 0 || no_roots != 0 {
+        gc_degrades_add(1);
+        if no_roots != 0 {
+            gc_degrades_no_roots_add(1);
+        }
+        let each = gc_get_next(head);
+        while each != head {
+            gc_set_marked(each, 0);
+            live = live + gc_get_bytes(each);
+            each = gc_get_next(each);
+        }
+        gc_live_bytes_set(live);
+        return live;
+    }
+    let block = gc_get_next(head);
+    while block != head {
+        // `following` is read before the block is unlinked: after the unlink its `next`
+        // field still points at the successor, but reading it from a released block would
+        // depend on the poison not having overwritten it yet.
+        let following = gc_get_next(block);
+        if gc_get_marked(block) != 0 {
+            gc_set_marked(block, 0);
+            live = live + gc_get_bytes(block);
+        } else {
+            // Unlink from both directions. The head is a sentinel that links to itself, so
+            // the first and last real blocks need no special case - the sentinel's own next
+            // and prev are updated like any other block's.
+            let after = gc_get_next(block);
+            let before = gc_get_prev(block);
+            gc_set_prev(after, before);
+            gc_set_next(before, after);
+            gc_free_bytes_add(gc_get_bytes(block));
+            gc_block_count_add(0 - 1);
+            if gc_get_scan(block) != 0 {
+                gc_scanned_block_count_add(0 - 1);
+            }
+            gc_miko_slab_release(block);
+            gc_freed_blocks_add(1);
+        }
+        block = following;
+    }
+    gc_live_bytes_set(live);
+    return live;
+}
+
+// The tail of a collection: peak sampling, the counters that describe the pause, and the
+// next threshold.
+//
+// T = max(8 MB, k * L) with k = 2, evaluated once per collection on the live set the sweep
+// just computed, so the scan work per allocated byte is (L + next) / next = 1/k + 1 and
+// stops depending on L. It is NOT that a pause gets shorter: the pause is bounded by the
+// block count.
+//
+// MIKO_GC_STRESS is applied AFTER the threshold is computed, not before. It used to be set
+// in miko_gc_init only, where the line below promptly overwrote it, and the knob degraded to
+// "one collection per live-set cycle" while still reading as working - every workload that
+// exercised it had a live set near zero, where live * 2 is 0 and the two behaviours coincide.
+// The return type is written as `: void` rather than left off.
+//
+// Measured: with no explicit return type this function closed with `ret i64 0` in a module
+// that declares top-level globals, and clang rejected the whole module with "value doesn't
+// match function result type 'void'". The same function compiled on its own came out as
+// `ret void`. What differs is which ReturnType node the emitter sees, and an omitted one
+// makes that depend on the previous function's declaration - a coupling that is invisible
+// at the call site and only appears in a module with globals in it.
+//
+// Every void function in this file now says so. The emitter question is not answered here;
+// it is recorded in docs/GLOBAL_QUEUE.md so it is not rediscovered from a link error.
+fn gc_finish_collection(live: i64, pause_start_us: i64): void {
+    if live > gc_peak_live_bytes() {
+        gc_peak_live_bytes_set(live);
+    }
+    gc_runs_add(1);
+    let next = live * 2;
+    if gc_stress() != 0 {
+        // The knob's whole meaning is threshold 0, so nothing may raise it - not the live
+        // set, not the floor. Kept last for exactly that reason.
+        next = 0;
+    }
+    if next < gc_threshold() {
+        next = gc_threshold();
+    }
+    gc_next_collect_set(next);
+    let pause_end = gc_now_us();
+    let pause = pause_end - pause_start_us;
+    if pause < 0 {
+        pause = 0;
+    }
+    gc_pause_total_us_add(pause);
+    if pause > gc_pause_max_us() {
+        gc_pause_max_us_set(pause);
+    }
+}

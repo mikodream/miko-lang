@@ -328,4 +328,62 @@
     # later change that widens the rule until it accepts everything turns 87 red; one
     # that narrows it until INT32_MIN is refused turns 68 red. Neither can be satisfied
     # alone, which is the whole reason they were written as a pair.
+
+    # ------------------------------------------------------------------------
+    # Added 2026-12-24 (T124). 47_stringmap_across_gc and its minimal witness
+    # 299_vec_string_created_in_callee_survives_gc both lose their elements on cpp.
+    #
+    # What was measured, in this order, because the order is what identified it:
+    #
+    #   47   interp 32|79|49|217, cpp 32|6||217 (and 32|3||217 on a different build),
+    #        self n/a. The map keeps its keys but the stored values read back empty,
+    #        and map_get returns "" for keys that are still present.
+    #   298  a vec<string> created in main and held in a struct field SURVIVES the
+    #        same 150k-allocation pressure: 79 / 49 / 217 on interp and cpp. So the
+    #        struct field and the vec header are not the problem by themselves.
+    #   299  the same vec<string>, same struct, created inside a callee and returned:
+    #        cpp prints a garbage length sum and a corrupt element. This is the
+    #        minimal shape, which is why the entry names a callee-returned aggregate
+    #        rather than "StringMap is broken".
+    #
+    # Ruled out by measurement, not by inspection:
+    #
+    #   - Not introduced by the 2026-12-24 lexer/codegen work: with src/, runtime/,
+    #     compiler/ and include/ stashed back to HEAD and the binary rebuilt, 47 still
+    #     failed (32|3||217). The failure predates the working tree.
+    #   - Not an optimization level: 299 compiled directly at --opt 0 and --opt 2 both
+    #     print 79 / 49 / 217 correctly.
+    #   - Not a missing scan callback: the IR calls
+    #     miko_gc_alloc_object(i64 24, ptr @miko_gc_scan_vec) for these headers, so the
+    #     vec header is a collector object and does carry a scan hook.
+    #
+    # What remains is stated as the open question rather than a conclusion: the same
+    # IR prints correctly when linked by one toolchain and not by the other, so the
+    # surviving root is the aggregate value that crosses the call, and its liveness
+    # depends on where the object code keeps it rather than on anything the source
+    # says. A conservative stack scan can only see a root that is in a stack slot; a
+    # returned aggregate that the backend keeps in registers is invisible to it.
+    # Closing this needs a root that does not depend on register allocation, which is
+    # a codegen change, not a runtime one.
+    #
+    # 299 is kept as the witness inside the suite for the same reason 58/59/60 were:
+    # the red cell is the instrument telling the truth about a shape nothing else
+    # covers. When the root stops depending on register allocation, both entries go
+    # and both cases must stay green.
+
+    '47_stringmap_across_gc' = @{
+        Backend = 'cpp'
+        Kind    = 'DIFF'
+        Owner   = 'miko-codegen'
+        Task    = 'T124'
+        Note    = 'StringMap keys survive the collection but every stored value reads back empty; the vec<string> headers are GC objects with a scan hook, so the loss is at the root, not at the scan. Minimal witness is 299.'
+    }
+
+    '299_vec_string_created_in_callee_survives_gc' = @{
+        Backend = 'cpp'
+        Kind    = 'DIFF'
+        Owner   = 'miko-codegen'
+        Task    = 'T124'
+        Note    = 'Minimal shape for T124: the same vec<string> in the same struct survives when created in main (298) and is collected when returned from a callee (299).'
+    }
 }

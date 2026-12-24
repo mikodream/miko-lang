@@ -421,14 +421,16 @@ private:
         substring_ = llvm::Function::Create(substringType, llvm::Function::ExternalLinkage, "miko_substring", module_.get());
 
         auto* toStringI64Type = llvm::FunctionType::get(ptrType, {int64Type}, false);
-        toStringI64_ = llvm::Function::Create(toStringI64Type, llvm::Function::ExternalLinkage, "miko_to_string_i64", module_.get());
+        toStringI64_ = getOrDeclare("miko_to_string_i64", toStringI64Type);
+        auto* strToI64Type = llvm::FunctionType::get(int64Type, {ptrType}, false);
+        strToI64_ = getOrDeclare("miko_str_to_i64", strToI64Type);
 
         // The code unit is an i32, matching the runtime's `int` parameter and the
         // self-hosted backend's `call ptr @miko_to_string_char(i32 ...)`. Char is an
         // i32 everywhere else in this backend (llvmType maps TypeKind::Char to
         // getInt32Ty), so no truncation belongs on the way in.
         auto* toStringCharType = llvm::FunctionType::get(ptrType, {int32Type}, false);
-        toStringChar_ = llvm::Function::Create(toStringCharType, llvm::Function::ExternalLinkage, "miko_to_string_char", module_.get());
+        toStringChar_ = getOrDeclare("miko_to_string_char", toStringCharType);
 
         // A code point is i64 end to end. The runtime owns the three refusals,
         // leaving this backend with no private, quieter version of them.
@@ -442,8 +444,10 @@ private:
         auto* toStringF64Type = llvm::FunctionType::get(ptrType, {llvm::Type::getDoubleTy(context_)}, false);
         toStringF64_ = llvm::Function::Create(toStringF64Type, llvm::Function::ExternalLinkage, "miko_to_string_f64", module_.get());
 
+        // miko_read_file is defined in compiler/miko_runtime.miko and uses
+        // the length-aware handle API for paths.
         auto* readFileType = llvm::FunctionType::get(ptrType, {ptrType}, false);
-        readFile_ = llvm::Function::Create(readFileType, llvm::Function::ExternalLinkage, "miko_read_file", module_.get());
+        readFile_ = getOrDeclare("miko_read_file", readFileType);
 
         // write_file goes through the runtime for the same reason read_file does,
         // and for one more: the runtime creates missing parent directories, while
@@ -465,6 +469,8 @@ private:
         fileIsOpen_ = llvm::Function::Create(fileCloseType, llvm::Function::ExternalLinkage, "miko_file_is_open_handle", module_.get());
         auto* fileDestroyType = llvm::FunctionType::get(llvm::Type::getVoidTy(context_), {int64Type}, false);
         fileDestroy_ = llvm::Function::Create(fileDestroyType, llvm::Function::ExternalLinkage, "miko_file_destroy_handle", module_.get());
+        auto* fileExistsType = llvm::FunctionType::get(int32Type, {ptrType}, false);
+        fileExists_ = getOrDeclare("miko_file_exists", fileExistsType);
 
         auto* argAtType = llvm::FunctionType::get(ptrType, {int64Type}, false);
         argAt_ = llvm::Function::Create(argAtType, llvm::Function::ExternalLinkage, "miko_arg_at", module_.get());
@@ -528,8 +534,6 @@ private:
         auto* fprintfType = llvm::FunctionType::get(int32Type, {ptrType, ptrType}, true);
         fprintf_ = llvm::Function::Create(fprintfType, llvm::Function::ExternalLinkage, "fprintf", module_.get());
 
-        auto* strtollType = llvm::FunctionType::get(int64Type, {ptrType, llvm::PointerType::get(context_, 0), int32Type}, false);
-        strtoll_ = llvm::Function::Create(strtollType, llvm::Function::ExternalLinkage, "strtoll", module_.get());
 
         auto* strtodType = llvm::FunctionType::get(llvm::Type::getDoubleTy(context_), {ptrType, llvm::PointerType::get(context_, 0)}, false);
         strtod_ = llvm::Function::Create(strtodType, llvm::Function::ExternalLinkage, "strtod", module_.get());
@@ -2298,8 +2302,12 @@ private:
         // end of a block to find the next header, and `inbounds` would make that
         // undefined behaviour the optimiser is free to exploit.
         if (builtinName == "ptr_offset" || builtinName == "ptr_load_i64" || builtinName == "ptr_store_i64"
-            || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr") {
-            const std::size_t expected = (builtinName == "ptr_store_i64" || builtinName == "ptr_store_ptr") ? 3 : 2;
+            || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr"
+            || builtinName == "ptr_load_i32" || builtinName == "ptr_store_i32"
+            || builtinName == "ptr_load_u8" || builtinName == "ptr_store_u8") {
+            const bool isStore = builtinName == "ptr_store_i64" || builtinName == "ptr_store_ptr"
+                              || builtinName == "ptr_store_i32" || builtinName == "ptr_store_u8";
+            const std::size_t expected = isStore ? 3 : 2;
             if (expression.arguments().size() != expected) {
                 throw std::runtime_error(builtinName + " expects " + std::to_string(expected) + " arguments");
             }
@@ -2314,6 +2322,27 @@ private:
             }
             if (builtinName == "ptr_load_i64") {
                 return {builder_.CreateLoad(llvm::Type::getInt64Ty(context_), address, "ptr.load"), Type(TypeKind::I64)};
+            }
+            /* The narrow forms. MikoGcBlock's `marked` and `cls` are four bytes each at 24 and
+             * 28, and a bitmap granule is one byte: the eight-byte form overwrites the field
+             * next door, and that is what zeroed `cls` on every marked block. */
+            if (builtinName == "ptr_load_i32") {
+                llvm::Value* narrow = builder_.CreateLoad(llvm::Type::getInt32Ty(context_), address, "ptr.load.32");
+                return {builder_.CreateSExt(narrow, llvm::Type::getInt64Ty(context_), "ptr.load.sx"), Type(TypeKind::I64)};
+            }
+            if (builtinName == "ptr_load_u8") {
+                llvm::Value* narrow = builder_.CreateLoad(llvm::Type::getInt8Ty(context_), address, "ptr.load.8");
+                return {builder_.CreateZExt(narrow, llvm::Type::getInt64Ty(context_), "ptr.load.zx"), Type(TypeKind::I64)};
+            }
+            if (builtinName == "ptr_store_i32") {
+                ValueInfo stored = convertValue(emitExpr(*expression.arguments()[2]), Type(TypeKind::I64));
+                builder_.CreateStore(builder_.CreateTrunc(stored.value, llvm::Type::getInt32Ty(context_), "ptr.store.32"), address);
+                return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 0), Type::voidType()};
+            }
+            if (builtinName == "ptr_store_u8") {
+                ValueInfo stored = convertValue(emitExpr(*expression.arguments()[2]), Type(TypeKind::I64));
+                builder_.CreateStore(builder_.CreateTrunc(stored.value, llvm::Type::getInt8Ty(context_), "ptr.store.8"), address);
+                return {llvm::ConstantInt::get(llvm::Type::getInt64Ty(context_), 0), Type::voidType()};
             }
             if (builtinName == "ptr_load_ptr") {
                 return {builder_.CreateLoad(llvm::PointerType::get(context_, 0), address, "ptr.load.ptr"), Type(TypeKind::Ptr)};
@@ -2651,17 +2680,7 @@ private:
             if (text.type.kind() != TypeKind::String) {
                 throw std::runtime_error("str_to_i64 expects a string");
             }
-            auto* int64Type = llvm::Type::getInt64Ty(context_);
-            auto* ptrType = llvm::PointerType::get(context_, 0);
-            llvm::Function* function = builder_.GetInsertBlock()->getParent();
-            llvm::AllocaInst* endSlot = createEntryAlloca(function, "str_to_i64.end", Type(TypeKind::String));
-            llvm::Value* value = builder_.CreateCall(strtoll_, {text.value, endSlot, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 10, true)}, "str_to_i64.value");
-            llvm::Value* end = builder_.CreateLoad(ptrType, endSlot, "str_to_i64.end.value");
-            llvm::Value* advanced = builder_.CreateICmpNE(end, text.value, "str_to_i64.advanced");
-            llvm::Value* terminatorByte = builder_.CreateLoad(llvm::Type::getInt8Ty(context_), end, "str_to_i64.term");
-            llvm::Value* atEnd = builder_.CreateICmpEQ(terminatorByte, llvm::ConstantInt::get(llvm::Type::getInt8Ty(context_), 0, true), "str_to_i64.atend");
-            emitRuntimeCheck(builder_.CreateAnd(advanced, atEnd, "str_to_i64.ok"), "invalid integer");
-            return {value, Type(TypeKind::I64)};
+            return {builder_.CreateCall(strToI64_, {text.value}, "str_to_i64.value"), Type(TypeKind::I64)};
         }
 
         if (builtinName == "str_to_f64") {
@@ -2800,20 +2819,12 @@ private:
             if (path.type.kind() != TypeKind::String) {
                 throw std::runtime_error("file_exists expects a string path");
             }
-            llvm::Value* mode = cstring("rb");
-            llvm::Value* file = builder_.CreateCall(fopen_, {path.value, mode}, "file_exists.handle");
-            llvm::Value* exists = builder_.CreateICmpNE(file, llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0)), "file_exists.result");
-            auto* existsBlock = llvm::BasicBlock::Create(context_, "file_exists.close", builder_.GetInsertBlock()->getParent());
-            auto* doneBlock = llvm::BasicBlock::Create(context_, "file_exists.done");
-            builder_.CreateCondBr(exists, existsBlock, doneBlock);
-
-            builder_.SetInsertPoint(existsBlock);
-            builder_.CreateCall(fclose_, {file});
-            builder_.CreateBr(doneBlock);
-
-            builder_.GetInsertBlock()->getParent()->insert(builder_.GetInsertBlock()->getParent()->end(), doneBlock);
-            builder_.SetInsertPoint(doneBlock);
-            return {exists, Type(TypeKind::Bool)};
+            // The Miko runtime implementation uses length-aware handles and
+            // closes/destroys them on both paths. Calling fopen here would accept
+            // the C-string prefix of a path containing embedded NUL.
+            llvm::Value* exists = builder_.CreateCall(fileExists_, {path.value}, "file_exists.status");
+            return {builder_.CreateICmpNE(exists, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context_), 0), "file_exists.result"),
+                    Type(TypeKind::Bool)};
         }
 
         const auto found = functions_.find(expression.callee());
@@ -2903,10 +2914,9 @@ private:
     }
 
     ValueInfo emitReadFile(llvm::Value* path) {
-        // One call: runtime/miko_runtime.c reads the whole file and returns a
-        // managed string. This used to be a 68-line byte-at-a-time loop that
-        // grew a raw malloc buffer, which both buried the I/O in the IR and
-        // produced a string with no length header.
+        // The policy is defined by compiler/miko_runtime.miko; this symbol
+        // declaration is reused by getOrDeclare above. The host handle adapter
+        // preserves explicit path length and returns the managed contents.
         return {builder_.CreateCall(readFile_, {path}, "read_file.text"), Type(TypeKind::String)};
     }
 
@@ -3287,14 +3297,16 @@ private:
             // cpp said "unknown function 'ptr_offset'" while self compiled the same
             // source - two engines, two answers, one source.
             if (builtinName == "ptr_offset" || builtinName == "ptr_load_i64" || builtinName == "ptr_store_i64"
-                || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr") {
+                || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr"
+                || builtinName == "ptr_load_i32" || builtinName == "ptr_store_i32"
+                || builtinName == "ptr_load_u8" || builtinName == "ptr_store_u8") {
                 for (const auto& argument : call->arguments()) {
                     inferExprType(*argument);
                 }
                 if (builtinName == "ptr_offset" || builtinName == "ptr_load_ptr") {
                     return Type(TypeKind::Ptr);
                 }
-                if (builtinName == "ptr_load_i64") {
+                if (builtinName == "ptr_load_i64" || builtinName == "ptr_load_i32" || builtinName == "ptr_load_u8") {
                     return Type(TypeKind::I64);
                 }
                 return Type::voidType();
@@ -3649,6 +3661,7 @@ private:
     llvm::Function* fileClose_ = nullptr;
     llvm::Function* fileIsOpen_ = nullptr;
     llvm::Function* fileDestroy_ = nullptr;
+    llvm::Function* fileExists_ = nullptr;
     llvm::Function* argAt_ = nullptr;
     llvm::Function* strcmp_ = nullptr;
     llvm::Function* runCommand_ = nullptr;
@@ -3665,7 +3678,7 @@ private:
     llvm::Function* exit_ = nullptr;
     llvm::Function* snprintf_ = nullptr;
     llvm::Function* fprintf_ = nullptr;
-    llvm::Function* strtoll_ = nullptr;
+    llvm::Function* strToI64_ = nullptr;
     llvm::Function* strtod_ = nullptr;
     llvm::Function* strIndexOf_ = nullptr;
     llvm::Function* strContains_ = nullptr;

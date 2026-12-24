@@ -291,6 +291,7 @@ long long miko_vec_header_bytes(void);
 #define MIKO_GC_POISON_BYTE 0xDB
 
 char* miko_str_alloc(size_t length);
+void miko_read_file_fail(const char* path);
 
 /* Encodes one Unicode code point as a managed UTF-8 string. The three refusals
  * are separate conditions with separate messages: negative, surrogate
@@ -305,8 +306,8 @@ char* miko_to_string_code_point(long long value);
  * class_of returns -1 for a request too large for a slab, which the allocator satisfies with malloc.
  * chunk_of(-1) returns 0. */
 int miko_gc_slab_class_count(void);
-int miko_gc_slab_class_of(size_t bytes);
-size_t miko_gc_slab_chunk_of(int cls);
+long long miko_gc_slab_class_of(long long bytes);
+long long miko_gc_slab_chunk_of(long long cls);
 
 /* Observables for the two properties the slab has to keep, so a test can see them instead of
  * inferring them:

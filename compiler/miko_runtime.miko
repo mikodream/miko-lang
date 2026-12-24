@@ -23,6 +23,10 @@ extern fn miko_make_parent_dirs(path: string): void;
 // declares and clang said "invalid redefinition of function 'miko_runtime_fail'".
 // The skip is in extern_decl_line's caller; see ir_runtime_declared().
 extern fn miko_runtime_fail(code: string, message: string, where: string): void;
+extern fn miko_read_file_fail(path: string): void;
+extern fn miko_str_alloc(length: i64): string;
+extern fn miko_str_set_byte(text: string, index: i64, value: i64): void;
+extern fn miko_str_set_byte_i32(text: string, index: i64, value: i32): void;
 
 // A byte value in 0..255. The bounds check and the fatal message are the same
 // as the C function this replaces; the unchecked byte fetch stays in C only
@@ -49,6 +53,20 @@ fn miko_write_file(path: string, content: string) {
     }
     file_write(handle, content);
     file_close(handle);
+}
+
+// Read an entire file through the managed handle API. Keeping the open/read/close
+// policy here means a managed path's length stays in view up to the host boundary;
+// the adapter rejects embedded NUL rather than opening the truncated prefix.
+fn miko_read_file(path: string): string {
+    let handle = file_open(path, "rb");
+    if handle == 0 {
+        miko_read_file_fail(path);
+    }
+    let content = file_read(handle);
+    file_close(handle);
+    file_destroy(handle);
+    return content;
 }
 
 // ---- T95b: formatting, parsing and search --------------------------------
@@ -134,7 +152,7 @@ fn miko_str_contains(text: string, needle: string): i32 {
 // Why this one and not `miko_str_len`, even though the latter looks smaller: `len()`
 // LOWERS TO `call @miko_str_len`. Defining `miko_str_len` in Miko and calling `len()`
 // inside it is infinite recursion at the IR level - the same trap documented above for
-// `miko_to_string_char`. `miko_str_cmp` does not fall into it: it CALLS `len()` and
+// `miko_to_string_char` is now defined below and no longer declared here. `miko_str_cmp` does not fall into it: it CALLS `len()` and
 // therefore calls the C definition, which stays where it is.
 //
 // Why `char_at` and not `memcmp`: the self backend emits no call to `memcmp` anywhere
@@ -253,4 +271,120 @@ fn miko_str_index_of(text: string, needle: string): i64 {
         at = at + 1;
     }
     return -1;
+}
+
+// T123: file existence is a thin host operation, but the string contract belongs
+// to Miko. Route through the existing length-aware file-handle API so an embedded
+// NUL cannot be silently treated as a C path terminator. The host access remains
+// in the runtime adapter; control flow and ABI conversion are Miko-owned.
+fn miko_file_exists(path: string): i32 {
+    let handle = file_open(path, "rb");
+    if handle == 0 {
+        return 0;
+    }
+    file_close(handle);
+    file_destroy(handle);
+    return 1;
+}
+
+// Decimal i64 formatting in Miko. The accumulator remains non-positive, so the
+// most-negative value can be rendered without trying to represent abs(INT64_MIN).
+// Allocation remains one exact managed-string allocation; the C shim writes one
+// byte at a checked offset because Miko strings do not expose mutable indexing.
+fn miko_to_string_i64(value: i64): string {
+    if value == 0 {
+        let zero = miko_str_alloc(1);
+        miko_str_set_byte(zero, 0, 48);
+        return zero;
+    }
+    let negative = value < 0;
+    let v = value;
+    if v > 0 {
+        v = 0 - v;
+    }
+    let probe = v;
+    let digits: i64 = 0;
+    while probe < 0 {
+        digits = digits + 1;
+        probe = probe / 10;
+    }
+    let length = digits;
+    if negative {
+        length = length + 1;
+    }
+    let out = miko_str_alloc(length);
+    let at = length - 1;
+    while v < 0 {
+        let digit = 0 - (v % 10);
+        miko_str_set_byte(out, at, digit + 48);
+        at = at - 1;
+        v = v / 10;
+    }
+    if negative {
+        miko_str_set_byte(out, 0, 45);
+    }
+    return out;
+}
+
+fn miko_to_string_char(value: i32): string {
+    if value < 0 || value > 255 {
+        miko_runtime_fail("", "to_string_char code out of range", "");
+    }
+    let text = miko_str_alloc(1);
+    miko_str_set_byte_i32(text, 0, value);
+    return text;
+}
+
+// Whole-string signed decimal parsing. The accumulator stays non-positive so
+// INT64_MIN is representable during parsing; cutoff/cutlim checks reject overflow
+// before each multiply/subtract. char_at's byte tag widens with zext at the
+// string-to-number boundary, preserving ASCII digit values 0..9.
+fn miko_str_to_i64(text: string): i64 {
+    let n = len(text);
+    let i: i64 = 0;
+    while i < n && (char_at(text, i) == ' ' || char_at(text, i) == '\t'
+        || char_at(text, i) == '\n' || char_at(text, i) == '\r') {
+        i = i + 1;
+    }
+    let negative = false;
+    if i < n && char_at(text, i) == '-' {
+        negative = true;
+        i = i + 1;
+    } else if i < n && char_at(text, i) == '+' {
+        i = i + 1;
+    }
+    let limit: i64 = 9223372036854775807;
+    if negative {
+        limit = -9223372036854775807 - 1;
+    }
+    let cutoff = limit / 10;
+    if !negative {
+        cutoff = 0 - cutoff;
+    }
+    let cutlim = limit % 10;
+    if negative {
+        cutlim = 0 - cutlim;
+    }
+    let value: i64 = 0;
+    let digits: i64 = 0;
+    while i < n {
+        let ch = char_at(text, i);
+        if ch < '0' || ch > '9' {
+            miko_runtime_fail("", "invalid integer", "");
+        }
+        let digit = ch - '0';
+        if value < cutoff || (value == cutoff && digit > cutlim) {
+            miko_runtime_fail("", "invalid integer", "");
+        }
+        value = value * 10 - digit;
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if digits == 0 {
+        miko_runtime_fail("", "invalid integer", "");
+    }
+    if negative {
+        return value;
+    }
+    return 0 - value;
 }

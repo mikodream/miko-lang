@@ -1,0 +1,5 @@
+fn main() {
+    /* this block comment
+       crosses a source line */
+    print("block-comment-ok");
+}

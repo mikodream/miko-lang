@@ -1,0 +1,7 @@
+// str_to_i64 contract: optional sign/leading ASCII whitespace and both i64 limits.
+fn main() {
+    print(str_to_i64("  +7"));
+    print(str_to_i64("-8"));
+    print(str_to_i64("9223372036854775807"));
+    print(str_to_i64("-9223372036854775808"));
+}

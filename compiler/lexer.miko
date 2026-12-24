@@ -37,6 +37,39 @@ fn is_hex_digit(ch: char): bool {
     return false;
 }
 
+// Keep the string-literal escape set in sync with the native lexer. The token
+// text is still preserved verbatim; this only decides whether the token is
+// StringLiteral or Invalid before parsing.
+fn has_valid_string_escapes(source: string, start: i64, finish: i64): bool {
+    let i = start + 1;
+    while i < finish - 1 {
+        if char_at(source, i) != '\\' {
+            i = i + 1;
+        } else {
+            i = i + 1;
+            if i >= finish - 1 {
+                return false;
+            }
+            let escaped = char_at(source, i);
+            if escaped == 'x' {
+                if i + 2 >= finish - 1 || !is_hex_digit(char_at(source, i + 1))
+                    || !is_hex_digit(char_at(source, i + 2)) {
+                    return false;
+                }
+                i = i + 3;
+            } else {
+                if escaped != 'n' && escaped != 't' && escaped != 'r' && escaped != '0'
+                    && escaped != 'a' && escaped != 'b' && escaped != 'f' && escaped != 'v'
+                    && escaped != '\\' && escaped != '\"' && escaped != '\'' {
+                    return false;
+                }
+                i = i + 1;
+            }
+        }
+    }
+    return true;
+}
+
 fn is_radix_marker(ch: char): bool {
     return ch == 'x' || ch == 'X' || ch == 'b' || ch == 'B' || ch == 'o' || ch == 'O';
 }
@@ -224,26 +257,37 @@ pub fn lex(source: string): string {
                 }
                 i = i + 1;
             }
+            let terminated = i < length;
             if i < length {
                 i = i + 1;
             }
-            stream = token.append_token(stream, "StringLiteral", substring(source, start, i - start), line);
+            let kind = "StringLiteral";
+            if !terminated || !has_valid_string_escapes(source, start, i) {
+                kind = "Invalid";
+            }
+            stream = token.append_token(stream, kind, substring(source, start, i - start), line);
             continue;
         }
 
         if ch == '\'' {
             let start = i;
             i = i + 1;
+            let raw_newline = i < length && char_at(source, i) == '\n';
             if i < length && char_at(source, i) == '\\' {
                 i = i + 1;
             }
             if i < length {
                 i = i + 1;
             }
-            if i < length && char_at(source, i) == '\'' {
+            let terminated = i < length && char_at(source, i) == '\'';
+            if terminated {
                 i = i + 1;
             }
-            stream = token.append_token(stream, "CharLiteral", substring(source, start, i - start), line);
+            let kind = "CharLiteral";
+            if raw_newline || !terminated || !has_valid_string_escapes(source, start, i) {
+                kind = "Invalid";
+            }
+            stream = token.append_token(stream, kind, substring(source, start, i - start), line);
             continue;
         }
 
@@ -251,6 +295,32 @@ pub fn lex(source: string): string {
             i = i + 2;
             while i < length && char_at(source, i) != '\n' {
                 i = i + 1;
+            }
+            continue;
+        }
+
+        // Block comments are lexically inert, but their newlines still advance
+        // source locations. An unclosed block comment becomes one Invalid token
+        // so the compiler refuses it instead of treating the tail as code.
+        if ch == '/' && i + 1 < length && char_at(source, i + 1) == '*' {
+            let start = i;
+            i = i + 2;
+            let closed = false;
+            while i < length {
+                if char_at(source, i) == '*' && i + 1 < length
+                    && char_at(source, i + 1) == '/' {
+                    i = i + 2;
+                    closed = true;
+                    break;
+                }
+                if char_at(source, i) == '\n' {
+                    line = line + 1;
+                }
+                i = i + 1;
+            }
+            if !closed {
+                stream = token.append_token(stream, "Invalid", substring(source, start, i - start), line);
+                continue;
             }
             continue;
         }
@@ -423,4 +493,3 @@ pub fn lex(source: string): string {
 
     return token.append_token(stream, "EndOfFile", "", line);
 }
-

@@ -1471,16 +1471,20 @@ Type Sema::inferExpr(const Expr& expression) {
         // rather than a `ptr + i64` operator - an operator would have to decide from a
         // type tag the reader cannot see.
         if (builtinName == "ptr_offset" || builtinName == "ptr_load_i64" || builtinName == "ptr_store_i64"
-            || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr") {
-            const std::size_t expected = (builtinName == "ptr_store_i64" || builtinName == "ptr_store_ptr") ? 3 : 2;
+            || builtinName == "ptr_load_ptr" || builtinName == "ptr_store_ptr"
+            || builtinName == "ptr_load_i32" || builtinName == "ptr_store_i32"
+            || builtinName == "ptr_load_u8" || builtinName == "ptr_store_u8") {
+            const bool isStore = builtinName == "ptr_store_i64" || builtinName == "ptr_store_ptr"
+                              || builtinName == "ptr_store_i32" || builtinName == "ptr_store_u8";
+            const std::size_t expected = isStore ? 3 : 2;
             if (call->arguments().size() != expected) {
                 report(*call, builtinName + " expects " + std::to_string(expected) + " arguments");
                 for (const auto& argument : call->arguments()) {
                     inferExpr(*argument);
                 }
                 return builtinName == "ptr_offset" ? Type(TypeKind::Ptr)
-                     : builtinName == "ptr_load_i64" ? Type(TypeKind::I64)
-                     : builtinName == "ptr_load_ptr" ? Type(TypeKind::Ptr) : Type::voidType();
+                     : builtinName == "ptr_load_ptr" ? Type(TypeKind::Ptr)
+                     : isStore ? Type::voidType() : Type(TypeKind::I64);
             }
             Type pointerType = inferExpr(*call->arguments()[0]);
             if (pointerType.kind() != TypeKind::Ptr) {
@@ -1513,8 +1517,8 @@ Type Sema::inferExpr(const Expr& expression) {
                 }
             }
             return builtinName == "ptr_offset" ? Type(TypeKind::Ptr)
-                 : builtinName == "ptr_load_i64" ? Type(TypeKind::I64)
-                 : builtinName == "ptr_load_ptr" ? Type(TypeKind::Ptr) : Type::voidType();
+                 : builtinName == "ptr_load_ptr" ? Type(TypeKind::Ptr)
+                 : isStore ? Type::voidType() : Type(TypeKind::I64);
         }
 
         const auto function = functions_.find(call->callee());

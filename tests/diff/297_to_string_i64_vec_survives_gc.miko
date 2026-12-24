@@ -1,0 +1,18 @@
+// [backends=interp,cpp-llvm]
+import core.collections as c;
+
+fn main() {
+    let values: vec<string> = vec_new();
+    let i: i64 = 0;
+    while i < 32 {
+        vec_push(values, to_string_i64(i * 7));
+        i = i + 1;
+    }
+    let k: i64 = 0;
+    while k < 150000 {
+        let ignored = to_string_i64(k);
+        k = k + 1;
+    }
+    print(values[7]);
+    print(values[31]);
+}

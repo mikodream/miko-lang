@@ -1,0 +1,9 @@
+// T119: reserve must accept a computed capacity without reusing the temporary
+// created while widening the argument.
+fn main() {
+    let v: vec<i64> = vec_new();
+    let capacity: i64 = 64;
+    vec_reserve(v, capacity);
+    vec_push(v, 7);
+    print(v[0]);
+}

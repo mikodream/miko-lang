@@ -792,13 +792,11 @@ unsigned long long miko_gc_slab_fresh_count(void) {
     return miko_slab_fresh;
 }
 
-/* T123: both moved to compiler/miko_gc.miko. They are the two pure functions the slab
- * allocator is built from - class arithmetic and chunk arithmetic - and they are the
- * only part of the collector that never touched a pointer, which is why they moved
- * first. The declarations stay because miko_slab_release (below) still calls
- * miko_gc_slab_chunk_of, and that function is still C: it is on the sweep path. */
-size_t miko_gc_slab_chunk_of(int cls);
-int miko_gc_slab_class_of(size_t bytes);
+/* T123: these pure functions are defined in compiler/miko_gc.miko. The class
+ * arithmetic and chunk arithmetic are Miko-owned; C calls the chunk function from
+ * its platform-side release adapter. */
+extern long long miko_gc_slab_chunk_of(long long cls);
+extern long long miko_gc_slab_class_of(long long bytes);
 
 static int miko_slab_on(void) {
     if (miko_slab_disabled < 0) {
@@ -943,7 +941,7 @@ static void miko_slab_release(MikoGcBlock* block) {
         free(block);
         return;
     }
-    const size_t chunk = miko_gc_slab_chunk_of(cls);
+    const size_t chunk = (size_t)miko_gc_slab_chunk_of(cls);
     if (miko_slab_poison_on() && chunk > MIKO_SLAB_LINK_BYTES) {
         memset((char*)block + MIKO_SLAB_LINK_BYTES, MIKO_GC_POISON_BYTE,
                chunk - MIKO_SLAB_LINK_BYTES);
@@ -2042,6 +2040,10 @@ static void miko_gc_mark_stack(char* low, char* high) {
     miko_gc_mark_words(low, high);
 }
 
+/* T123 part 3: gc_sweep lives in compiler/miko_gc.miko. Declared here because this file
+ * calls it; the definition is the Miko one. */
+long long gc_sweep(long long sets_broken, long long no_roots);
+
 static void miko_gc_collect(void) {
     if (miko_gc_disabled) {
         return;
@@ -2234,59 +2236,13 @@ static void miko_gc_collect(void) {
     }
 
     /* Sweep: anything left unmarked is unreachable. */
-    size_t live = 0;
-    long long freed = 0;
-    /* Two different faults produce the same situation - marking that cannot be trusted - and
-     * they are listed together because the response is identical and the reason is identical:
-     *
-     *   1. A set could not grow, so it is missing keys. A missing key is indistinguishable
-     *      from "this address is not a block", and the stack scan has no second opinion - it
-     *      asks the set and believes the answer.
-     *   2. No thread is registered and none could be registered, so no stack was scanned at
-     *      all and nothing was marked.
-     *
-     * Either way a live block can be left unmarked, and sweeping then frees an object the
-     * program still holds. The choice is between leaking and freeing something alive, and
-     * this collector already made it in its header comment: "Leaking is recoverable; freeing
-     * a live string is not." Degrade to not collecting: clear the mark bits so the next cycle
-     * starts clean, keep the accounting honest by reporting every block as live, and count
-     * the event so a report can never quietly look normal. */
-    const int marking_is_incomplete = miko_gc_set.incomplete || miko_gc_object_set.incomplete
-        || !scanning_threads;
-    if (marking_is_incomplete) {
-        miko_gc_degrades = miko_gc_degrades + 1;
-        if (!scanning_threads) {
-            miko_gc_degrades_no_roots = miko_gc_degrades_no_roots + 1;
-        }
-        for (MikoGcBlock* each = miko_gc_head.next; each != &miko_gc_head; each = each->next) {
-            each->marked = 0;
-            live = live + each->bytes;
-        }
-    } else {
-    MikoGcBlock* block = miko_gc_head.next;
-    while (block != &miko_gc_head) {
-        MikoGcBlock* following = block->next;
-        if (block->marked) {
-            block->marked = 0;
-            live = live + block->bytes;
-        } else {
-            block->next->prev = block->prev;
-            block->prev->next = block->next;
-            miko_gc_free_bytes = miko_gc_free_bytes + (unsigned long long)block->bytes;
-            /* The counters have to fall exactly as the blocks do, including the split one, or the
-             * next collection reserves for blocks that are no longer there. */
-            miko_gc_block_count = miko_gc_block_count - 1;
-            if (block->scan != NULL) {
-                miko_gc_scanned_block_count = miko_gc_scanned_block_count - 1;
-            }
-            /* Poison and park the chunk; it becomes reusable at the start of the next collection.
-             * Not free(): the memory belongs to a slab page that is never given back. */
-            miko_slab_release(block);
-            freed = freed + 1;
-        }
-        block = following;
-    }
-    }
+/* T123 part 3: the sweep moved to compiler/miko_gc.miko. What is left here is the two
+     * inputs it cannot read for itself - whether a set is missing keys, and whether any
+     * stack was scanned - and the calls that decide the pause. The list walk, the unlink,
+     * the counter moves and the release are gc_sweep. */
+    const int sets_broken = miko_gc_set.incomplete || miko_gc_object_set.incomplete;
+    const int no_roots = !scanning_threads;
+    size_t live = (size_t)gc_sweep(sets_broken ? 1 : 0, no_roots ? 1 : 0);
 
     /* End of sweep. What follows - peak sampling, counters, the next threshold, resuming the
      * threads - is inside pause_total_us but outside all three phases, which is why the three
@@ -2311,7 +2267,9 @@ static void miko_gc_collect(void) {
     if ((unsigned long long)live > miko_gc_peak_live_bytes) {
         miko_gc_peak_live_bytes = (unsigned long long)live;
     }
-    miko_gc_freed_blocks = miko_gc_freed_blocks + freed;
+    /* miko_gc_freed_blocks is moved by gc_sweep, one per block it releases, because that is
+     * where the release happens. It used to be a local `freed` accumulated here and added
+     * once at the end; keeping both would double the count. */
     miko_gc_runs = miko_gc_runs + 1;
     /* Grow the next threshold with the live set so a program holding a lot of
      * data does not collect constantly, and keep a floor so a tiny heap does not
@@ -3209,6 +3167,15 @@ static int miko_file_allocate(MikoFile* file, long long* out_token) {
 }
 
 long long miko_file_open_handle(const char* path, const char* mode) {
+    /* A managed string's explicit length must not be collapsed to its C-string
+     * prefix before opening a host path. An embedded NUL is unrepresentable in
+     * the platform file API, so reject the whole path as an ordinary open miss. */
+    if (path != NULL) {
+        size_t path_length = (size_t)miko_str_len(path);
+        if (memchr(path, '\0', path_length) != NULL) {
+            return MIKO_FILE_NO_TOKEN;
+        }
+    }
     MikoFile* file = miko_file_open(path, mode);
     long long token = MIKO_FILE_NO_TOKEN;
     if (!miko_file_allocate(file, &token)) {
@@ -3300,15 +3267,6 @@ void miko_file_destroy_handle(long long handle) {
 }
 
 // 1 when the path can be opened for reading, 0 otherwise.
-int miko_file_exists(const char* path) {
-    FILE* file = fopen(path, "rb");
-    if (file == NULL) {
-        return 0;
-    }
-    fclose(file);
-    return 1;
-}
-
 char* miko_str_concat(const char* a, const char* b) {
     size_t na = (size_t)miko_str_len(a);
     size_t nb = (size_t)miko_str_len(b);
@@ -3344,25 +3302,9 @@ char* miko_substring(const char* text, long long start, long long length) {
     return out;
 }
 
-char* miko_read_file(const char* path) {
-    FILE* file = fopen(path, "rb");
-    if (!file) {
-        fprintf(stderr, "failed to open file '%s'\n", path);
-        exit(1);
-    }
-    if (fseek(file, 0, SEEK_END) != 0) { exit(1); }
-    long size = ftell(file);
-    if (size < 0) { exit(1); }
-    rewind(file);
-    char* out = miko_str_alloc((size_t)size);
-    size_t read = fread(out, 1, (size_t)size, file);
-    out[read] = 0;
-    /* A short read leaves the recorded length too long, so fix it up. */
-    if (read != (size_t)size) {
-        out = miko_str_resize(out, read);
-    }
-    fclose(file);
-    return out;
+void miko_read_file_fail(const char* path) {
+    fprintf(stderr, "failed to open file '%s'\n", path != NULL ? path : "");
+    exit(1);
 }
 
 // Create every missing directory in the parent path of `path`.
@@ -3439,33 +3381,16 @@ char* miko_input(void) {
 /* Stays in C (T95b): it makes exactly one allocation of 56 + len + 1 bytes, and
  * 39_gc_counters / 270_t105_global_string_across_gc pin that. Miko's incremental
  * string building measured 546 bytes instead of 62. See miko_runtime.miko. */
-char* miko_to_string_i64(long long value) {
-    char raw[32];
-    int written = snprintf(raw, sizeof raw, "%lld", value);
-    if (written < 0) { written = 0; }
-    char* text = miko_str_alloc((size_t)written);
-    memcpy(text, raw, (size_t)written);
-    return text;
+void miko_str_set_byte(char* text, long long index, long long value) {
+    long long length = miko_str_len(text);
+    if (text == NULL || index < 0 || index >= length || value < 0 || value > 255) {
+        miko_runtime_fail(NULL, "managed string byte write out of range", NULL);
+    }
+    text[index] = (char)(unsigned char)value;
 }
 
-char* miko_to_string_char(int value) {
-    /* char is a byte carried in an i32: the domain is 0..255 and nothing else
-     * (docs/TYPE_RULES.md). A value outside it is refused rather than truncated,
-     * because (char)value is a silent wrong answer - 256 becomes a NUL byte and -1
-     * becomes 0xFF - and a wrong character is harder to notice than a refusal.
-     *
-     * The interpreter already refuses with this exact message
-     * (src/runtime/Interpreter.cpp, "to_string_char code out of range"), and its
-     * driver prints it behind the same "error: " prefix that miko_runtime_fail
-     * writes, so both engines now produce one identical line. This is the first
-     * caller of miko_runtime_fail, whose `where` argument stays NULL until the
-     * location pass has a source position to pass in. */
-    if (value < 0 || value > 255) {
-        miko_runtime_fail(NULL, "to_string_char code out of range", NULL);
-    }
-    char* text = miko_str_alloc(1);
-    text[0] = (char)value;
-    return text;
+void miko_str_set_byte_i32(char* text, long long index, int value) {
+    miko_str_set_byte(text, index, value);
 }
 
 /* A code point is not a byte. to_string_char above is deliberately a byte
@@ -3490,21 +3415,6 @@ char* miko_to_string_char(int value) {
  * verbatim, minus the (U+%04X) hex form for the surrogate, which would have needed
  * a new printf shim - the .error cases assert that the program stops, not the
  * wording. */
-
-/* Stays in C (T95b): parsing needs a zext i32->i64, which vec-ir-check.ps1
- * assertion 23 forbids in the self backend's output. See miko_runtime.miko. */
-
-/* Whole-string integer parse: the entire text has to be consumed, so "12x" and
- * "" are both errors rather than partial reads. */
-long long miko_str_to_i64(const char* text) {
-    char* end = 0;
-    long long value = strtoll(text, &end, 10);
-    if (end == text || (end && *end != 0)) {
-        fprintf(stderr, "runtime error: %s\n", "invalid integer");
-        exit(1);
-    }
-    return value;
-}
 
 /* miko_str_cmp moved to compiler/miko_runtime.miko (T95c). It is T94's
  * `pure-computation` tier: header lengths plus a byte comparison, no allocation.
@@ -3709,3 +3619,63 @@ MikoGcBlock* gc_head_ptr(void) { return &miko_gc_head; }
 long long gc_set_fail_after(void) { return miko_gc_set_fail_after; }
 int gc_object_set_has(void* object) { return miko_gc_set_has_in(&miko_gc_object_set, object); }
 int gc_string_set_has(void* object) { return miko_gc_set_has(object); }
+
+/* ---- T123 part 3: the sweep's counters ----------------------------------------------
+ *
+ * The sweep decides which blocks die, and it moves nine counters as it does. Those are C
+ * `static`s, so each one is reached through a getter and an adder rather than through a
+ * Miko global - a Miko `let` of the same name would be a second variable, and the report
+ * that prints gc_stat would read zeros while the sweep moved its own copy.
+ *
+ * The setters that take a whole value exist because the sweep COMPUTES live_bytes and
+ * next_collect rather than accumulating them. Everything else accumulates. */
+long long gc_live_bytes(void) { return (long long)miko_gc_live_bytes; }
+void gc_live_bytes_set(long long value) { miko_gc_live_bytes = (size_t)value; }
+long long gc_free_bytes(void) { return (long long)miko_gc_free_bytes; }
+void gc_free_bytes_add(long long delta) { miko_gc_free_bytes += (unsigned long long)delta; }
+long long gc_block_count(void) { return (long long)miko_gc_block_count; }
+void gc_block_count_add(long long delta) { miko_gc_block_count = (unsigned long long)((long long)miko_gc_block_count + delta); }
+long long gc_scanned_block_count(void) { return (long long)miko_gc_scanned_block_count; }
+void gc_scanned_block_count_add(long long delta) { miko_gc_scanned_block_count = (unsigned long long)((long long)miko_gc_scanned_block_count + delta); }
+long long gc_peak_live_bytes(void) { return (long long)miko_gc_peak_live_bytes; }
+void gc_peak_live_bytes_set(long long value) { miko_gc_peak_live_bytes = (unsigned long long)value; }
+long long gc_freed_blocks(void) { return miko_gc_freed_blocks; }
+void gc_freed_blocks_add(long long delta) { miko_gc_freed_blocks += delta; }
+long long gc_runs(void) { return miko_gc_runs; }
+void gc_runs_add(long long delta) { miko_gc_runs += delta; }
+long long gc_degrades(void) { return (long long)miko_gc_degrades; }
+void gc_degrades_add(long long delta) { miko_gc_degrades += (unsigned long long)delta; }
+long long gc_degrades_no_roots(void) { return (long long)miko_gc_degrades_no_roots; }
+void gc_degrades_no_roots_add(long long delta) { miko_gc_degrades_no_roots += (unsigned long long)delta; }
+long long gc_threshold(void) { return (long long)miko_gc_threshold; }
+long long gc_next_collect(void) { return (long long)miko_gc_next_collect; }
+void gc_next_collect_set(long long value) { miko_gc_next_collect = (size_t)value; }
+long long gc_stress(void) { return miko_gc_stress; }
+
+/* The set-side completeness flags the sweep consults. A set that could not grow is missing
+ * keys, and a missing key is indistinguishable from "this address is not a block", so the
+ * sweep has to know before it trusts the marks. */
+int gc_sets_incomplete(void) { return miko_gc_set.incomplete || miko_gc_object_set.incomplete; }
+
+/* Phase timing and the per-set counters the sweep folds into the running totals. */
+void gc_miko_slab_release(void* block) { miko_slab_release((MikoGcBlock*)block); }
+/* Compatibility shim while the Miko body owns the policy; the C helper owns only
+ * the process-wide PRNG state because Miko globals are not yet shared with C. */
+void gc_share_sample_now(void) { miko_share_sample(); }
+long long gc_now_us(void) { return (long long)miko_gc_now_us(); }
+long long gc_setbuild_us(void) { return (long long)miko_gc_setbuild_us; }
+void gc_setbuild_us_add(long long delta) { miko_gc_setbuild_us += (unsigned long long)delta; }
+long long gc_setbuild_max_us(void) { return (long long)miko_gc_setbuild_max_us; }
+void gc_setbuild_max_us_set(long long value) { miko_gc_setbuild_max_us = (unsigned long long)value; }
+long long gc_mark_us(void) { return (long long)miko_gc_mark_us; }
+void gc_mark_us_add(long long delta) { miko_gc_mark_us += (unsigned long long)delta; }
+long long gc_mark_max_us(void) { return (long long)miko_gc_mark_max_us; }
+void gc_mark_max_us_set(long long value) { miko_gc_mark_max_us = (unsigned long long)value; }
+long long gc_sweep_us(void) { return (long long)miko_gc_sweep_us; }
+void gc_sweep_us_add(long long delta) { miko_gc_sweep_us += (unsigned long long)delta; }
+long long gc_sweep_max_us(void) { return (long long)miko_gc_sweep_max_us; }
+void gc_sweep_max_us_set(long long value) { miko_gc_sweep_max_us = (unsigned long long)value; }
+long long gc_pause_total_us(void) { return (long long)miko_gc_pause_total_us; }
+void gc_pause_total_us_add(long long delta) { miko_gc_pause_total_us += (unsigned long long)delta; }
+long long gc_pause_max_us(void) { return (long long)miko_gc_pause_max_us; }
+void gc_pause_max_us_set(long long value) { miko_gc_pause_max_us = (unsigned long long)value; }

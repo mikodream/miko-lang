@@ -1,0 +1,38 @@
+// [backends=interp,cpp-llvm]
+// The vec<string> is created inside a callee and returned in a struct, which is how
+// stdlib map_new builds StringMap. 298 creates the same vec in main, so this case
+// separates "returned from a callee" from "declared in the caller".
+struct Holder {
+    items: vec<string>,
+}
+
+fn make_holder(): Holder {
+    let h = Holder { items: vec_new() };
+    return h;
+}
+
+fn main() {
+    let h = make_holder();
+    let i: i64 = 0;
+    while i < 32 {
+        vec_push(h.items, to_string_i64(i * 7));
+        i = i + 1;
+    }
+
+    let sink: i64 = 0;
+    let k: i64 = 0;
+    while k < 150000 {
+        sink = sink + len(to_string_i64(k));
+        k = k + 1;
+    }
+
+    let total: i64 = 0;
+    i = 0;
+    while i < 32 {
+        total = total + len(h.items[i]);
+        i = i + 1;
+    }
+    print(total);
+    print(h.items[7]);
+    print(h.items[31]);
+}

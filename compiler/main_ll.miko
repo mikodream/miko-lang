@@ -73,7 +73,19 @@ fn runtime_functions_ast(): string {
         }
         let path = substring(paths, i, line_end - i);
         if path != "" {
-            out = out + parse_runtime_file(path);
+            // The newline is not cosmetic. parse_program's output does not end with one, and
+            // generate_ir walks the concatenated text line by line looking for `Function `,
+            // `ReturnType ` and `ExternFunction ` prefixes. Two files glued together put the
+            // last function of one on the same line as the first of the next, so the second
+            // file's opening `Function` was never seen: the emitter stayed on the previous
+            // function's return type and closed the new one with it.
+            //
+            // Measured: gc_finish_collection is declared `: void` and closed with `ret i64 0`
+            // because the function before it returns i64. clang rejected the module with
+            // "value doesn't match function result type 'void'", and the failure only
+            // appeared in a program that also declares a top-level global - the shape that
+            // made the two files meet.
+            out = out + parse_runtime_file(path) + "\n";
         }
         i = line_end + 1;
     }
@@ -3847,7 +3859,18 @@ fn check_types(tree: string): string {
                     if range_error != "" {
                         return at_node(range_error, tree, i);
                     }
-                    if !tc_compatible(have, cur_ret) {
+                    // T123: `return 0` from a function returning ptr is the null pointer,
+                    // and it is the only way to report a failed allocation - Miko has no
+                    // `null` keyword and refuses ptr <-> i64 in both directions. Only the
+                    // literal 0: any other integer would be an i64 -> ptr conversion,
+                    // which T88 refuses.
+                    //
+                    // This mirrors src/sema/Sema.cpp. Both front ends had to learn it in
+                    // the same change, and this one did not - the symptom was
+                    // "function returns 'ptr' but 'return' supplies 'i32'" on the
+                    // collector's own allocation-failure path.
+                    let returns_null = cur_ret == "ptr" && tc_payload(child) == "0";
+                    if !returns_null && !tc_compatible(have, cur_ret) {
                         return at_node("function returns '" + cur_ret + "' but 'return' supplies '" + have + "'", tree, i);
                     }
                 }
@@ -5173,7 +5196,11 @@ fn compile_file(source_path: string, output_prefix: string, want_exe: bool): i32
         return 1;
     }
     let imported = gathered.text;
-    let ir = codegen_ll.generate_ir(runtime_functions_ast() + imported + "Module " + "program" + "\n" + tree, source_path);
+    // Separate runtime definitions from imported/user AST with a real line
+    // boundary. Both parse_program and imp_gather return trees whose last node
+    // may not carry a terminating newline; direct concatenation can hide the
+    // first `Function`/`ReturnType` line of the next fragment from codegen.
+    let ir = codegen_ll.generate_ir(runtime_functions_ast() + "\n" + imported + "\nModule program\n" + tree, source_path);
     write_file(output_prefix + ".ll", ir);
     if want_exe {
         let status = link_executable(output_prefix);
@@ -5241,7 +5268,23 @@ fn compile_self_to(prefix: string): i32 {
     // the debug info depend on where the caller writes its output - which broke the
     // bootstrap fixed point, since gen1.miko and gen2.miko then differed by that one
     // string and nothing else.
-    let ir = codegen_ll.generate_ir(runtime_functions_ast() + tree, "miko-self");
+    // The separator between the runtime AST and the program AST is not cosmetic, and it has
+    // to be here rather than in runtime_functions_ast.
+    //
+    // generate_ir walks the concatenated text line by line looking for `Function `,
+    // `ReturnType ` and `ExternFunction ` prefixes. parse_program's output does not end with
+    // a newline, so `...}\nFunction populate @17` and `...}Function populate @17` are one
+    // line apart in the text and the difference is invisible in a diff - but only the first
+    // is a line the emitter recognises.
+    //
+    // Measured: gc_finish_collection is declared `: void` and was closed with `ret i64 0`,
+    // because `Function populate` was never seen, so the user program's `ReturnType i64`
+    // was read as if it belonged to gc_finish_collection - the emitter reported the line
+    // twice, once as void and once as i64, and the second won. clang then rejected the
+    // module with "value doesn't match function result type 'void'". It only appeared in a
+    // program that declares a top-level global, which is the shape that put two files
+    // back to back with nothing between them.
+    let ir = codegen_ll.generate_ir(runtime_functions_ast() + "\n" + tree, "miko-self");
     write_file(prefix + ".ll", ir);
     print("success");
     return 0;

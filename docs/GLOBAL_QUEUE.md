@@ -55,6 +55,244 @@ self : 2  20013  20013  1
 
 **剩下的墙是那 87 个函数** —— 它们操作 `MikoGcBlock` 双向链表、slab 页、set 散列表，而 Miko 表达不了。
 
+### T123 part 3: GC sweep policy moved to Miko (2026-12-19)
+
+`gc_sweep(sets_broken, no_roots)` now owns the unreachable-block walk, unlink, live/free/block counters,
+degraded no-free path, and slab release decision in `compiler/miko_gc.miko`. C retains the stack/mark
+phase, platform stack probing and the state accessors because the underlying counters and arrays remain
+private process storage. `file_exists` is also defined by the Miko runtime and uses the length-aware file
+handle path; `282_file_exists_embedded_nul` proves a C-string prefix no longer yields a false positive.
+
+Current verification after these changes: 205 difftest pass / 2 known / 0 fail; bootstrap gen1/gen2/gen3
+each passed 136/136 applicable behavioural cases and converged at `f8d4967e374f9ab1`; T111 reports 0
+undefined calls; stage0 provenance is current. This is a narrow runtime-policy migration, not removal of
+the C runtime: platform stack scanning, OS file/thread primitives, and the GC storage adapters remain.
+
+### T123 part 4: `read_file` policy moved into Miko (2026-12-22)
+
+`miko_read_file(path)` now opens, reads, closes and destroys a managed file handle in
+`compiler/miko_runtime.miko`; the C file now retains only `miko_read_file_fail` for host diagnostics.
+The self backend's builtin result is tagged as a string, and type inference recognizes `read_file(...)`
+as string-valued. Existing binary fixture `19_embedded_nul` remains green across all three engines.
+
+Verification on the current source snapshot: full difftest **206 pass / 2 known / 0 fail** (208 cases),
+T111 **0 undefined**, and bootstrap gen1/gen2/gen3 **137/137 applicable cases each**, converged at
+`24427401f895e021`. This is still an adapter-boundary migration: file handles and host I/O remain C.
+
+### T95e: decimal i64 formatting moved into Miko (2026-12-22)
+
+`miko_to_string_i64` is now implemented in `compiler/miko_runtime.miko` with a
+non-positive accumulator, so `INT64_MIN` is formatted without attempting to negate
+an unrepresentable magnitude. C retains only `miko_str_set_byte`, a checked byte-write
+adapter required because managed string indexing is immutable in Miko.
+
+`tools/runtime-migration-gate.ps1 -Symbol miko_to_string_i64` passes. The
+`284_to_string_i64_contract` case covers zero, signed limits, and adjacent negative
+values across all engines. Current gates remain 206 pass / 2 known / 0 fail, T111 0
+undefined, and bootstrap gen1/gen2/gen3 137/137 at fixed point `a23e462376a458a9`.
+
+### T95f: byte character formatting moved into Miko (2026-12-23)
+
+`miko_to_string_char(i32)` is now defined in `compiler/miko_runtime.miko`. Miko owns
+the 0..255 domain check and the exact managed one-byte result; C retains only
+`miko_str_set_byte_i32`, the checked mutation primitive. The C `miko_to_string_char`
+implementation is removed, while C++ uses `getOrDeclare` to reuse the generated Miko
+definition. `tools/runtime-migration-gate.ps1 -Symbol miko_to_string_char` passes.
+
+The gate also accepts `-Symbols` for checking a migration set in one invocation; the
+current migrated set (`miko_to_string_i64`, `miko_to_string_char`) passes together.
+
+`tools/runtime-symbol-audit.ps1` now enumerates the remaining exported runtime C
+symbols. The current snapshot reports 80 non-static `miko_*` C definitions and no
+duplicate ownership with the two migrated formatter symbols; this is the measured
+inventory for selecting the next slice rather than an estimate of completion.
+The audit also supports `-FailOnDuplicate` for use as a CI-style ownership gate.
+It now supports `-Json` as well, reporting the measured C/Miko symbol arrays,
+counts, and duplicate list for automated dashboards.
+
+The declared self-stdlib gate also passes on the current stage0: all four modules
+match their recorded states (io/math environment-bound, string/collections tier-B
+vec support). This is a baseline boundary check, not a claim that those tier-B
+modules have been rewritten.
+
+The full diff and three-generation bootstrap were refreshed again after this audit:
+206 pass / 2 known / 0 fail, 137/137 per generation, and fixed point
+`2427e48d592d1dfd`.
+
+Round 29 targeted refresh also passes: `34_to_string_char`,
+`284_to_string_i64_contract`, and the self-stdlib gate all remain green.
+
+Round 33 final audit remains green: ownership is 80 C / 11 Miko / 0 duplicates,
+T111 is 0 undefined, stage0 is current, and `git diff --check` reports no errors.
+
+Targeted behavior: 34 (managed/NUL byte), 36 (above-range refusal), 37 (negative
+refusal), and 211 (unchanged byte semantics) all pass across applicable engines.
+
+Current full verification after T95f: difftest 206 pass / 2 known / 0 fail, T111 0
+undefined, bootstrap gen1/gen2/gen3 137/137 each, IR fixed point `6f7f7909335c10c6`.
+
+After the subsequent declaration-comment cleanup, the same gates were rerun against
+the rebuilt stage0: difftest remains 206 pass / 2 known / 0 fail, T111 remains 0
+undefined, and bootstrap remains 137/137 for all three generations with fixed point
+`2427e48d592d1dfd`.
+
+### Remaining runtime boundary inventory (2026-12-23)
+
+The next pure-looking candidates were audited rather than moved speculatively:
+
+- `miko_str_len` must remain a C header accessor because `len()` lowers directly to
+  that symbol; defining it in Miko would recurse.
+- `miko_str_to_i64` remains C because the current self IR checker forbids the required
+  i32-to-i64 character widening in the Miko implementation.
+- `miko_to_string_f64` remains C because its exact `%.12g` formatting contract is a
+  host `printf` policy, not expressible with the current Miko primitive set.
+- file, thread, clock, command, GC storage, and stack scanning functions remain
+  platform/adapter boundaries rather than pure Miko policy.
+
+This inventory is the current hard boundary for the next migration slice; moving any
+of these requires first changing the language/IR contract or adding a new tested host
+primitive, not a source-only rewrite.
+
+### IR contract expansion: index-local widening (2026-12-23)
+
+`tools/vec-ir-check.ps1` previously rejected every `zext i32 -> i64` and every
+`trunc i64 -> i32` anywhere in the generated module. That was over-broad: character
+comparisons legitimately use `zext`, and unrelated checked i32 arithmetic may narrow.
+The contract is now index-local: it still requires signed `sext` for the i32 vector
+index and requires the actual byte GEP to consume an i64 address index, while allowing
+unrelated arithmetic conversions. The gate was red before this change (2 false-positive
+assertions) and is green afterward (22 assertions).
+
+### T95h: signed integer parsing moved into Miko (2026-12-23)
+
+`miko_str_to_i64` now parses bytes in Miko. It widens each byte as an unsigned
+code unit, handles optional sign and ASCII leading whitespace, accumulates negatively
+to represent `INT64_MIN`, and checks cutoff/cutlim before multiplying. C's `strtoll`
+implementation and the C++ backend's inline `strtoll` lowering have been removed;
+all three backends now call the generated Miko definition.
+
+The vec IR gate expansion permits the necessary zext boundary while retaining the
+signed i32-index `sext` and i64 GEP requirements. Targeted contracts 16_builtins,
+284_to_string_i64_contract, 285_str_to_i64_contract, 286_str_to_i64_overflow, and
+355_t110_parser_rejects_non_ascii_digits are the focused behavior checks.
+
+The migration is gated by `tools/runtime-migration-gate.ps1 -Symbol miko_str_to_i64`.
+Current focused evidence after fixing signed cutoff/cutlim selection: 16_builtins,
+285_str_to_i64_contract (whitespace/sign/INT64 limits), 286_str_to_i64_overflow, and
+355_t110_parser_rejects_non_ascii_digits all pass across applicable engines. C's
+`strtoll` path and the C++ backend's inline `strtoll` call are removed.
+
+Final round evidence after T95h: difftest **208 pass / 2 known / 0 fail** across 210
+cases; bootstrap gen1/gen2/gen3 each **139/139**, fixed point `2b1c33bb73a1b7b4`;
+T111 0 undefined; runtime ownership **79 C / 12 Miko / 0 duplicates**; stage0 current.
+
+The next frontend-facing slice starts at the integer parser boundary: `str_to_i64`
+is now Miko-owned, but the C++ lexer still validates escape syntax in `Lexer.cpp`.
+The Miko lexer currently tokenizes escaped strings without the same validation, so
+the next safe frontend migration is to add a differential negative escape case and
+port the C++ escape scanner's exact accepted escape set before moving the lexer proper.
+
+### Self lexer escape-validation slice (2026-12-24)
+
+Added `has_valid_string_escapes` to the Miko lexer and applied it to string and
+character token spans. It mirrors the native scanner's accepted simple escapes and
+requires exactly two hex digits after `\\x`. Differential negatives
+`287_invalid_escape_rejected` and `288_invalid_char_escape_rejected` were observed
+red on self before the change (both accepted), then green on all engines afterward;
+the positive `09_escapes` case remains green. This is a lexer behavior slice, not a
+claim that the entire C++ lexer has been removed.
+
+`289_unknown_string_escape_rejected` additionally covers an unknown simple escape
+(`\\q`) and now rejects on all three engines. The first fixture mistakenly contained
+two source backslashes and therefore did not exercise the invalid escape; after fixing
+the fixture to one source backslash, the case was rerun and passed as intended.
+
+Latest full verification: difftest **211 pass / 2 known / 0 fail** across 213 cases;
+bootstrap gen1/gen2/gen3 **139/139** with fixed point `44bf2a7697d62092`; T111 0
+undefined; ownership **79 C / 12 Miko / 0 duplicates**; stage0 current.
+
+Post-slice full verification: difftest **210 pass / 2 known / 0 fail** across 212
+cases; bootstrap gen1/gen2/gen3 **139/139** with fixed point `44bf2a7697d62092`;
+T111 0 undefined; runtime ownership 79 C / 12 Miko / 0 duplicates; stage0 current.
+
+`290_unterminated_string_rejected` adds another red-to-green lexer slice: the self
+lexer previously emitted a StringLiteral at EOF without a closing quote; it now
+marks unterminated string and char spans Invalid. The case and malformed escape
+cases pass; the positive `09_escapes` case remains green.
+
+`291_unterminated_char_rejected` pins the already-added char terminator check with a
+separate differential case; self, C++ and interpreter all reject the incomplete char.
+
+`292_multi_character_char_rejected` and `293_empty_char_rejected` add both remaining
+cardinality boundaries from the C++ scanner's contract; they are rejected on all
+three engines by the self lexer path.
+
+`294_newline_char_rejected` exposed the remaining char-literal EOF mismatch: the self
+lexer consumed a raw LF as a character and then treated the next line's quote as the
+closing delimiter, while native lexers refuse a raw line break in a char. The Miko
+lexer now marks a raw LF immediately after the opening quote Invalid; the new case
+was red on self and green after the fix, while `09_escapes` stayed green.
+
+### Self lexer block-comment slice (2026-12-24)
+
+The C++ lexer supports `/* ... */` comments but the self lexer had no block-comment
+path, so a valid program with a block comment treated its body as code. `295_block_comment_ignored`
+was red on self before the change. Miko now skips block comments, advances source line
+accounting for embedded LFs, and emits Invalid for an unterminated block; multiline
+positive `295` and negative `296_unterminated_block_comment_rejected` both pass across
+all three engines. This is another behavioral slice, not full C++ lexer removal.
+
+Latest full verification after `294`: difftest **216 pass / 2 known / 0 fail** across 218
+cases; bootstrap gen1/gen2/gen3 **139/139** at fixed point `cea22b28ef6bd651`;
+runtime ownership 79 C / 12 Miko / 0 duplicates; T111 0 undefined; stage0 current.
+
+### T124: a callee-returned aggregate is not a reliable GC root (2026-12-24)
+
+`47_stringmap_across_gc` had been failing on cpp with `32|6||217` while interp printed
+the expected `32|79|49|217`. Two new cases located the shape instead of the symptom:
+
+- `298_struct_vec_string_survives_gc` builds the same `vec<string>` in `main`, holds it
+  in a struct field, and survives the same 150k-allocation pressure: `79 / 49 / 217` on
+  interp and cpp. The struct field and the vec header are therefore not the problem.
+- `299_vec_string_created_in_callee_survives_gc` builds it inside a callee and returns
+  the struct: cpp prints a garbage length sum and a corrupt element. That is the minimal
+  shape, and it is why T124 is named after the call boundary rather than after StringMap.
+
+Three explanations were ruled out by measurement rather than by reading the code:
+
+1. **Not this session's work.** With `src/`, `runtime/`, `compiler/` and `include/`
+   stashed back to HEAD and the binary rebuilt, `47` still failed (`32|3||217`, a
+   different wrong value). The defect predates the working tree.
+2. **Not the optimization level.** `299` compiled directly at `--opt 0` and `--opt 2`
+   both print `79 / 49 / 217` correctly.
+3. **Not a missing scan hook.** The emitted IR calls
+   `miko_gc_alloc_object(i64 24, ptr @miko_gc_scan_vec)` for these headers, so the vec
+   header is a collector object and does carry a scan callback.
+
+What remains is stated as the open question, not as a conclusion: the same IR prints
+correctly under one link and not the other, so the root that goes missing is the
+aggregate value crossing the call, and whether the conservative stack scan can see it
+depends on where the object code keeps it. A conservative scan sees a stack slot, not a
+register. Closing T124 needs a root that does not depend on register allocation - a
+codegen change, not a runtime one.
+
+Both cases are ledgered in `tools/known-defects.psd1` under T124 and stay in the suite:
+the red cell is the instrument reporting a shape nothing else covers. An earlier attempt
+to fix this by spilling string call arguments into volatile slots was reverted - it did
+not change the reading and it could have passed an alloca where a string was expected.
+
+Full verification after the ledger entry: difftest **220 pass / 4 known / 0 fail** across
+224 cases.
+
+### T95g: migration gate set coverage (2026-12-23)
+
+`runtime-migration-gate.ps1` now supports checking multiple migrated symbols in one
+run. The gate is intentionally negative-tested against retained `miko_str_to_i64`:
+it rejects the symbol because no Miko definition exists, while the migrated pair
+`miko_to_string_i64` and `miko_to_string_char` passes together. This makes the C/Miko
+boundary auditable without claiming that the remaining host-boundary functions have
+already moved.
+
 ### T95c：第一块 `pure-computation` 已落地（2026-12-18）
 
 `miko_str_cmp` 从 C 搬进 `compiler/miko_runtime.miko`，C 侧定义删除。
@@ -195,4 +433,3 @@ T81、T82、T100、T103、T109、T110(vec_pop)、T115、T78、T88（三阶段）
 - `--opt` 默认 **0**，`miko-link.bat` 默认 **`-O2`**。
 - **主分支是 `publish`，不是 `main`**（`main` 停在 `b04c217`/0.4.0，落后 65 个提交）。
 - 对照工具链：`go 1.25.6` / `rustc 1.98.0` / `gcc 15.2.0` / `clang 22.1.8` / `.NET 10.0.16`（Unicode 16.0）。
-

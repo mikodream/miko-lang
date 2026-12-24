@@ -225,9 +225,13 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         if (arguments.size() != 1) {
             throw std::runtime_error("read_file expects exactly one argument");
         }
-        std::ifstream file(arguments[0].asString(), std::ios::binary);
+        const std::string& path = arguments[0].asString();
+        if (path.find('\0') != std::string::npos) {
+            throw std::runtime_error("failed to open file '" + path + "'");
+        }
+        std::ifstream file(path, std::ios::binary);
         if (!file) {
-            throw std::runtime_error("failed to open file '" + arguments[0].asString() + "'");
+            throw std::runtime_error("failed to open file '" + path + "'");
         }
         std::ostringstream buffer;
         buffer << file.rdbuf();
@@ -645,8 +649,14 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
         if (arguments.size() != 1) {
             throw std::runtime_error("file_exists expects exactly one argument");
         }
+        const std::string& path = arguments[0].asString();
+        // Native C ABI paths terminate at NUL; reject that unrepresentable path
+        // rather than asking the host about a different prefix path.
+        if (path.find('\0') != std::string::npos) {
+            return Value::boolean(false);
+        }
         std::error_code error;
-        const bool exists = std::filesystem::exists(arguments[0].asString(), error);
+        const bool exists = std::filesystem::exists(path, error);
         return Value::boolean(exists);
     }
 
@@ -677,7 +687,9 @@ Value Interpreter::callFunction(const std::string& name, const std::vector<Value
     // already paid for that shape of wrong reason (T88 §2.1: `&x` was refused for the
     // wrong reason on one engine). `gc_stat` refuses the same way for the same cause.
     if (name == "ptr_offset" || name == "ptr_load_i64" || name == "ptr_store_i64"
-        || name == "ptr_load_ptr" || name == "ptr_store_ptr") {
+        || name == "ptr_load_ptr" || name == "ptr_store_ptr"
+        || name == "ptr_load_i32" || name == "ptr_store_i32"
+        || name == "ptr_load_u8" || name == "ptr_store_u8") {
         throw std::runtime_error(name + " has no interpreter implementation: the interpreter has no raw memory, "
                                  "and reporting a value about a different quantity would be worse than refusing");
     }

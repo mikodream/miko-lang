@@ -74,7 +74,7 @@ struct BuiltinSpec {
 // This is the complete source-level stage0 builtin set. Keep implementation
 // helpers, the `main` entry point, LLVM intrinsics, and C ABI symbols out of
 // this table. Their names are implementation details rather than Miko calls.
-inline constexpr std::array<BuiltinSpec, 50> kBuiltinSpecs = {{
+inline constexpr std::array<BuiltinSpec, 54> kBuiltinSpecs = {{
     {"print", 1, "any-value", BuiltinValueCategory::Void, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeTypedRuntime, "printable-value rules are backend-specific"},
     {"len", 1, "string|array|vec", BuiltinValueCategory::I64, BuiltinCategory::Collection, BuiltinCapability::Collection, BuiltinLowering::NativeAggregate, "length is byte-based for strings"},
     {"input", 0, "", BuiltinValueCategory::String, BuiltinCategory::Console, BuiltinCapability::ConsoleIo, BuiltinLowering::NativeHostOperation, "reads one line from standard input"},
@@ -115,6 +115,14 @@ inline constexpr std::array<BuiltinSpec, 50> kBuiltinSpecs = {{
      * integer is an address it can compute with. */
     {"ptr_load_ptr", 2, "ptr,i64", BuiltinValueCategory::Ptr, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "reads a pointer-sized field at a byte offset"},
     {"ptr_store_ptr", 3, "ptr,i64,ptr", BuiltinValueCategory::Void, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "writes a pointer-sized field at a byte offset"},
+    /* Width-matched field access. MikoGcBlock has `int marked` at offset 24 and `int cls` at
+     * 28, and a slab page's bitmap is one byte per eight granules. Writing any of those with
+     * the eight-byte form lands on the neighbouring field: measured, marking a block zeroed
+     * its `cls`, and the release path then handed slab memory back to the allocator. */
+    {"ptr_load_i32", 2, "ptr,i64", BuiltinValueCategory::I64, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "reads four bytes at a byte offset, sign-extended"},
+    {"ptr_store_i32", 3, "ptr,i64,i64", BuiltinValueCategory::Void, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "writes four bytes at a byte offset"},
+    {"ptr_load_u8", 2, "ptr,i64", BuiltinValueCategory::I64, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "reads one byte at a byte offset, zero-extended"},
+    {"ptr_store_u8", 3, "ptr,i64,i64", BuiltinValueCategory::Void, BuiltinCategory::Memory, BuiltinCapability::Memory, BuiltinLowering::NativeIntrinsic, "writes one byte at a byte offset"},
     {"to_string_i64", 1, "i64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "decimal representation"},
     {"to_string_f64", 1, "f64", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "backend formatting precision is preserved"},
     {"to_string_bool", 1, "bool", BuiltinValueCategory::String, BuiltinCategory::Conversion, BuiltinCapability::Pure, BuiltinLowering::NativeTypedRuntime, "returns true or false"},
@@ -138,7 +146,7 @@ inline constexpr std::array<BuiltinSpec, 50> kBuiltinSpecs = {{
     {"gc_stat", 1, "string", BuiltinValueCategory::I64, BuiltinCategory::Gc, BuiltinCapability::Gc, BuiltinLowering::NativeTypedRuntime, "the native collector's own counters; an unknown counter name is an error, not a zero; the interpreter has no collector and refuses instead of reporting a value about a different quantity"}
 }};
 
-static_assert(kBuiltinSpecs.size() == 50, "stage0 builtin inventory must contain exactly 50 entries");
+static_assert(kBuiltinSpecs.size() == 54, "stage0 builtin inventory must contain exactly 54 entries");
 
 inline const BuiltinSpec* builtinSpec(std::string_view name) {
     for (const BuiltinSpec& spec : kBuiltinSpecs) {
@@ -149,7 +157,7 @@ inline const BuiltinSpec* builtinSpec(std::string_view name) {
     return nullptr;
 }
 
-inline const std::array<BuiltinSpec, 50>& builtinSpecs() {
+inline const std::array<BuiltinSpec, 54>& builtinSpecs() {
     return kBuiltinSpecs;
 }
 

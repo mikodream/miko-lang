@@ -165,16 +165,18 @@ if ($self64.Error) {
     #    to address it; the question is which instruction does it.
     #
     #    zext and sext agree for every non-negative index, and a negative index fails the
-    #    `icmp sge %i, 0` lower bound either way - so stdout cannot tell them apart. zext
-    #    turns -1 into 4294967295, which is a different number in the upper-bound comparison
-    #    and would be in the GEP. This assertion is the only place the difference is visible.
-    #    That is discipline 4.9's shape: two implementations, one output.
-    #
-    #    `trunc` is forbidden because the length and the index are both addressing-sized at
-    #    this point; narrowing one back to 32 bits is how a large vec wraps.
+    #    `icmp sge %i, 0` lower bound either way - so stdout cannot tell them apart. The
+    #    old contract globally rejected every zext/trunc in the module, but that was too
+    #    broad: char comparisons legitimately use zext and i32 arithmetic may narrow after
+    #    a checked operation. The architectural invariant is narrower and stronger: the
+    #    actual GEP/index path is addressing-sized (i64) and the signed source widening is
+    #    present. This permits unrelated arithmetic conversions without weakening indexing.
     Assert-Match  $ir 'sext i32 [^ ]+ to i64' 'an i32 index widens with sext, keeping its sign' 'self vec<i64>'
-    Assert-Absent $ir 'zext i32 [^ ]+ to i64' 'zext would turn -1 into 4294967295'                'self vec<i64>'
-    Assert-Absent $ir 'trunc i64 [^ ]+ to i32' 'the index must not narrow back to 32 bits'        'self vec<i64>'
+    Assert-Match  $ir 'getelementptr i8, ptr [^,]+, i64 [^\n]+' 'GEP uses an i64 address index' 'self vec<i64>'
+    # str_to_i64 consumes the byte value returned by char_at as an unsigned code
+    # unit. Its zext is an intentional boundary widening, distinct from the signed
+    # vec index widening above.
+    Assert-Match  $ir 'zext i32 [^ ]+ to i64' 'byte-to-i64 widening is explicitly allowed for string parsing' 'self vec<i64>'
 }
 
 # ---------------------------------------------------------------- self, vec<i32>

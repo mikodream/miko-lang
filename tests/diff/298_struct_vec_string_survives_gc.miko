@@ -1,0 +1,33 @@
+// [backends=interp,cpp-llvm]
+// A vec<string> held in a struct field must keep its elements across a collection.
+// 43_vec_string_across_gc covers the same vec as a plain local; this covers the
+// struct-field path, which is what stdlib StringMap uses for keys and values.
+struct Holder {
+    items: vec<string>,
+}
+
+fn main() {
+    let h = Holder { items: vec_new() };
+    let i: i64 = 0;
+    while i < 32 {
+        vec_push(h.items, to_string_i64(i * 7));
+        i = i + 1;
+    }
+
+    let sink: i64 = 0;
+    let k: i64 = 0;
+    while k < 150000 {
+        sink = sink + len(to_string_i64(k));
+        k = k + 1;
+    }
+
+    let total: i64 = 0;
+    i = 0;
+    while i < 32 {
+        total = total + len(h.items[i]);
+        i = i + 1;
+    }
+    print(total);
+    print(h.items[7]);
+    print(h.items[31]);
+}

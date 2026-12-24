@@ -1,0 +1,16 @@
+// The previous function has an i64 return type and explicit returns. The next
+// void function must not inherit that return type when a global is present.
+let root: string = "";
+
+fn previous(): i64 {
+    return 7;
+}
+
+fn following(): void {
+    root = "ok";
+}
+
+fn main() {
+    print(previous() - 7);
+    following();
+}

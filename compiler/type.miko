@@ -386,6 +386,9 @@ pub fn infer_expr_type_with_symbols(expr: string, locals: string): string {
     if starts_with_at(trimmed, 0, "arg_at ( ") || starts_with_at(trimmed, 0, "arg_at(") {
         return type_string();
     }
+    if starts_with_at(trimmed, 0, "read_file ( ") || starts_with_at(trimmed, 0, "read_file(") {
+        return type_string();
+    }
 
     let op_type = infer_operator_type(trimmed, locals);
     if op_type != type_unknown() {
