@@ -357,14 +357,48 @@
     #     miko_gc_alloc_object(i64 24, ptr @miko_gc_scan_vec) for these headers, so the
     #     vec header is a collector object and does carry a scan hook.
     #
-    # What remains is stated as the open question rather than a conclusion: the same
-    # IR prints correctly when linked by one toolchain and not by the other, so the
-    # surviving root is the aggregate value that crosses the call, and its liveness
-    # depends on where the object code keeps it rather than on anything the source
-    # says. A conservative stack scan can only see a root that is in a stack slot; a
-    # returned aggregate that the backend keeps in registers is invisible to it.
-    # Closing this needs a root that does not depend on register allocation, which is
-    # a codegen change, not a runtime one.
+    # CORRECTED 2026-12-25. The paragraph above used to end with a guess - that the
+    # root is an aggregate kept in registers where a conservative stack scan cannot
+    # see it. That guess was wrong, and the way it was falsified is worth keeping
+    # because two earlier "measurements" in this same investigation were also wrong.
+    #
+    # The trigger is the ENVIRONMENT, not the toolchain. Same binary, two shells:
+    #
+    #   plain PowerShell       0 of 20 runs bad
+    #   after vcvars64.bat    20 of 20 runs bad
+    #
+    # and the corrupted value is 0x9F9F9F9F9F9F9F88 - eight bytes of 0x9F, which is
+    # MIKO_GC_POISON_BYTE, written by miko_slab_release when a chunk is freed. So the
+    # program reads a string that the collector already released: a use-after-free,
+    # not a lost root. Two knobs settle it:
+    #
+    #   MIKO_GC_NO_FREE=1   -> 0 of 10 bad (nothing is freed, nothing can be stale)
+    #   static CRT link     -> 0 of 10 bad (the different heap layout stops hiding it)
+    #
+    # Two traps in getting here, both mine, both recorded so the next reader does not
+    # repeat them:
+    #
+    #   1. A first pass at MIKO_GC_STRESS reported 10/10 failures. That was wrong:
+    #      `2>&1 | Select-Object -First 1` captured the runtime's own knob warning
+    #      from stderr and compared it against "79". Measuring stdout only showed
+    #      0/10 under the same knob.
+    #   2. A pass at adding a 20 KB environment filler reported 10/10, which looked
+    #      like an environment-size effect. That was `cmd /c "set FILLER=...&& ..."`
+    #      hitting the command-line length limit and failing to launch at all.
+    #      Re-run with PowerShell env, the same filler gave 1/10.
+    #
+    # What the defect actually is, stated as what is known and what is not: a string
+    # reachable from a vec that crosses a call boundary is released while still live.
+    # The poison byte proves the release happened; it does not yet prove WHERE the
+    # root was dropped. 299 is the reduction that narrows it to "created in a callee,
+    # returned in a struct" - 298, identical but created in main, is green - so the
+    # scan callback on the header is not the missing piece (the IR does pass
+    # miko_gc_scan_vec) and the caller-side root for a returned aggregate is the
+    # prime suspect.
+    #
+    # This is still a codegen question, but a much narrower one than "roots depend on
+    # register allocation", and it is testable: with NO_FREE the case passes, so a fix
+    # can be judged by whether it makes the case pass with freeing ON.
     #
     # 299 is kept as the witness inside the suite for the same reason 58/59/60 were:
     # the red cell is the instrument telling the truth about a shape nothing else
