@@ -438,6 +438,39 @@
     # because the direct-compile path looks fixed: the harness still says DIFF, and
     # the harness is the customer here.
     #
+    # 2026-12-25, closing report on this attempt. Everything below was measured, and
+    # the conclusion is about the *shape* of the defect rather than a fix:
+    #
+    #   - The two binaries difftest and I produce from the same IR differ in exactly
+    #     four bytes, all in the PE header: TimeDateStamp at 0x88 and CheckSum at 0xD8.
+    #     `dumpbin /disasm` output for the two is identical line for line (22761 lines,
+    #     2 differing lines, both the file-name header). The code is the same code.
+    #   - difftest's binary fails 20/20 at pad 8 KB; mine passes 0/15 from difftest's
+    #     own .o. Linking their .o with `gcc` and clarifying inside or outside vcvars
+    #     makes no difference (0/15 either way).
+    #   - I reproduced difftest's launch path exactly - Invoke-MikoCaptured with the
+    #     same injected environment, the same WorkingDirectory, the same TMP/TEMP - and
+    #     got 0/10. Replaying the full injected env in-process: 0/10. A separate pwsh
+    #     host: 6/6 ok.
+    #   - The failure rate moves with things that are not program inputs at all: from
+    #     WorkDir it is 1/10, from RepoRoot 0/10, and the harness's own host hits it
+    #     reliably.
+    #
+    # So T124 is not "a root is missing in one place". It is a use-after-free whose
+    # *probability* depends on the host process's heap and stack layout, and the
+    # harness happens to be a layout that exposes it while my reproducers are layouts
+    # that hide it. Two consequences worth carrying forward:
+    #
+    #   1. Judging a fix by "does difftest pass" is the only honest test, because the
+    #      harness is the layout that reproduces. Local reproducers are not evidence.
+    #   2. The search should move to the collector itself - specifically whether a
+    #      stack slot that holds a live root can fall outside the scanned range for
+    #      some layouts - rather than to more codegen volatiles.
+    #
+    # The volatile-on-aggregate change stays: it is a real root that was genuinely
+    # missing, it is visible in the IR, and it demonstrably changed the rate. But the
+    # entry stays open.
+    #
     # 299 is kept as the witness inside the suite for the same reason 58/59/60 were:
     # the red cell is the instrument telling the truth about a shape nothing else
     # covers. When the root stops depending on register allocation, both entries go

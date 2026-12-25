@@ -108,6 +108,33 @@
 **阶段 F 顺序**：先 `miko_vec_header_bytes`/`miko_str_payload_offset`（常量，零风险），
 再 `miko_str_*`（6 个），最后文件策略 3 个（`read_file_fail`/`write_file_fail`/`make_parent_dirs`）。
 
+### B1 状态：T124 已定位为 use-after-free，仍未关闭（2026-12-25）
+
+**已确证的事实**（全部为实测，非推断）：
+
+| 事实 | 证据 |
+|---|---|
+| 读到的是释放毒值 | `0x9F9F9F9F9F9F9F88`，即 `MIKO_GC_POISON_BYTE` |
+| 关闭释放即消失 | `MIKO_GC_NO_FREE=1` 下 47 与 299 都通过 |
+| 已加一个真实缺失的根 | `materializeAggregate` 对含托管指针的聚合改用 volatile store，IR 里可见 |
+| 该改动的效果 | 同一二进制在固定布局下 8/8 失败 → 0/20 通过 |
+| bootstrap 不受影响 | fixed point `8ad11a69188b8b54` 不变（只动 C++ backend） |
+
+**为什么不关闭**：difftest 仍稳定报 DIFF。两个二进制逐字节只差 PE 头的 `TimeDateStamp`(0x88)
+与 `CheckSum`(0xD8) 四个字节，`dumpbin /disasm` 22761 行输出完全一致——**代码相同，行为不同**。
+
+我完整复刻了 difftest 的启动路径（同一个 `Invoke-MikoCaptured`、同一份注入环境、
+同一个 `WorkingDirectory`、同样的 `TMP`/`TEMP`），结果 0/10 通过；独立 pwsh 宿主 6/6 通过；
+但从 WorkDir 启动是 1/10 失败，从 RepoRoot 是 0/10。**失败概率随宿主进程布局浮动**，
+而 difftest 恰好是能稳定暴露它的那个布局。
+
+**结论与后续方向**：
+
+1. T124 不是"某处少一个根"，而是**概率依赖堆栈布局的 use-after-free**。
+2. 判断修复是否有效只能看 difftest——本地复现器不是证据。这一条要写下来，因为它反直觉。
+3. 下一轮应从**收集器本身**查：某些布局下持有活根的栈槽是否落在扫描范围之外，
+   而不是继续加 codegen volatile。
+
 ### 阶段 B —— GC 与代码生成
 
 | # | 任务 | 理由 | 状态 |
