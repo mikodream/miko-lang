@@ -178,6 +178,40 @@
 `collections` 仍失败，但原因已经是 B3 而非 tier B：`vec_set` 在 struct 字段上取不到元素类型
 （`found ''`）。门禁保留该期望并在失败信息里注明。
 
+### B3 状态：两处真实缺陷已定位，改动回退（2026-12-25）
+
+`302_self_struct_field_vec`（新用例）钉住了形状：`vec_push(h.items, 7)` 在 self 上被拒绝，
+cpp 通过。追下去发现**两个**缺陷，不是原以为的一个：
+
+**缺陷一：`vec_call_target` 拿到的是源码文本，却按 token 流解析。**
+
+`group_at(arg_groups, 0)` 返回 `h . items`——空格分隔的源码，不是 `tokenize_flat` 的输出。
+单标识符能工作纯属巧合：字符串里没有换行时 `tok_peek` 返回整串，恰好等于名字。
+多 token 时 `tok_next` 直接返回缓冲区末尾，`tok_peek` 返回 `""`，于是永远走不到多 token 分支。
+诊断打印 `toks=[h . items] t1=[]` 是这条的证据。改成先 `tokenize_flat` 后，错误从
+`found ''` 变成 `found 'ptr'`——因为 `parse_place` 报告的 `ty` 是 **IR 形式**（所有 vec 都是
+`ptr`），元素类型正是被那次转换丢掉的。改从 struct 表读源类型后，能做到底层 push/len 正确。
+
+**缺陷二（未解决）：struct 字面量初始化后，字段 vec 的写入与读取不是同一个头。**
+
+改成源类型后 `len(h.items)` 与 `len(h.names)` 都正确（2 和 2），但元素读出来是空。
+IR 里能看到 `%t1409` 和 `%t1417` 两个 `alloca %struct.Holder`，字面量结果经
+`store %struct.Holder %t1416, ptr %t1417` 落到变量槽，后续 GEP 都基于 `%t1417`——
+结构本身是自洽的，问题在 push 的元素写入与 index 读取落到了不同位置。
+
+**为什么整段回退**：这个改动还引入了两个回归——`352_h7_lines_iterator` 与
+`360_h7_lone_cr_is_content` 在 self 上出现
+`error: multiple definition of local value named 'tNNNN'`，正是 `vec_call_target` 注释里
+警告过的 temp 号冲突。回退后两者立即恢复通过（已实测）。带着两个回归换一个未完成的特性不划算，
+所以 `compiler/codegen_ll.miko` 回到 B2 之后的状态，改动存在 `git stash`（`b3-wip`）。
+
+**留给下一轮的起点**：
+
+1. temp 号冲突的成因要单独查清。`vec_call_target` 的调用方传的是 `second.state`，
+   而多 token 分支里再分配 temp 会让两个计数器从同一点并行推进——这与注释描述的历史缺陷同型。
+2. 缺陷二需要在 IR 层面对比 push 写入地址与 index 读取地址，而不是读源码。
+3. `302` 暂时只声明 `[backends=interp,cpp-llvm]`，self 由 B3 完成后加回。
+
 ### 阶段 C —— 语义对齐（两个后端必须是同一门语言）
 
 | # | 任务 | 实测差异 | 状态 |

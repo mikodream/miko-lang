@@ -1,0 +1,20 @@
+// The shape stdlib/core/collections uses: a vec inside a struct field.
+struct Holder {
+    items: vec<i64>,
+    names: vec<string>,
+}
+fn main() {
+    let h = Holder { items: vec_new(), names: vec_new() };
+    vec_push(h.items, 7);
+    vec_push(h.items, 9);
+    vec_push(h.names, "alpha");
+    vec_push(h.names, "beta");
+    print(len(h.items));
+    print(h.items[0]);
+    print(h.items[1]);
+    print(len(h.names));
+    print(h.names[0]);
+    print(h.names[1]);
+    vec_set(h.items, 0, 42);
+    print(h.items[0]);
+}
