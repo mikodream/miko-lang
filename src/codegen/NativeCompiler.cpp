@@ -1314,14 +1314,60 @@ private:
     // Aggregate values flow through the compiler as addresses; a struct or
     // array rvalue (e.g. a function call result) is materialized into a
     // temporary alloca first.
+    //
+    // T124: when the aggregate can hold a managed pointer, the store must be
+    // volatile. The conservative stack scanner finds roots by walking stack
+    // words, so a bare SSA value is invisible to it. Without volatile, SROA
+    // promotes this alloca away - measured on 299: after optimisation `%h` no
+    // longer existed at all and the vec header pointer lived only in a register,
+    // so the collector freed the strings the vec still pointed at and the
+    // program read 0x9F (MIKO_GC_POISON_BYTE) back out of them.
+    //
+    // This is only correct because `aggregate.rvalue` exists for the lifetime of
+    // the value that uses it; keeping it addressable costs a stack slot and one
+    // store/load, which is the price of a root the scanner can see.
     ValueInfo materializeAggregate(ValueInfo source) {
         if (source.isAddress) {
             return source;
         }
         llvm::Function* function = builder_.GetInsertBlock()->getParent();
         llvm::AllocaInst* slot = createEntryAlloca(function, "aggregate.rvalue", source.type);
-        builder_.CreateStore(source.value, slot);
+        llvm::StoreInst* stored = builder_.CreateStore(source.value, slot);
+        if (typeHoldsManagedPointer(source.type)) {
+            stored->setVolatile(true);
+        }
         return {slot, source.type, true};
+    }
+
+    // Does this type contain a pointer the collector manages? A string is one
+    // managed pointer; a vec is a pointer to a collector-allocated header; a
+    // struct or array is as managed as its fields are.
+    //
+    // Recursion is bounded by the type checker - a struct cannot contain itself -
+    // but guard anyway so a malformed type cannot hang codegen.
+    bool typeHoldsManagedPointer(const Type& type, int depth = 0) {
+        if (depth > 8) {
+            return true;
+        }
+        if (type.kind() == TypeKind::String || type.kind() == TypeKind::Vec) {
+            return true;
+        }
+        if (type.isArray()) {
+            return typeHoldsManagedPointer(type.elementType(), depth + 1);
+        }
+        if (type.kind() == TypeKind::Struct) {
+            const auto found = structs_.find(type.structName());
+            if (found == structs_.end()) {
+                return true;
+            }
+            for (const Parameter& field : found->second.fields) {
+                if (typeHoldsManagedPointer(typeFromName(field.type()), depth + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
     }
 
     void copyAggregateValue(ValueInfo source, llvm::Value* destination, Type destinationType) {

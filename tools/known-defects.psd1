@@ -396,9 +396,47 @@
     # miko_gc_scan_vec) and the caller-side root for a returned aggregate is the
     # prime suspect.
     #
-    # This is still a codegen question, but a much narrower one than "roots depend on
-    # register allocation", and it is testable: with NO_FREE the case passes, so a fix
-    # can be judged by whether it makes the case pass with freeing ON.
+    # FURTHER 2026-12-25: a first fix attempt did not work, and the reason is worth
+    # recording because it rules out the obvious repair. Marking the
+    # `aggregate.rvalue` store volatile DOES survive optimisation - verified in the
+    # emitted IR as `store volatile %miko.Holder %0, ptr %aggregate.rvalue` - and the
+    # case still fails. So the alloca was not the only place the root vanishes.
+    #
+    # The environment is not a red herring after all, and it is a *layout* effect.
+    # Applying the vcvars variables inside one PowerShell process reproduces the
+    # failure without any cmd involvement, and padding the environment block decides
+    # it outright on one fixed binary:
+    #
+    #   pad  0 KB -> 1 of 8 bad      pad  8 KB -> 8 of 8 bad
+    #   pad  4 KB -> 0 of 8 bad      pad 16 KB -> 8 of 8 bad
+    #   pad  32 KB -> 0 of 8 bad
+    #
+    # A non-monotonic curve like that is what a scan-range or alignment threshold
+    # looks like, not what a missing allocation looks like. Combined with NO_FREE
+    # turning a known-failing layout (pad 8 KB) from 8/8 bad to 0/8 bad, the two
+    # facts together say: the object IS freed while live, and whether the stack scan
+    # finds the root depends on where the root lands.
+    #
+    # FURTHER AGAIN 2026-12-25: the volatile-on-aggregate fix IS in the tree and it
+    # helps, but it is not sufficient, and the entry stays for that reason.
+    #
+    # What it does: at pad 8 KB, the failure rate went from 8/8 bad to 0/20 bad for a
+    # binary produced by `miko --compile` directly. That is a real improvement caused
+    # by the change - the volatile store survives into the IR
+    # (`store volatile %miko.Holder %0, ptr %aggregate.rvalue`) and its absence
+    # reproduced at 8/8.
+    #
+    # Why the entry stays: the binary difftest produces from the SAME IR fails at
+    # 20/20 under the same pad 8 KB, while a binary I link from that IR myself passes
+    # at 0/15. Both are linked with gcc, both import the same api-ms-win-crt-* set,
+    # and the .ll files hash identically (58DB80A804928C7C). Copying difftest's
+    # binary elsewhere does not change its behaviour (9/10 bad), so it is not the
+    # path either. Something about how that binary is produced differs from my
+    # reproduction, and that difference is not yet identified.
+    #
+    # That unresolved gap is the honest state of T124. Do not delete this entry
+    # because the direct-compile path looks fixed: the harness still says DIFF, and
+    # the harness is the customer here.
     #
     # 299 is kept as the witness inside the suite for the same reason 58/59/60 were:
     # the red cell is the instrument telling the truth about a shape nothing else
