@@ -1,0 +1,25 @@
+// The reason tier B needs a collector-allocated header: a vec<string> must keep its
+// elements alive across a collection. Same shape as 43, now on the self backend.
+fn main() {
+    let v: vec<string> = vec_new();
+    let i: i64 = 0;
+    while i < 32 {
+        vec_push(v, to_string_i64(i * 7));
+        i = i + 1;
+    }
+    let sink: i64 = 0;
+    let k: i64 = 0;
+    while k < 200000 {
+        sink = sink + len(to_string_i64(k));
+        k = k + 1;
+    }
+    let total: i64 = 0;
+    i = 0;
+    while i < 32 {
+        total = total + len(v[i]);
+        i = i + 1;
+    }
+    print(total);
+    print(v[7]);
+    print(v[31]);
+}

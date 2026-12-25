@@ -85,7 +85,13 @@ $env:TEMP = $OutDir
 $expectations = @(
     @{ Module = 'io';          Expect = 'environment';  Why = 'no vec; reached linking, and the link environment lacks the C headers (stdio.h). Expected to reach `success` when run under tools/run-in-vs-env.ps1.' }
     @{ Module = 'math';        Expect = 'environment';  Why = 'no vec; reached linking, and the link environment lacks the C headers (stdio.h). Expected to reach `success` when run under tools/run-in-vs-env.ps1. Was `self-codegen` until T86: the backend emitted `sub i64 0, %double` for `-x` on an f64, and clang refused the IR at math.ll:217:23. T86 made that line `fneg double`, so this module now gets past code generation - which is what moving from self-codegen to environment means. It is the same state io is in, for the same reason.' }
-    @{ Module = 'string';      Expect = 'tier-b-vec';   Why = 'vec<string>, 8 sites; P0-STD-003 tier B - a gap that tier B work closes.' }
+    # T125 closed tier B: codegen_ll now allocates a vec<string> header with
+    # miko_gc_alloc_object so miko_gc_scan_vec can reach the elements, and main_ll
+    # admits tier 2 in both the variable and the return-type position. `string` no
+    # longer fails on the capability - measured without vcvars it now gets all the way
+    # to the link and fails only on a missing stdio.h, which is the same environment
+    # condition io and math already declare.
+    @{ Module = 'string';      Expect = 'environment'; Why = 'tier B closed by T125; the remaining failure is the link environment (stdio.h), same as io and math.' }
     @{ Module = 'collections'; Expect = 'tier-b-vec';   Why = 'vec<string> x8 and vec<i64> x1, both reached through a vec<string> return type; P0-STD-003 tier B.' }
 )
 

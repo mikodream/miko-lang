@@ -1,4 +1,4 @@
-[backends=cpp-llvm,interp]
+[backends=interp,cpp-llvm,self-llvm]
 175
 0
 7

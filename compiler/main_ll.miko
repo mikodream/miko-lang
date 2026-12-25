@@ -3663,14 +3663,14 @@ fn check_types(tree: string): string {
             // a route this check does not cover, and a backstop that says the wrong words is
             // better than an "unknown type" that reads like a compiler bug.
             //
-            // T89: tier A is admitted. The refusal below now fires only for tier 2 (string) and
-            // tier 3 (a pointer-bearing element), which are the two cases this backend still
-            // cannot make safe - not because code generation is missing for them but because
-            // tier 2 needs the header inside the collector and tier 3 needs a callback per
-            // element layout. Tier 1's refusal said "a gap rather than a boundary", and T89
-            // closes that gap; the boundary it did not name is left exactly where it was.
+            // T89/T125: tiers A and B are admitted. The refusal below fires only for tier 3
+            // (a pointer-bearing element), which genuinely needs a callback per element
+            // layout and is a boundary rather than a gap. Tier 2 used to be refused as well
+            // because its header had to live inside the collector; codegen_ll allocates it
+            // with miko_gc_alloc_object now, so that reason is gone and keeping the refusal
+            // would be a claim this backend can no longer support.
             let ret_elem = types.vec_elem_type(raw_ret);
-            if ret_elem != "" && tc_vec_tier(ret_elem, structs) > 1 {
+            if ret_elem != "" && tc_vec_tier(ret_elem, structs) > 2 {
                 return at_node(tc_vec_refusal(ret_elem, structs), tree, i);
             }
         }
@@ -3739,15 +3739,19 @@ fn check_types(tree: string): string {
                     // reader whether their case is the one that is coming or the one that
                     // stays out of scope.
                     if want == "vec" {
-                        // T89: only tier 2 and tier 3 are refused here. See tc_vec_tier for
-                        // what each tier needs and for the three exclusions (enum, f32,
-                        // [T; N]) that look like tier 1 and are not.
+                        // T89/T125: only tier 3 is refused here. Tier 2 (string) used to be
+                        // refused too, as a gap rather than a boundary; codegen_ll now
+                        // allocates a tier 2 header with miko_gc_alloc_object so
+                        // miko_gc_scan_vec can reach the elements, so the gap is closed and
+                        // refusing it would be a stale claim. See tc_vec_tier for what each
+                        // tier needs and for the three exclusions (enum, f32, [T; N]) that
+                        // look like tier 1 and are not.
                         //
                         // A tier 1 vec falls through to the checks below like any other known
                         // type. It must NOT reach the "unknown type" line: `vec` is not an
                         // unknown type, it is a container whose element decides whether this
                         // backend can lower it, and that decision has just been made.
-                        if tc_vec_tier(vec_elem, structs) > 1 {
+                        if tc_vec_tier(vec_elem, structs) > 2 {
                             return at_node(tc_vec_refusal(vec_elem, structs), tree, i);
                         }
                     } else {

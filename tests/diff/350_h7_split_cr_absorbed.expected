@@ -1,4 +1,4 @@
-[backends=interp,cpp-llvm]
+[backends=interp,cpp-llvm,self-llvm]
 A1_raw_nparts=2
 A1_raw_p0_len=2
 A1_raw_p0_is_a=false

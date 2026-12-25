@@ -1,0 +1,10 @@
+// [backends=interp,cpp-llvm,self-llvm]
+// vec<string> on the self-hosted backend: elements are managed string pointers.
+fn main() {
+    let v: vec<string> = vec_new();
+    vec_push(v, "alpha");
+    vec_push(v, "beta");
+    print(len(v));
+    print(v[0]);
+    print(v[1]);
+}

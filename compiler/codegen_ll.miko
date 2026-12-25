@@ -2619,6 +2619,12 @@ fn vec_elem_ir(table: string, elem: string): string {
     if t == "bool" {
         return "i1";
     }
+    // Tier B (T125): a string element is a managed pointer, so the slot is `ptr`.
+    // The header for such a vec must come from the collector rather than malloc -
+    // see vec_needs_scan below.
+    if t == "string" {
+        return "ptr";
+    }
     return "";
 }
 
@@ -2633,7 +2639,28 @@ fn vec_elem_size(elem: string): i64 {
     if t == "bool" {
         return 1;
     }
+    // A pointer-sized element. Tier B only; see vec_elem_ir.
+    if t == "string" {
+        return 8;
+    }
     return 0;
+}
+
+// Does a vec of this element type need its header allocated by the collector?
+//
+// Yes exactly when an element holds a managed pointer: the buffer is realloc'd and the
+// collector never looks inside it, so the only way its elements stay alive is a scan
+// callback on the HEADER. A malloc'd header is invisible to the conservative stack
+// scan, so the elements of a malloc'd vec<string> are reachable from nothing and get
+// freed while the program still holds them. The C++ backend already allocates these
+// headers with miko_gc_alloc_object for exactly this reason (43_vec_string_across_gc
+// passes there), and that is the shape this branch copies.
+//
+// Only string is listed. A vec<vec<T>> or a vec of structs would need a per-layout
+// callback, which is a different piece of work; those still return "" from
+// vec_elem_ir and are refused before reaching here.
+fn vec_needs_scan(elem: string): bool {
+    return normalize_type_text(elem) == "string";
 }
 
 // The GEP that addresses field 0 (length), 1 (capacity) or 2 (data) of a vec header.
@@ -2660,6 +2687,33 @@ fn emit_vec_new(state: GenState): TokResult {
     let h: NameResult = st_new_temp(s1);
     let s2: GenState = st_emit(h.state, h.name + " = call ptr @miko_vec_new(i64 " + hb.name + ")");
     return TokResult { state: s2, pos: 0, value: h.name, ty: "vec" };
+}
+
+// Construction where the element type IS known, which decides who allocates the header.
+//
+// Tier A (no managed pointer in the element) keeps miko_vec_new: a malloc'd header is
+// invisible to the collector, which is both correct and cheaper, because there is
+// nothing inside to mark.
+//
+// Tier B (string) must go through miko_gc_alloc_object with miko_gc_scan_vec, so the
+// header is a collector object and the callback can walk the elements. The element
+// buffer stays realloc'd and unscanned, which is fine: the callback reads its address
+// from the header it already reached.
+//
+// The 8-byte length/double/pointer prefix of the header is asked for through the same
+// miko_vec_header_bytes the tier A path uses, so a target where the header is a
+// different size cannot drift between the two.
+fn emit_vec_new_typed(state: GenState, elem: string): TokResult {
+    let hb: NameResult = st_new_temp(state);
+    let s1: GenState = st_emit(hb.state, hb.name + " = call i64 @miko_vec_header_bytes()");
+    let h: NameResult = st_new_temp(s1);
+    if vec_needs_scan(elem) {
+        let s2: GenState = st_emit(h.state, h.name
+            + " = call ptr @miko_gc_alloc_object(i64 " + hb.name + ", ptr @miko_gc_scan_vec)");
+        return TokResult { state: s2, pos: 0, value: h.name, ty: "vec<" + normalize_type_text(elem) + ">" };
+    }
+    let s2: GenState = st_emit(h.state, h.name + " = call ptr @miko_vec_new(i64 " + hb.name + ")");
+    return TokResult { state: s2, pos: 0, value: h.name, ty: "vec<" + normalize_type_text(elem) + ">" };
 }
 
 // Length of a vec: one load from field 0. The result is i64 because the header stores i64 -
@@ -3396,7 +3450,15 @@ fn lower_builtin_call(state: GenState, callee: string, arg_groups: string): TokR
     let third_toks = tokenize_flat(group_at(arg_groups, 2));
     let third: TokResult = parse_or(second.state, third_toks, 0);
     if callee == "print" {
-        if first.ty == "ptr" {
+        // `string` is a managed pointer whose IR type is `ptr`, and it reaches this point
+        // with its SOURCE spelling: a `v[0]` on a vec<string> types as `string` (see the
+        // vec index arm, `ty = velem`), not as `ptr`. Checking only for `ptr` sent that
+        // value down the integer path and clang rejected the module with
+        // "'%tNNNN' defined with type 'ptr' but expected 'i64'".
+        //
+        // The `ptr` case stays: a raw `ptr` value (T123 memory builtins) is also printed
+        // through miko_print_str today, and changing that is not this round's work.
+        if first.ty == "ptr" || first.ty == "string" {
             let s2: GenState = st_emit(first.state, "call void @miko_print_str(ptr " + first.value + ")");
             return TokResult { state: s2, pos: 0, value: "0", ty: "void" };
         }
@@ -5140,6 +5202,12 @@ fn ir_runtime_decls(structs: string): string {
     out = append_str(out, "declare i64 @miko_clock_ms()\n");
     out = append_str(out, "declare i64 @miko_gc_stat(ptr)\n");
     out = append_str(out, "declare void @miko_gc_register_root_range(ptr, i64)\n");
+    // Tier B (T125): a vec whose elements are managed strings needs its header to BE a
+    // collector object, so miko_gc_scan_vec can reach the elements. Tier A keeps using
+    // miko_vec_new, whose header is malloc'd and therefore invisible to the collector -
+    // which is correct and cheaper for elements that hold no pointer.
+    out = append_str(out, "declare ptr @miko_gc_alloc_object(i64, ptr)\n");
+    out = append_str(out, "declare void @miko_gc_scan_vec(ptr, ptr)\n");
     out = append_str(out, "declare void @miko_seed_i64(i64)\n");
     out = append_str(out, "declare i64 @miko_rand_i64()\n");
     // T95b: miko_to_string_bool and miko_str_contains are defined by
@@ -6131,6 +6199,32 @@ pub fn generate_ir(tree_input: string, source_path: string): string {
             let arr_toks = tokenize_flat(value_text_raw);
             if has_value && tok_peek(arr_toks, 0) == "[" {
                 state = lower_let_array(state, arr_toks, name, 0, raw_ty);
+                i = next_line_index(tree, cursor);
+                continue;
+            }
+            // Tier B (T125): `let v: vec<string> = vec_new();`
+            //
+            // The header has to come from the collector, and that decision must be made
+            // BEFORE lower_line_expr emits the initialiser - by the time it returns, a
+            // miko_vec_new call is already in the instruction stream and its result is what
+            // the slot would hold. So this branch is placed above the generic path and
+            // returns early.
+            //
+            // Matched on the AST text (`vec<string>` from the Type child, `vec_new()` from
+            // the Expr child) rather than on tokens, because both are already available
+            // here as strings and a mismatch fails closed into the old tier A path.
+            let tb_elem = types.vec_elem_type(raw_ty);
+            // `value_text_raw` is the Expr/Call CHILD LINE as the AST spells it, which is
+            // `Call vec_new ( )` - not the source text `vec_new()`. The first draft
+            // compared against the source spelling and never matched; the diagnostic that
+            // caught it printed elem=[string] ty=[ptr] beside vt=[Call vec_new ( )].
+            if ty != "" && tb_elem != "" && vec_needs_scan(tb_elem)
+                && trim_spaces(value_text_raw) == "Call vec_new ( )" {
+                let made: TokResult = emit_vec_new_typed(state, tb_elem);
+                let tb_slot: NameResult = st_new_temp(made.state);
+                let tb_a: GenState = st_alloc(tb_slot.state, tb_slot.name + " = alloca " + ir_type_for(ty));
+                let tb_s: GenState = st_emit(tb_a, "store " + ir_type_for(ty) + " " + made.value + ", ptr " + tb_slot.name);
+                state = st_put_sym(tb_s, name, raw_ty, tb_slot.name);
                 i = next_line_index(tree, cursor);
                 continue;
             }
