@@ -143,7 +143,40 @@
 | B2 | self 补 `vec<string>` | `vec_elem_ir` 只认 i64/i32/char/f64/bool | 待 |
 | B3 | struct 字段的 vec 元素类型推断 | 实测 `found ''`；`StringMap` 正是此形 | 待 |
 
-B2+B3 完成后 `stdlib/core/string`（5 处）与 `collections`（7 处）可进 self 门禁。
+### B2 完成：self 后端支持 `vec<string>`（T125，2026-12-25）
+
+不是"加两个类型分支"那么简单。真正的约束在别处：**tier B 的 vec 头必须由收集器分配**。
+元素缓冲区是 `realloc` 出来的、收集器从不看它，所以字符串元素唯一的存活途径是
+**头部的 scan 回调**；而 malloc 出来的头对保守栈扫描不可见。
+
+三处改动，第三处是靠测量才找到的：
+
+| 位置 | 改动 |
+|---|---|
+| `vec_elem_ir` / `vec_elem_size` | `string` 是 `ptr` 元素，stride 8 |
+| `emit_vec_new_typed` | 按元素类型选分配器：tier A 走 `miko_vec_new`（逐字节不变），tier B 走 `miko_gc_alloc_object` + `@miko_gc_scan_vec` |
+| Let 处理器 | 分支必须放在 **AST 节点**处，不是 `lower_stmt_text`。后者只处理 `ident = ...` 赋值，前两次尝试根本没执行 |
+
+`main_ll` 原本在两处（变量声明、返回类型）拒绝 tier 1 以上。现在只拒 tier 3——那是真边界
+（指针元素的偏移只有该类型知道，需要 per-layout 回调）。继续拒绝 tier 2 会是一句后端已经
+无法支撑的话。
+
+第三次尝试时诊断输出救了一次：它打印出
+`raw_ty=[vec < string >] elem=[string] ty=[ptr]` 而 `vt=[Call vec_new ( )]`，
+证明唯一不匹配的是我拿**源码拼写** `vec_new()` 去比对**AST 拼写** `Call vec_new ( )`。
+
+**证据**：
+
+- `300_self_vec_string`：interp/cpp/self 全绿
+- `301_self_vec_string_across_gc`：三引擎全绿——32 个字符串跨 20 万次分配仍存活（79/49/217）
+- `43_vec_string_across_gc`：self 从 `n/a` 变为通过，声明已扩
+- `297`、`350`：同样因能力扩展而扩了声明
+- `self-stdlib-gate`：`string` 从 `tier-b-vec` 变为 `environment`——它现在能走到链接，
+  只差 `io`/`math` 也已声明的那同一个 `stdio.h` 缺失
+- 全量 **222 pass / 4 known / 0 fail**（226 例）
+
+`collections` 仍失败，但原因已经是 B3 而非 tier B：`vec_set` 在 struct 字段上取不到元素类型
+（`found ''`）。门禁保留该期望并在失败信息里注明。
 
 ### 阶段 C —— 语义对齐（两个后端必须是同一门语言）
 
